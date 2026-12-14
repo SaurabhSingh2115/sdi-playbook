@@ -1,0 +1,15 @@
+# Extracted copyrighted book working files (do not commit)
+book/
+
+# Local test / screenshot artifacts
+out/
+
+# Downloaded third-party reference PDFs / RFCs / web dumps
+research/papers/
+research/rfc/
+research/mwg/
+
+# Python / OS artifacts
+__pycache__/
+*.py[cod]
+.DS_Store

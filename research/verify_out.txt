@@ -1,0 +1,176 @@
+## dean-ladis-2009  [200]  (Jeff Dean numbers as transcribed from LADIS 2009)
+   https://brenocon.com/dean_perf.html
+   · Mutex lock/unlock 100 ns
+   · Compress 1K bytes with Zippy 10,000 ns 0.01 ms
+   · Read 1 MB sequentially from disk 30,000,000 ns 30 ms
+
+## uuid-collision  [200]  (UUIDv4 collision odds)
+   https://en.wikipedia.org/wiki/Universally_unique_identifier?action=raw
+   (no match for /[^.\n]{0,160}2\.71 quintillion[^.\n]{0,200}\./)
+   (no match for /[^.\n]{0,80}1 billion UUIDs per second[^.\n]{0,120/)
+
+## google-dynamic-rendering  [200]  (Dynamic rendering status)
+   https://developers.google.com/search/docs/crawling-indexing/javascript/dynamic-rendering
+   · Documentation Send feedback Dynamic rendering as a workaround Dynamic rendering was a workaround and not a long-term solution for problems with JavaScript-generated content in search engines.
+   · Dynamic rendering is a workaround for websites where JavaScript-generated content is not available to search engines.
+   · Dynamic rendering as a workaround Dynamic rendering was a workaround and not a long-term solution for problems with JavaScript-generated content in search engines.
+   · Dynamic rendering is a workaround and not a recommended solution, because it creates additional complexities and resource requirements.
+
+## discord-scylla  [200]  (Discord moved Cassandra -> ScyllaDB)
+   https://discord.com/blog/how-discord-stores-trillions-of-messages
+   · In our previous iteration of this post , we mentioned being intrigued by ScyllaDB, a Cassandra-compatible database written in C++.
+   · Although ScyllaDB is most definitely not void of issues, it is void of a garbage collector, since it’s written in C++ rather than Java.
+   · At the beginning of 2022, it had 177 nodes with trillions of messages.
+   · With trillions of messages and nearly 200 nodes, any migration was going to be an involved effort.
+
+## fcm-legacy-shutdown  [404]  (FCM legacy HTTP API removal)
+   https://firebase.google.com/docs/cloud-messaging/migrate-v1
+   (no match for /[^.]{0,200}(deprecated|shut ?down|removed)[^.]{0,2/)
+   (no match for /[^.]{0,120}OAuth 2\.0[^.]{0,200}\./)
+
+## googl-shutdown  [200]  (goo.gl link shutdown)
+   https://developers.googleblog.com/en/google-url-shortener-links-will-no-longer-be-available/
+   · gl URLs after August 25, 2025, we've adjusted our approach in order to preserve actively used links.
+   · gl/* will be impacted, and these URLs will no longer return a response after August 25th, 2025.
+   · gl URLs after August 25, 2025, we've adjusted our approach in order to preserve actively used links.
+   · Nine months ago, we redirected URLs that showed no activity in late 2024 to a message specifying that the link would be deactivated in August, and these are the only links targeted to be deactivated.
+
+## cloudflare-network  [200]  (Cloudflare network footprint)
+   https://www.cloudflare.com/network/
+   · 348 cities · 8 regions System status → North America 54 Albuquerque, US Anchorage, US Ashburn, US Atlanta, US Austin, US Bangor, US Boston, US Buffalo, US Calgary, CA Cha
+   · rt building for free View docs No cold starts or region complexity SASE and Zero Trust without the complexity Deploy to 330+ cities instantly Defend against the Internet's biggest DDoS attacks Predictable pricing without surprises Identity-aware Zero Trust access that retires your VPN Battl
+   (no match for /[^.<>]{0,80}\b1[0-9]{2}\+? countries[^.<>]{0,100}/)
+
+## aws-high-memory  [200]  (EC2 High Memory instances (not RDS))
+   https://aws.amazon.com/ec2/instance-types/high-memory/
+   (no match for /[^.]{0,160}\b(24|32) TiB[^.]{0,200}\./)
+   · These instances are purpose-built to run large in-memory databases, including production deployments of the SAP HANA in-memory database, in the cloud.
+   · These instances are purpose-built for large in-memory databases like SAP HANA.
+
+## hadoop-mapreduce  [200]  (MapReduce is batch)
+   https://hadoop.apache.org/docs/stable/hadoop-mapreduce-client/hadoop-mapreduce-client-core/MapReduceTutorial.html
+   · Hadoop MapReduce is a software framework for easily writing applications which process vast amounts of data (multi-terabyte data-sets) in-parallel on large clusters (thousands of nodes) of commodity hardware in a reliable, fault-tolerant manner.
+   · This may not be possible in some applications that typically batch their processing.
+
+## brewer-cap-12  [405]  (Brewer: CAP twelve years later)
+   https://www.infoq.com/articles/cap-twelve-years-later-how-the-rules-have-changed/
+   (no match for /[^.]{0,200}\bATM[^.]{0,260}\./)
+   (no match for /[^.]{0,160}2 of 3[^.]{0,260}\./)
+
+## messenger-myrocks  [200]  (Messenger HBase -> MyRocks)
+   https://engineering.fb.com/2018/06/26/core-infra/migrating-messenger-storage-to-optimize-performance/
+   · We moved from HBase, an open source distributed key-value store based on HDFS, to MyRocks , Facebook’s open source database project that integrates RocksDB as a MySQL storage engine.
+   · Handling the challenge of migrating at scale HBase had been our database since 2010 and it served us well, but the change to MyRocks helped us realize several important benefits.
+   · We moved from HBase, an open source distributed key-value store based on HDFS, to MyRocks , Facebook’s open source database project that integrates RocksDB as a MySQL storage engine.
+   · Handling the challenge of migrating at scale HBase had been our database since 2010 and it served us well, but the change to MyRocks helped us realize several important benefits.
+
+## slack-vitess  [200]  (Slack on Vitess/MySQL)
+   https://slack.engineering/scaling-datastores-at-slack-with-vitess/
+   · Search Search Close Search December 1, 2020 16 min read Scaling Datastores at Slack with Vitess Arka Ganguli Sr.
+   · This is the story of how we changed our data storage architecture from the active-active clusters over to Vitess — a horizontal scaling system for MySQL .
+   · (19) 2023 (16) 2022 (21) 2021 (24) 2020 (26) 2019 (21) 2018 (11) 2017 (21) 2016 (19) From the very beginning of Slack, MySQL was used as the storage engine for all our data.
+   · Slack operated MySQL servers in an active-active configuration.
+
+## flickr-ticket  [200]  (Flickr ticket servers)
+   https://code.flickr.net/2010/02/08/ticket-servers-distributed-unique-primary-keys-on-the-cheap/
+   · We divide responsibility between the two boxes by dividing the ID space down the middle, evens and odds, using: TicketServer1: auto-increment-increment = 2 auto-increment-offset = 1 TicketServer2: auto-increment-increment = 2 auto-increment-offset = 2 We round robin between the two servers to load balance and deal with down time
+   · 2157623227190423 | a | +-------------------+------+ When I need a new globally unique 64-bit ID I issue the following SQL: REPLACE INTO Tickets64 (stub) VALUES ('a'); SELECT LAST_INSERT_ID(); SPOFs You really really don’t know want provisioning your IDs to be a single point of failure.
+   · We achieve “high availability” by running two ticket servers.
+
+## snowflake-readme  [200]  (Snowflake clock + layout)
+   https://raw.githubusercontent.com/twitter-archive/snowflake/snowflake-2010/README.mkd
+   · You should use NTP to keep your system clock accurate. Snowflake protects from non-monotonic clocks, i.e. clocks that run backwards. If your clock is running fast and NTP tells it to repeat a few milliseconds, snowflake will refuse to generate ids until a time that is after the last time we generated an id. Even better, run in a mode where ntp won't move the clock bac
+   · We can guarantee, however, that the id numbers will be k-sorted (references: http://portal.acm.org/citation.cfm?id=70413.70419 and http://portal.acm.org/citation.cfm?id=110778.110783) within a reasonable bound (we're promising 1s, but shooting for 10's of ms).
+   (no match for /[^\n]{0,80}(datacenter|worker) (id|number)[^\n]{0,/)
+
+## stripe-rate-limiters  [200]  (Stripe uses token bucket)
+   https://stripe.com/blog/rate-limiters
+   · What rate limiting algorithms are there? How do you actually implement them in practice? We use the token bucket algorithm to do rate limiting.
+   · Rate limiters and load shedders A rate limiter is used to control the rate of traffic sent or received on the network.
+   · A load shedder makes its decisions based on the whole state of the system rather than the user who is making the request.
+
+## aws-apigw-throttle  [200]  (API Gateway uses token bucket)
+   https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-request-throttling.html
+   · API Gateway throttles requests to your API using the token bucket algorithm, where a token counts for a request.
+   · In the token bucket algorithm, a burst can allow pre-defined overrun of those limits, but other factors can also cause limits to be overrun in some cases.
+
+## shopify-leaky  [200]  (Shopify uses leaky bucket)
+   https://shopify.dev/docs/api/usage/limits
+   · r, plus 3,000 requests per minute per customer Payments Apps API Calculated query cost, by plan Partner API Request-based limit per API client App Events API Request-based limit per app Anchor to The leaky bucket algorithm The leaky bucket algorithm Most Shopify rate limits are enforced with a leaky bucket algorithm .
+   · The main points to understand about the leaky bucket metaphor are as follows: Each app has access to a bucket.
+
+## s3-durability  [200]  (S3 durability)
+   https://docs.aws.amazon.com/AmazonS3/latest/userguide/DataDurability.html
+   · Designed to provide 99.999999999% durability and 99.
+   · S3 Standard, S3 Intelligent-Tiering, S3 Standard-IA, S3 Glacier Instant Retrieval, S3 Glacier Flexible Retrieval, and S3 Glacier Deep Archive redundantly store objects on multiple devices across a minimum of three Availability Zones in an AWS Region.
+
+## maglev  [200]  (Maglev consistent hashing)
+   https://research.google/pubs/maglev-a-fast-and-reliable-software-network-load-balancer/
+   · Maglev is also equipped with consistent hashing and connection tracking features, to minimize the negative impact of unexpected faults and failures on connection-oriented protocols.
+
+## dynamodb-transactions  [200]  (DynamoDB ACID transactions)
+   https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transactions.html
+   · Transactions provide atomicity, consistency, isolation, and durability (ACID) in DynamoDB, helping you to maintain data correctness in your applications.
+
+## mongodb-transactions  [200]  (MongoDB multi-document ACID)
+   https://www.mongodb.com/docs/manual/core/transactions/
+   · The MongoDB document model supports embedding related data within a single document, which reduces the need for multi-document transactions.
+   · yVersion for all members of the deployment must be at least: Deployment Minimum featureCompatibilityVersion Replica Set 4.0 Sharded Cluster 4.
+
+## google-drive-resumable  [200]  (Drive upload types)
+   https://developers.google.com/workspace/drive/api/guides/manage-uploads
+   · Resumable upload ( uploadType=resumable ) : Use this upload type for large files (greater than 5 MB) and when there's a high chance of network interruption, such as when creating a file from a mobile app.
+   · Send the initial request To initiate a resumable upload, use the create method on the files resource with uploadType=resumable .
+   · There are three types of uploads you can perform: Simple upload ( uploadType=media ) : Use this upload type to transfer a small media file (5 MB or less) without supplying metadata.
+   · To perform a simple upload, refer to Perform a simple upload .
+
+## azure-cache-aside  [200]  (Cache-aside vs read-through (Azure))
+   https://learn.microsoft.com/en-us/azure/architecture/patterns/cache-aside
+   · Solution Many commercial caching systems provide read-through and write-through or write-behind operations.
+   · An application can emulate the functionality of read-through caching by implementing the Cache-Aside pattern.
+   · Load data on demand into a cache from a data store.
+
+## aws-caching-strategies  [200]  (ElastiCache: lazy loading / write-through)
+   https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/Strategies.html
+   · ng strategies for Memcached - Amazon ElastiCache View a markdown version of this page Caching strategies for Memcached - Amazon ElastiCache Documentation Amazon ElastiCache User Guide Read replicas Lazy loading Write-through Adding TTL Related topics Caching strategies for Memcached In the following topic, you can find strategies for populating and maintaining your Memcached cache.
+   · Topics Read replicas Lazy loading Write-through Adding TTL Related topics Read replicas You can often significantly improve performance for ElastiCache serverless caches by reading from replicas instead of the primary cache node.
+   · for Memcached - Amazon ElastiCache View a markdown version of this page Caching strategies for Memcached - Amazon ElastiCache Documentation Amazon ElastiCache User Guide Read replicas Lazy loading Write-through Adding TTL Related topics Caching strategies for Memcached In the following topic, you can find strategies for populating and maintaining your Memcached cache.
+   · Topics Read replicas Lazy loading Write-through Adding TTL Related topics Read replicas You can often significantly improve performance for ElastiCache serverless caches by reading from replicas instead of the primary cache node.
+
+## cassandra-bloom  [200]  (Cassandra bloom filters)
+   https://cassandra.apache.org/doc/latest/cassandra/managing/operating/bloom_filters.html
+   · View Latest Cassandra Managing Operating Bloom filters Edit Bloom Filters In the read path, Cassandra merges data on disk (in SSTables) with data in RAM (in memtables).
+   · To avoid checking every SSTable data file for the partition being requested, Cassandra employs a data structure known as a bloom filter.
+   · As accuracy improves (as the bloom_filter_fp_chance gets closer to 0), memory usage increases non-linearly - the bloom filter for bloom_filter_fp_chance = 0.
+   · 01 will require about three times as much memory as the same table with bloom_filter_fp_chance = 0.
+
+## mysql-terminology  [403]  (MySQL source/replica terminology)
+   https://dev.mysql.com/doc/refman/8.4/en/replication.html
+   (no match for /[^.]{0,200}(source|replica)s?\b[^.]{0,260}\./)
+
+## vonage-nexmo  [200]  (Nexmo is now Vonage)
+   https://developer.vonage.com/en/messaging/sms/overview
+   · NET Core MVC How to Send SMS Messages with Python, Flask and Nexmo How to Receive SMS Delivery Receipts with ASP.
+
+## whatwg-sse  [200]  (Server-sent events in HTML standard)
+   https://html.spec.whatwg.org/multipage/server-sent-events.html
+   · 2 The EventSource interface 9.
+   · To enable servers to push data to web pages over HTTP or using dedicated server-push protocols, this specification introduces the EventSource interface.
+
+## apns-token-auth  [200]  (APNs token-based auth)
+   https://developer.apple.com/documentation/usernotifications/establishing-a-token-based-connection-to-apns
+   (no match for /[^.]{0,200}(JSON Web Token|provider token|\.p8)[^./)
+
+## messenger-e2ee  [200]  (Messenger default E2EE)
+   https://about.fb.com/news/2023/12/default-end-to-end-encryption-on-messenger/
+   · 5× 2× Takeaways We have started to rollout end-to-end encryption for all personal chats and calls on Messenger and Facebook, making them even more private and secure.
+   · We’ve built our end-to-end encryption on strong cryptographic principles, such as the Signal Protocol, and our own novel Labyrinth Protocol.
+
+## youtube-av1  [200]  (YouTube AV1 / Argos)
+   https://blog.youtube/inside-youtube/new-era-video-infrastructure/
+   · And one of the key things that we're doing in the next-generation chip is adding in AV1, a new advanced coding standard that compresses more efficiently than VP9, and has an even higher computation load to encode.
+
+## tinyurl-redirect-headers  [HEAD]  (Live redirect headers from the book's example link)
+   HEAD:https://tinyurl.com/qtj5opu
+   (no match for /(?im)^(HTTP/[^\n]*|location:[^\n]*|cache-control:[/)
+

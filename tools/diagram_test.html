@@ -1,0 +1,134 @@
+<h3>flow: detailed design (ch4-13 style)</h3>
+<diagram type="flow" caption="Figure 4-13 · Rate limiter detailed design">
+client c "Client" @0,1
+lb rl "Rate limiter\nmiddleware" @1.3,1
+servers api "API servers" @2.9,1
+cache rulec "Cached rules" @2.9,0
+workers w "Workers" @4,0
+file rules "Rules\n~on disk" @5,0
+db redis "Redis\n~counters" @2.9,2 
+queue mq "Message queue" @2.9,3.1
+note dropped "Request dropped" @4.3,2.4
+c -> rl
+rl -> api "allowed" ok
+rl -> rulec
+rl <-> redis
+w -> rulec
+w -> rules
+rl -> c "429 Too Many Requests" bad curve=46 lpos=0.5
+rl --> dropped "option 1" bad
+rl --> mq "option 2" bad bend=vh
+group "Data center" api redis rulec id=dc
+</diagram>
+
+<h3>flow: shapes gallery</h3>
+<diagram type="flow" caption="All node kinds">
+box b "box" @0,0
+service s "service" @1,0
+servers ss "servers" @2,0
+client cl "client" @3,0
+db d "db" @4,0
+cache ca "cache" @0,1
+queue q "queue" @1,1
+lb l "lb" @2,1
+cdn cd "CDN" @3,1
+dns dn "DNS" @4,1
+ext e "ext\n~3rd party" @0,2
+decision dec "enough\ntokens?" @1,2
+file f "file" @2,2
+note nt "a plain note" @3,2
+label lb2 "A label" @4,2
+box h1 "hl" @0,3 hl
+box h2 "ok" @1,3 ok
+box h3 "bad" @2,3 bad
+box h4 "warn" @3,3 warn
+box h5 "dim" @4,3 dim
+b -> s "a→b"
+s <-> ss
+cl -- d
+ca -> q "hv bend" bend=hv
+l -> cd dashed
+dec -> f "yes" ok
+dec -> e "no" bad
+h1 -> h2 "shift" shift=7
+h2 -> h1 "back" shift=7
+h3 -> h4 bend=vhv
+group "A group" b s ss
+group "Nested" ca q id=g2 shade
+</diagram>
+
+<h3>seq</h3>
+<diagram type="seq" caption="Figure 12-4 · Long polling">
+actors: Client | Server
+Client -> Server: New messages?
+note Server: Wait for new messages
+Server --> Client: Yes. Return new messages
+divider: connection closed
+Client -> Server: New messages?
+gap 30
+Server --> Client: Timeout
+divider: connection closed
+Client -x Server: lost
+Server -> Server: self check
+</diagram>
+
+<h3>ring</h3>
+<diagram type="ring" caption="Figure 5-8 · Add a server">
+server s0 @48 color=1
+server s1 @132 color=2
+server s2 @222 color=3
+server s3 @318 color=4
+server s4 @22 color=5 new
+key k0 @352 -> s4 moved
+key k1 @100 -> s1
+key k2 @195 -> s2
+key k3 @262 -> s3
+arc 318 22 "moves to s4" color=5
+legend "s0–s3 = existing servers" "s4 = new server" "k0–k3 = keys"
+</diagram>
+<diagram type="ring" caption="Figure 5-12 · Virtual nodes">
+vnode s0_0 @75 color=1
+vnode s1_0 @40 color=2 "s1_0"
+vnode s0_1 @170 color=1
+vnode s1_1 @128 color=2
+vnode s0_2 @318 color=1
+vnode s1_2 @232 color=2
+key k0 @100 -> s1_1
+center "6 virtual nodes\n2 physical servers"
+</diagram>
+
+<h3>tree</h3>
+<diagram type="tree" caption="Figure 13-8 · Trie with cached top-k">
+"root"
+  "b" note="[best:35, bet:29, bee:20, be:15, buy:14]"
+    "be: 15" word note="[best:35, bet:29, bee:20, be:15, beer:10]"
+      "bee: 20" word
+        "beer: 10" word
+      "bes"
+        "best: 35" word hl
+      "bet: 29" word
+    "bu"
+      "buy: 14" word
+  "w"
+    "wi"
+      "win: 11" word
+</diagram>
+
+<h3>bits</h3>
+<diagram type="bits" caption="Figure 7-5 · Snowflake ID layout">
+1 "0" "sign"
+41 "timestamp" "ms since custom epoch"
+5 "datacenter ID"
+5 "machine ID"
+12 "sequence number" "resets every ms"
+</diagram>
+
+<h3>buckets</h3>
+<diagram type="buckets" caption="Figure 4-8 · Fixed window counter" limit="3">
+"1:00:00" ok=3
+"1:00:01" ok=3 drop=3
+"1:00:02" ok=3 drop=1
+"1:00:03" ok=2
+"1:00:04" ok=3 drop=2
+mark 1.5 2.5 "edge burst"
+</diagram>

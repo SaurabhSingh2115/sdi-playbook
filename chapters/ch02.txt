@@ -1,0 +1,999 @@
+@chapter
+id: ch02
+num: 2
+title: Back-of-the-envelope Estimation
+nav: Estimation
+pages: 34–41
+summary: The arithmetic behind every design decision. You'll learn the three reference tables (powers of two, latency numbers, availability nines), work the book's Twitter estimate line by line, and pick up a recipe for the numbers interviewers ask for: QPS, storage, cache, servers. Every figure was recomputed; the sums hold up, but a few labels, dates and one famous picture needed correcting.
+
+@topic ch02-why | must | What back-of-the-envelope estimation is, and what it is for | nav=Why estimate
+<div class="callout tip"><span class="ctitle">In one sentence</span>A back-of-the-envelope estimate is a rough calculation, built from a few stated assumptions and a handful of memorised performance numbers, that tells you which designs can meet the requirements before anyone builds anything.</div>
+
+<div class="callout analogy"><span class="ctitle">Think of it like this</span>A builder pacing out a room before ordering flooring. Twenty boxes or two hundred? Paces answer that, and nobody reaches for a laser measure yet. An estimate in a design interview does the same job: one database or a hundred, a cache or no cache, one region or five.</div>
+
+<p>The book opens by saying that in a system design interview you are sometimes asked to estimate system capacity or performance requirements. It borrows its definition from a write-up of a Jeff Dean talk: estimates you create using a combination of <b>thought experiments</b> and <b>common performance numbers</b>, to get a good feel for which designs will meet your requirements. Those are the two ingredients of every estimate in this playbook:</p>
+<ul>
+  <li><b>A thought experiment:</b> “suppose half the users show up every day and each of them posts twice…”</li>
+  <li><b>Common performance numbers:</b> how big a megabyte is, how long a disk seek takes, how much downtime 99.9% allows.</li>
+</ul>
+{{errata:ch02-e-quote}}
+
+<h4>The three things to know cold</h4>
+<p>To estimate well you need a good sense of scalability basics. The book names three, and the next topics take them one at a time:</p>
+<ol>
+  <li><b>Power of two</b>: the units of data volume (KB, MB, GB, TB, PB).</li>
+  <li><b>Latency numbers every programmer should know</b>: how long typical operations take.</li>
+  <li><b>Availability numbers</b>: what “three nines” or “five nines” mean in minutes of downtime.</li>
+</ol>
+<p>After that comes one worked example (Twitter's QPS and storage) and a short list of tips.</p>
+
+<h4>What it is for: choosing between designs without building them</h4>
+<p>The talk behind the book's first reference contains the best one-slide demonstration of the technique. The book only lists the reference; the example is worth knowing. You have to render a results page with <b>30 image thumbnails</b>, each made from a 256 KB image on a spinning disk. A seek costs 10 ms and the disk reads 30 MB per second.</p>
+<table>
+  <thead><tr><th>Design</th><th>Arithmetic</th><th class="num">Time</th></tr></thead>
+  <tbody>
+    <tr><td><b>1. Read the images one after another</b></td><td>30 seeks × 10 ms + 30 × 256 KB ÷ 30 MB/s</td><td class="num nw">≈ 560 ms</td></tr>
+    <tr><td><b>2. Issue all 30 reads in parallel</b> (they go to different disks)</td><td>10 ms + 256 KB ÷ 30 MB/s</td><td class="num nw">≈ 18 ms</td></tr>
+  </tbody>
+</table>
+<p>Two lines of arithmetic, a 30× difference, and not a line of code written. Dean's own caveat is on the slide: the parallel figure ignores variance, so expect more like 30 to 60 ms in practice. That is the spirit of the whole chapter. You are not trying to tell 18 from 19. You are trying to tell 18 from 560.</p>
+
+<h4>What the interviewer is grading</h4>
+<p>The book is blunt about it: estimation is all about the <b>process</b>, and solving the problem matters more than the result. Nobody checks your third digit. They watch whether you state assumptions, keep units straight, round sensibly, and then <i>use</i> the number. A number is only worth computing if it can change the drawing:</p>
+<table>
+  <thead><tr><th>Estimate</th><th>The decision it drives</th></tr></thead>
+  <tbody>
+    <tr><td><b>Peak QPS</b></td><td>One server or a fleet; whether a single database primary can take the writes.</td></tr>
+    <tr><td><b>Storage over the retention period</b></td><td>One disk, a sharded database, or an object store.</td></tr>
+    <tr><td><b>Read-to-write ratio</b></td><td>Whether caches and read replicas earn their complexity.</td></tr>
+    <tr><td><b>Latency budget</b></td><td>What may sit on the request path: memory, disk, another region.</td></tr>
+    <tr><td><b>Availability target</b></td><td>How much redundancy you pay for.</td></tr>
+  </tbody>
+</table>
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Before I draw boxes, let me size this. I'll write my assumptions down, round hard, and we can swap in any number you'd rather use. All I need to know is whether we're talking hundreds, thousands or millions per second.”</div>
+
+@topic ch02-pow2 | must | Power of two: the units of data volume | nav=Powers of two
+<div class="callout tip"><span class="ctitle">In one sentence</span>Every extra 10 in the exponent is one step up the unit ladder: 2<sup>10</sup> is about a thousand (KB), 2<sup>20</sup> a million (MB), 2<sup>30</sup> a billion (GB), 2<sup>40</sup> a trillion (TB), 2<sup>50</sup> a quadrillion (PB).</div>
+
+<p>Data volumes in distributed systems get enormous, but the arithmetic stays basic as long as the units are right. The book starts at the very bottom:</p>
+<ul>
+  <li>A <b>byte</b> is a sequence of <b>8 bits</b>.</li>
+  <li>An <b>ASCII character</b> takes one byte of memory.</li>
+</ul>
+
+<h4>Table 2-1: the data volume units</h4>
+<p>The first four columns are the book's table. The last two are added here so you can see what the rounding hides.</p>
+<table>
+  <thead><tr><th>Power</th><th>Approximate value</th><th>Full name</th><th>Short name</th><th class="num">Exact value (added)</th><th class="num">Above the round number by (added)</th></tr></thead>
+  <tbody>
+    <tr><td>2<sup>10</sup></td><td>1 thousand</td><td>1 kilobyte</td><td>1 KB</td><td class="num nw">1,024</td><td class="num">2.4%</td></tr>
+    <tr><td>2<sup>20</sup></td><td>1 million</td><td>1 megabyte</td><td>1 MB</td><td class="num nw">1,048,576</td><td class="num">4.9%</td></tr>
+    <tr><td>2<sup>30</sup></td><td>1 billion</td><td>1 gigabyte</td><td>1 GB</td><td class="num nw">1,073,741,824</td><td class="num">7.4%</td></tr>
+    <tr><td>2<sup>40</sup></td><td>1 trillion</td><td>1 terabyte</td><td>1 TB</td><td class="num nw">1,099,511,627,776</td><td class="num">10.0%</td></tr>
+    <tr><td>2<sup>50</sup></td><td>1 quadrillion</td><td>1 petabyte</td><td>1 PB</td><td class="num nw">1,125,899,906,842,624</td><td class="num">12.6%</td></tr>
+  </tbody>
+</table>
+{{errata:ch02-e-kib}}
+
+<h4>How to use it: multiply the words first</h4>
+<p>Most estimation slips are unit slips. Pair the “thousand / million / billion” in your count with the K / M / G in your size, and the unit of the answer falls out before you touch a digit:</p>
+<table>
+  <thead><tr><th>Count</th><th>× size of each</th><th>= total</th><th>For example</th></tr></thead>
+  <tbody>
+    <tr><td>1 million</td><td>1 KB</td><td><b>1 GB</b></td><td>a million user profiles of 1 KB</td></tr>
+    <tr><td>1 million</td><td>1 MB</td><td><b>1 TB</b></td><td>a million photos of 1 MB</td></tr>
+    <tr><td>1 billion</td><td>1 KB</td><td><b>1 TB</b></td><td>a billion log lines of 1 KB</td></tr>
+    <tr><td>1 billion</td><td>1 MB</td><td><b>1 PB</b></td><td>a billion photos of 1 MB</td></tr>
+  </tbody>
+</table>
+<p>So “30 million media files of 1 MB each” is 30 × (million × MB) = <b>30 TB</b>, which is the exact step the book takes in its Twitter example.</p>
+
+<h4>Sizes worth carrying in your head</h4>
+<div class="kv">
+  <div><b>1 byte</b><span>an ASCII character</span></div>
+  <div><b>4 bytes</b><span>a 32-bit integer (about 4.3 billion values)</span></div>
+  <div><b>8 bytes</b><span>a 64-bit integer, ID or timestamp</span></div>
+  <div><b>16 bytes</b><span>a UUID (128 bits)</span></div>
+</div>
+<p>Other powers that turn up in interviews: 2<sup>8</sup> = 256 (the values one byte can hold), 2<sup>16</sup> = 65,536 (port numbers), 2<sup>32</sup> ≈ 4.3 billion (IPv4 addresses, or a 32-bit counter running out), 2<sup>64</sup> ≈ 1.8 × 10<sup>19</sup> (room to spare).</p>
+
+<calc title="Sold in GB, shown in GiB">{"inputs":[{"id":"gb","label":"Capacity as sold","value":1000,"unit":"GB, decimal"}],
+ "outputs":[{"label":"Bytes","expr":"gb*1e9","fmt":"int","show":"GB × 10^9"},
+ {"label":"What a tool counting in GiB prints","expr":"gb*1e9/2^30","fmt":"num","unit":"GiB","show":"bytes ÷ 2^30"},
+ {"label":"Appears to be missing","expr":"(1-1e9/2^30)*100","fmt":"pct"}],
+ "note":"Nothing is missing. The same bytes are being divided by 1,073,741,824 instead of 1,000,000,000."}</calc>
+
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“I'll use decimal units, so a gigabyte is a billion bytes. If we were ordering hardware I'd check whether the quote is in GB or GiB, because that is a 7% difference at this size.”</div>
+
+@topic ch02-latency | must | Latency numbers every programmer should know (Table 2-2) | nav=Latency numbers
+<div class="callout tip"><span class="ctitle">In one sentence</span>A dozen typical operations, spread over eight orders of magnitude from a CPU cache hit (0.5 ns) to a packet crossing an ocean and back (150 ms); learn the ratios, not the digits.</div>
+
+<p>The book reproduces Jeff Dean's list of how long typical computer operations take. It warns that some numbers are outdated because computers keep getting faster, and adds that they still give a good idea of what is fast and what is slow. Both halves of that sentence are right; the next topic sorts out which rows aged and which did not.</p>
+
+<h4>The units first</h4>
+<p>ns = nanosecond, µs = microsecond, ms = millisecond.</p>
+<div class="kv">
+  <div><b>1 ns</b><span>10<sup>−9</sup> seconds</span></div>
+  <div><b>1 µs</b><span>10<sup>−6</sup> seconds = 1,000 ns</span></div>
+  <div><b>1 ms</b><span>10<sup>−3</sup> seconds = 1,000 µs = 1,000,000 ns</span></div>
+</div>
+
+<h4>Table 2-2: the numbers</h4>
+<p>The first two columns are the book's table. The third is a way to feel the scale: stretch time two billion times, so that the fastest operation, an L1 cache reference, takes <b>one second</b>.</p>
+<table>
+  <thead><tr><th>Operation</th><th class="num">Time</th><th class="num">If an L1 hit took 1 second</th></tr></thead>
+  <tbody>
+    <tr><td>L1 cache reference</td><td class="num nw">0.5 ns</td><td class="num nw">1 second</td></tr>
+    <tr><td>Branch mispredict</td><td class="num nw">5 ns</td><td class="num nw">10 seconds</td></tr>
+    <tr><td>L2 cache reference</td><td class="num nw">7 ns</td><td class="num nw">14 seconds</td></tr>
+    <tr><td>Mutex lock/unlock</td><td class="num nw">100 ns</td><td class="num nw">3.3 minutes</td></tr>
+    <tr><td>Main memory reference</td><td class="num nw">100 ns</td><td class="num nw">3.3 minutes</td></tr>
+    <tr><td>Compress 1K bytes with Zippy</td><td class="num nw">10,000 ns = 10 µs</td><td class="num nw">5.6 hours</td></tr>
+    <tr><td>Send 2K bytes over 1 Gbps network</td><td class="num nw">20,000 ns = 20 µs</td><td class="num nw">11 hours</td></tr>
+    <tr><td>Read 1 MB sequentially from memory</td><td class="num nw">250,000 ns = 250 µs</td><td class="num nw">5.8 days</td></tr>
+    <tr><td>Round trip within the same data center</td><td class="num nw">500,000 ns = 500 µs</td><td class="num nw">11.6 days</td></tr>
+    <tr><td>Disk seek</td><td class="num nw">10,000,000 ns = 10 ms</td><td class="num nw">7.6 months</td></tr>
+    <tr><td>Read 1 MB sequentially from the network</td><td class="num nw">10,000,000 ns = 10 ms</td><td class="num nw">7.6 months</td></tr>
+    <tr><td>Read 1 MB sequentially from disk</td><td class="num nw">30,000,000 ns = 30 ms</td><td class="num nw">1.9 years</td></tr>
+    <tr><td>Send packet CA (California) → Netherlands → CA</td><td class="num nw">150,000,000 ns = 150 ms</td><td class="num nw">9.5 years</td></tr>
+  </tbody>
+</table>
+<p>(Zippy is the name Google used internally for the fast compression library it later open-sourced as Snappy.)</p>
+{{errata:ch02-e-dean}}
+
+<h4>Three bands, each roughly a thousand times slower than the one before</h4>
+<div class="layers">
+  <div><b>Nanoseconds</b><span><span class="cell">CPU caches</span><span class="cell">branch mispredict</span><span class="cell">mutex</span><span class="cell">main memory</span> Work inside one machine's CPU and RAM. Close to free on a request path.</span></div>
+  <div><b>Microseconds</b><span><span class="cell">compress 1 KB</span><span class="cell">send 2 KB on a LAN</span><span class="cell">read 1 MB from RAM</span><span class="cell">data-center round trip</span> Touching a megabyte, or a machine next door. Cheap, but countable.</span></div>
+  <div><b>Milliseconds</b><span><span class="cell">disk seek</span><span class="cell">1 MB from network or disk</span><span class="cell">another continent</span> Moving a disk arm or crossing an ocean. This band is what a latency budget is made of.</span></div>
+</div>
+
+<h4>Rates hiding in the table</h4>
+<ul>
+  <li>1 MB from memory in 250 µs is <b>4 GB per second</b>.</li>
+  <li>1 MB from a 1 Gbps network in 10 ms is <b>100 MB per second</b>.</li>
+  <li>1 MB from disk in 30 ms is about <b>33 MB per second</b>.</li>
+  <li>A 0.5 ms round trip allows at most <b>2,000 back-to-back round trips per second</b> inside a data center.</li>
+  <li>A 150 ms round trip allows <b>6 to 7 back-to-back round trips per second</b> between continents.</li>
+</ul>
+<p>And two ratios that settle most arguments: one disk seek costs as much as <b>100,000 main-memory references</b>, and one cross-continent round trip as much as <b>300 round trips inside the data center</b>.</p>
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Roughly: memory 100 nanoseconds, a hop inside the data center half a millisecond, a disk seek 10 milliseconds, another continent 150 milliseconds. So I want reads served from memory, few hops in sequence, and nothing on the hot path that crosses an ocean.”</div>
+
+@topic ch02-fig | good | Figure 2-1: the 2020 picture, and what is measured today | nav=Figure 2-1 today
+<p>After the table the book shows a picture from a tool built by a Google software engineer (Colin Scott's interactive page), which redraws the list for any year; the book's copy is set to 2020. The picture works by nesting units. One black square is 1 ns. A full block of 100 black squares equals one blue square (100 ns). A hundred blue squares equal one green one (10 µs), and a hundred green ones equal one red one (1 ms).</p>
+
+<h4>Figure 2-1, redrawn</h4>
+<p>Grids of tiny squares don't survive a small screen, so here are the same rows in the figure's four colour groups, each with a bar on a single logarithmic scale (every equal step to the right is ×10). Three rows are too small for the group they were drawn in: the 44 ns network send and the 3 µs memory read sit among the 10 µs squares, and the 49 µs SSD read among the 1 ms squares, so in the book's figure they are a sliver or nothing at all.</p>
+<table>
+  <thead><tr><th>Row, as labelled in the figure</th><th class="num">Value shown for 2020</th><th style="min-width:180px">On one log scale, 1 ns to 150 ms</th></tr></thead>
+  <tbody>
+    <tr><th colspan="3">Black squares · one square = 1 ns</th></tr>
+    <tr><td>L1 cache reference</td><td class="num nw">1 ns</td><td><div class="bar" style="margin-top:7px"><div style="width:2%;background:var(--mutedfg)"></div></div></td></tr>
+    <tr><td>Branch mispredict</td><td class="num nw">3 ns</td><td><div class="bar" style="margin-top:7px"><div style="width:6%;background:var(--mutedfg)"></div></div></td></tr>
+    <tr><td>L2 cache reference</td><td class="num nw">4 ns</td><td><div class="bar" style="margin-top:7px"><div style="width:7%;background:var(--mutedfg)"></div></div></td></tr>
+    <tr><td>Mutex lock/unlock</td><td class="num nw">17 ns</td><td><div class="bar" style="margin-top:7px"><div style="width:15%;background:var(--mutedfg)"></div></div></td></tr>
+    <tr><th colspan="3">Blue squares · one square = 100 ns (ten of them make 1 µs)</th></tr>
+    <tr><td>Main memory reference</td><td class="num nw">100 ns</td><td><div class="bar" style="margin-top:7px"><div style="width:24%"></div></div></td></tr>
+    <tr><td>Compress 1 KB with Zippy</td><td class="num nw">2,000 ns ≈ 2 µs</td><td><div class="bar" style="margin-top:7px"><div style="width:40%"></div></div></td></tr>
+    <tr><th colspan="3">Green squares · one square = 10 µs</th></tr>
+    <tr><td>Send 2,000 bytes over commodity network</td><td class="num nw">44 ns</td><td><div class="bar ok" style="margin-top:7px"><div style="width:20%"></div></div></td></tr>
+    <tr><td>SSD random read</td><td class="num nw">16,000 ns ≈ 16 µs</td><td><div class="bar ok" style="margin-top:7px"><div style="width:51%"></div></div></td></tr>
+    <tr><td>Read 1,000,000 bytes sequentially from memory</td><td class="num nw">3,000 ns ≈ 3 µs</td><td><div class="bar ok" style="margin-top:7px"><div style="width:43%"></div></div></td></tr>
+    <tr><td>Round trip in same datacenter</td><td class="num nw">500,000 ns ≈ 500 µs</td><td><div class="bar ok" style="margin-top:7px"><div style="width:70%"></div></div></td></tr>
+    <tr><th colspan="3">Red squares · one square = 1 ms</th></tr>
+    <tr><td>Read 1,000,000 bytes sequentially from SSD</td><td class="num nw">49,000 ns ≈ 49 µs</td><td><div class="bar" style="margin-top:7px"><div style="width:57%;background:var(--bad)"></div></div></td></tr>
+    <tr><td>Disk seek</td><td class="num nw">2,000,000 ns ≈ 2 ms</td><td><div class="bar" style="margin-top:7px"><div style="width:77%;background:var(--bad)"></div></div></td></tr>
+    <tr><td>Read 1,000,000 bytes sequentially from disk</td><td class="num nw">825,000 ns ≈ 825 µs</td><td><div class="bar" style="margin-top:7px"><div style="width:72%;background:var(--bad)"></div></div></td></tr>
+    <tr><td>Packet roundtrip CA to Netherlands</td><td class="num nw">150,000,000 ns ≈ 150 ms</td><td><div class="bar" style="margin-top:7px"><div style="width:100%;background:var(--bad)"></div></div></td></tr>
+  </tbody>
+</table>
+{{errata:ch02-e-fig}}
+
+<div class="callout analogy"><span class="ctitle">Think of it like this</span>Figure 2-1 is a weather forecast, not a thermometer reading. The page takes figures from the early 2000s, applies a growth rate to each (“network bandwidth doubles every two years”), and prints where that curve lands in the year you pick. Forecasts are useful. They are also how you end up with a hard disk that reads 1.2 GB per second.</div>
+
+<h4>So what is true today?</h4>
+<p>For a measured view, the open <i>napkin-math</i> project re-benchmarks cloud machines and rounds the results for memorising. The last column is from its late-2026 run. Its disk and network rows are 99th-percentile latencies, so they lean pessimistic, and the operations are close to the book's rows but not identical.</p>
+<table>
+  <thead><tr><th>Operation</th><th class="num">Table 2-2 (2009)</th><th class="num">Figure 2-1 (projected, 2020)</th><th class="num">Measured (cloud, 2026)</th><th>Verdict</th></tr></thead>
+  <tbody>
+    <tr><td>Mutex lock/unlock</td><td class="num nw">100 ns</td><td class="num nw">17 ns</td><td class="num">≈ 10 ns free, ≈ 200 ns contended</td><td>Faster, unless threads fight over it.</td></tr>
+    <tr><td>Main memory reference</td><td class="num nw">100 ns</td><td class="num nw">100 ns</td><td class="num">≈ 150 ns (random read)</td><td><b>Unchanged.</b></td></tr>
+    <tr><td>Compress 1 KB with a fast algorithm</td><td class="num nw">10 µs</td><td class="num nw">2 µs</td><td class="num">≈ 2.5 µs</td><td>About 4× faster.</td></tr>
+    <tr><td>Read 1 MB sequentially from memory</td><td class="num nw">250 µs</td><td class="num nw">3 µs</td><td class="num">≈ 30 µs (one thread)</td><td>8× faster. The projection overshot by 10×.</td></tr>
+    <tr><td>Round trip in the same data center</td><td class="num nw">500 µs</td><td class="num nw">500 µs</td><td class="num">≈ 250 µs same zone, ≈ 1 ms across zones</td><td><b>Same ballpark.</b></td></tr>
+    <tr><td>Random read from SSD</td><td class="num nw">not listed</td><td class="num nw">16 µs</td><td class="num">≈ 200 µs (8 KiB, local NVMe)</td><td>The row that changed storage design.</td></tr>
+    <tr><td>Disk seek (spinning disk)</td><td class="num nw">10 ms</td><td class="num nw">2 ms</td><td class="num">≈ 25 ms (random 256 KiB read)</td><td><b>Not improved.</b> The platter still has to turn.</td></tr>
+    <tr><td>Read 1 MB sequentially from a spinning disk</td><td class="num nw">30 ms</td><td class="num nw">825 µs</td><td class="num">≈ 5 ms (200 MiB/s)</td><td>6× faster. Nowhere near the projection.</td></tr>
+    <tr><td>Round trip to another continent</td><td class="num nw">150 ms</td><td class="num nw">150 ms</td><td class="num">≈ 100 ms across the Atlantic, ≈ 200 ms US to Singapore</td><td><b>Unchanged.</b> It is the speed of light.</td></tr>
+  </tbody>
+</table>
+<p>The pattern: anything bound by <b>CPU or bandwidth</b> got several times faster. Anything bound by <b>latency</b> (a memory reference, a hop to another machine, a moving disk arm, distance) barely moved. And one new row, the SSD, made a random read from storage 50 to 100 times cheaper than a disk seek ever was.</p>
+
+<h4>Why 150 ms will never get much better</h4>
+<p>San Francisco to Amsterdam is about 8,800 km along the surface of the globe. Light in optical fibre travels at roughly two thirds of its speed in a vacuum, about 200,000 km per second. There and back is 17,600 km ÷ 200,000 km/s = <b>88 ms</b> before a single router has touched the packet, and real cables do not follow the shortest line. No hardware upgrade fixes geography. You fix it by moving the data closer to the user.</p>
+
+@topic ch02-lessons | must | The five conclusions, turned into design rules | nav=Five conclusions
+<div class="callout tip"><span class="ctitle">In one sentence</span>The latency table boils down to five habits: serve from memory, avoid random disk access, compress cheaply, compress before slow links, and keep chatty traffic inside one data center.</div>
+<div class="callout analogy"><span class="ctitle">Think of it like this</span>Cooking. RAM is the ingredient already on the counter. An SSD is the pantry next door. A spinning disk is a trip to the shop. Another region is ordering from overseas. A good cook does not order saffron from abroad while the onions are frying.</div>
+
+<p>From Figure 2-1 the book draws five conclusions:</p>
+<ol>
+  <li>Memory is fast but the disk is slow.</li>
+  <li>Avoid disk seeks if possible.</li>
+  <li>Simple compression algorithms are fast.</li>
+  <li>Compress data before sending it over the internet if possible.</li>
+  <li>Data centers are usually in different regions, and it takes time to send data between them.</li>
+</ol>
+<p>Here they are on one request path, with Table 2-2's numbers on the arrows:</p>
+<diagram caption="Playbook sketch (not a book figure) · Table 2-2 laid over a request path: the further from the CPU, the more it costs">
+client u "User\n~Netherlands" @0,0.6
+servers app "App servers" @2.3,0.6
+cache c "Cache\n~RAM: 100 ns per reference" @4.6,0
+db d "Database\n~disk: 10 ms per seek" @4.6,1.2
+u <-> app "≈ 150 ms round trip\n~another continent"
+app <-> c "≈ 0.5 ms round trip"
+app <-> d "≈ 0.5 ms round trip"
+group "One data center (California)" app c d
+</diagram>
+
+<h4>From conclusion to habit</h4>
+<table>
+  <thead><tr><th>Conclusion</th><th>The design habit</th><th>Where you'll meet it in the book</th></tr></thead>
+  <tbody>
+    <tr><td><b>1. Memory is fast, disk is slow</b></td><td>Keep hot data in RAM: caches and in-memory stores in front of anything that reads from disk.</td><td>The cache tier in <a href="#/ch/ch01">Chapter 1</a>; the Redis counters in <a href="#/ch/ch04">Chapter 4</a>.</td></tr>
+    <tr><td><b>2. Avoid disk seeks</b></td><td>Prefer sequential I/O: append to a log, write sorted files, batch small writes into big ones.</td><td>The commit log and SSTables in <a href="#/ch/ch06">Chapter 6</a>.</td></tr>
+    <tr><td><b>3. Simple compression is fast</b></td><td>Compress by default where bytes travel or rest; a fast compressor costs microseconds per kilobyte.</td><td>Compressed blocks in <a href="#/ch/ch15">Chapter 15</a>.</td></tr>
+    <tr><td><b>4. Compress before sending over the internet</b></td><td>The slower the link, the bigger the win. Text formats (JSON, HTML, logs) shrink well.</td><td>Any API response; any cross-region replication stream.</td></tr>
+    <tr><td><b>5. Regions are far apart</b></td><td>Keep chatty calls inside one data center. Put data near users, and replicate between regions in the background.</td><td>CDN and multiple data centers in <a href="#/ch/ch01">Chapter 1</a>; the consistency trade-offs in <a href="#/ch/ch06">Chapter 6</a>.</td></tr>
+  </tbody>
+</table>
+
+<h4>Conclusions 3 and 4, with numbers</h4>
+<p>Take a 1 MB JSON payload and a 100 Mbps link. Uncompressed, the transfer takes 80 ms. A Snappy-class compressor handles about 250 MB per second on one core, so compressing costs 4 ms; if the payload halves, sending it takes 40 ms. Total 44 ms instead of 80. Now change the link in the calculator to a 10 Gbps data-center link and watch the answer flip: the transfer was only 0.8 ms to begin with, and compression makes it slower end to end. Inside a data center you compress to save bandwidth and storage, not time. That is why the book's wording says “over the <i>internet</i>”.</p>
+<calc title="Compress before sending?">{"inputs":[{"id":"mb","label":"Payload","value":1,"unit":"MB"},
+ {"id":"link","label":"Link speed","value":100,"unit":"Mbps","hint":"try 10000 for a data-center link"},
+ {"id":"speed","label":"Compression speed","value":250,"unit":"MB per second"},
+ {"id":"ratio","label":"Compression ratio","value":2,"hint":"2 means half the size"}],
+ "outputs":[{"id":"plain","label":"Send uncompressed","expr":"mb*8/link","fmt":"dur","show":"MB × 8 ÷ Mbps"},
+ {"id":"c","label":"Time to compress","expr":"mb/speed","fmt":"dur"},
+ {"id":"s","label":"Send the compressed payload","expr":"mb/ratio*8/link","fmt":"dur"},
+ {"id":"tot","label":"Compress + send","expr":"c+s","fmt":"dur"},
+ {"label":"Time saved by compressing","expr":"(1-tot/plain)*100","fmt":"pct","show":"negative means compression made it slower"}],
+ "note":"Decompression on the far side is ignored; for this class of algorithm it is faster than compression. Already-compressed data (JPEG, video) will not shrink, so the ratio is 1 and compressing is pure cost."}</calc>
+
+<div class="callout"><span class="ctitle">What changed since these lists were written</span>Conclusion 2 was written for spinning disks, where a random read meant moving a mechanical arm for about 10 ms. On an SSD a random read costs roughly 0.1 to 0.2 ms, some 50 to 100 times less, so “avoid seeks” matters much less for data on flash. It still matters in three places: spinning disks (still used where cheap bulk capacity counts), network-attached cloud disks (about 1 ms per read), and any code that does thousands of small reads where one large sequential read would do. Conclusion 1 survives intact: a memory reference is still more than a thousand times cheaper than the fastest SSD read. The network conclusions have not aged at all.</div>
+
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Hot reads come from memory. Writes go to disk sequentially. Payloads leaving the data center are compressed. And I count round trips: inside a data center they're half a millisecond each, across regions I get about seven per second, so anything chatty stays local.”</div>
+
+@topic ch02-availability | must | Availability numbers: nines, SLAs and downtime (Table 2-3) | nav=Availability
+<div class="callout tip"><span class="ctitle">In one sentence</span>Availability is the share of time a service is operational, and each extra nine cuts the allowed downtime by ten: from 3.65 days a year at 99% to about half a minute at 99.9999%.</div>
+<div class="callout analogy"><span class="ctitle">Think of it like this</span>A shop that is “almost always open”. Open 99% of the time means shut for three and a half days a year. Fine for a barber, not for an emergency room. The percentage sounds the same; the right number depends on who is standing at the door.</div>
+
+<p><b>High availability</b> is the ability of a system to be continuously operational for a desirably long period of time. It is measured as a percentage: 100% means a service with zero downtime, and most services fall between 99% and 100%.</p>
+
+<h4>SLA: the promise in writing</h4>
+<p>A <b>service level agreement (SLA)</b> is an agreement between a service provider and its customer that formally defines the level of uptime the service will deliver. The book points to the three big cloud providers as examples. What they commit to depends on how much redundancy <i>you</i> deploy, which is the lesson hiding in this table:</p>
+<table>
+  <thead><tr><th>Compute SLA, as published in December 2026</th><th class="num">Spread over two or more zones</th><th class="num">One instance on its own</th></tr></thead>
+  <tbody>
+    <tr><td>Amazon EC2</td><td class="num">99.99%</td><td class="num">99.5%</td></tr>
+    <tr><td>Google Compute Engine</td><td class="num">99.99%</td><td class="num">99.9% (99.95% for memory-optimized)</td></tr>
+    <tr><td>Azure Virtual Machines</td><td class="num">99.99%</td><td class="num">99.9%, 99.5% or 95%, depending on the disk type</td></tr>
+  </tbody>
+</table>
+{{errata:ch02-e-sla}}
+
+<h4>Counting nines: Table 2-3</h4>
+<p>Uptime is traditionally measured in nines, and the number of nines maps directly to expected downtime. The monthly column is added here, because cloud SLAs are measured per month:</p>
+<table>
+  <thead><tr><th>Availability %</th><th class="num">Downtime per day</th><th class="num">Downtime per 30-day month (added)</th><th class="num">Downtime per year</th></tr></thead>
+  <tbody>
+    <tr><td>99% (two nines)</td><td class="num nw">14.40 minutes</td><td class="num nw">7.2 hours</td><td class="num nw">3.65 days</td></tr>
+    <tr><td>99.9% (three nines)</td><td class="num nw">1.44 minutes</td><td class="num nw">43.2 minutes</td><td class="num nw">8.77 hours</td></tr>
+    <tr><td>99.99% (four nines)</td><td class="num nw">8.64 seconds</td><td class="num nw">4.32 minutes</td><td class="num nw">52.60 minutes</td></tr>
+    <tr><td>99.999% (five nines)</td><td class="num nw">864.00 milliseconds</td><td class="num nw">25.9 seconds</td><td class="num nw">5.26 minutes</td></tr>
+    <tr><td>99.9999% (six nines)</td><td class="num nw">86.40 milliseconds</td><td class="num nw">2.59 seconds</td><td class="num nw">31.56 seconds</td></tr>
+  </tbody>
+</table>
+<p>Every number in the book's table checks out. One detail if you recompute it: the yearly column uses a 365.25-day year, which is why three nines shows 8.77 hours where 365 days would give 8.76. Nobody will ever care about that difference, which is rather the point of this chapter.</p>
+<p>The formula behind every cell is <code>downtime = (1 − availability) × period</code>. The shortcut worth memorising: <b>three nines is about 9 hours a year, and every extra nine divides by ten</b> (four nines about 53 minutes, five nines about 5 minutes).</p>
+
+<calc title="Downtime budget">{"inputs":[{"id":"a","label":"Availability target","value":99.9,"unit":"%"},
+ {"id":"days","label":"Days in a year","value":365.25,"hint":"the book's table uses 365.25"},
+ {"id":"req","label":"Requests per day","value":1000000,"hint":"for the request-based view"}],
+ "outputs":[{"id":"f","label":"Share allowed to fail","expr":"100-a","fmt":"pct","show":"100% − availability"},
+ {"label":"Downtime allowed per day","expr":"f/100*86400","fmt":"dur"},
+ {"label":"Per 30-day month","expr":"f/100*30*86400","fmt":"dur"},
+ {"label":"Per year","expr":"f/100*days*86400","fmt":"dur"},
+ {"label":"Failed requests allowed per day","expr":"f/100*req","fmt":"int"}],
+ "note":"With 365.25 days the yearly row reproduces Table 2-3. Try 99.99 and 99.999 and watch each row shrink tenfold."}</calc>
+
+<div class="callout warn"><span class="ctitle">“The more nines, the better”? For users, yes. For budgets, no.</span>The book says the more nines the better. Each extra nine is ten times less downtime and a good deal more than ten times the effort: redundancy in every tier, automated failover, slower and more careful releases. Google's SRE book makes the opposite point on purpose: past a certain level, more reliability is worse for a service, because the cost and the lost speed of change buy an improvement users cannot perceive (someone on a 99% reliable phone connection cannot tell 99.99% from 99.999%). In an interview, pick the target the product needs and say what it costs.</div>
+
+<h4>SLA, SLO, SLI: three words interviewers expect you to keep apart</h4>
+<p>The book only uses “SLA”. Day to day, engineers use three terms (the vocabulary comes from Google's SRE book):</p>
+<ul>
+  <li><b>SLI</b> (indicator): what you measure, for example the fraction of requests that succeed.</li>
+  <li><b>SLO</b> (objective): the target you set for it, for example 99.95% over 30 days.</li>
+  <li><b>SLA</b> (agreement): a contract with consequences, usually money back, if the objective is missed.</li>
+</ul>
+<p>The quick test from the same source: ask what happens if the target is missed. If nothing contractual happens, it is an SLO. Teams usually hold themselves to an internal SLO that is tighter than the SLA they sign, to keep a safety margin.</p>
+
+<div class="callout"><span class="ctitle">Availability is not durability</span>Availability asks “can I reach it right now?”. Durability asks “is my data still there?”. Amazon S3, for example, is designed for 99.999999999% (eleven nines) durability of objects. That is a statement about not losing data, and says nothing about how many minutes a year the service may be unreachable.</div>
+
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Three nines is about nine hours of downtime a year, four nines under an hour, five nines about five minutes. For this product I'd target four nines on the read path. That is roughly four minutes a month, which no human on call can meet by hand, so it implies redundancy across zones and automatic failover.”</div>
+
+@topic ch02-avail-math | good | Combining nines: chains and redundancy | nav=Combining nines
+<div class="callout tip"><span class="ctitle">In one sentence</span>Components that all have to work multiply their availabilities, so the whole is worse than its worst part; redundant copies multiply their <i>failure</i> probabilities, so the whole is better than its best part, as long as they fail independently.</div>
+<div class="callout analogy"><span class="ctitle">Think of it like this</span>Old fairy lights wired in series: one dead bulb and the whole string goes dark. Wire the bulbs in parallel and the string only goes dark when every bulb has died. A request path is the first kind of wiring. Replicas are the second.</div>
+
+<p>The book stops at the table of nines. The first follow-up in an interview is almost always “and what is the availability of the <i>whole</i> system?”, so here is the arithmetic. This topic is this playbook's addition; the formulas are the standard ones, and AWS's reliability guidance uses the same.</p>
+
+<h4>In series: everything must work, so multiply</h4>
+<diagram caption="Playbook sketch (not a book figure) · Hard dependencies in series: the request fails if any one of them is down">
+client u "User" @0,0
+lb l "Load balancer\n~99.99%" @1.5,0
+servers a "App tier\n~99.9%" @3,0
+db d "Database\n~99.95%" @4.5,0
+u -> l
+l -> a
+a -> d
+</diagram>
+<p>99.99% × 99.9% × 99.95% ≈ <b>99.84%</b>. Three respectable components add up to about 14 hours of downtime a year, worse than any one of them alone. A rule of thumb that follows: ten dependencies at four nines each leave you with three nines.</p>
+
+<h4>In parallel: any one is enough, so multiply the failures</h4>
+<diagram caption="Playbook sketch (not a book figure) · Redundant servers: the request fails only if both are down at the same moment">
+client u "User" @0,0.6
+lb l "Load balancer" @1.5,0.6
+server a "Server A\n~99%" @3.1,0
+server b "Server B\n~99%" @3.1,1.2
+note n "both down at once:\n1% × 1% = 0.01%\nso the pair is 99.99%" @4.7,0.6
+u -> l
+l -> a
+l -> b
+</diagram>
+<p>Each server is down 1% of the time. Both are down together 1% × 1% = 0.01% of the time, so the pair is <b>99.99%</b> available. Two mediocre servers beat one excellent one. This is the arithmetic behind the load-balanced web tier and the database replicas of <a href="#/ch/ch01">Chapter 1</a>, and behind the two columns of the cloud SLA table in the previous topic.</p>
+<div class="callout warn"><span class="ctitle">The word doing all the work: independently</span>The multiplication only holds if the copies fail for unrelated reasons. Two servers running the same bad release, sitting in the same zone, or sharing one database are not independent, and the pair is little better than one. That is why redundancy is spread across zones and why releases roll out gradually.</div>
+
+<calc title="Chain it, then double it">{"inputs":[{"id":"a","label":"Availability of one component","value":99.9,"unit":"%"},
+ {"id":"n","label":"Hard dependencies in series","value":5},
+ {"id":"r","label":"Redundant copies of one component","value":2}],
+ "outputs":[{"id":"s","label":"The chain of n: availability","expr":"100*(a/100)^n","fmt":"pct","show":"availability ^ n"},
+ {"label":"The chain: downtime per year","expr":"(1-s/100)*365*86400","fmt":"dur"},
+ {"label":"The chain fails one request in","expr":"1/(1-s/100)","fmt":"int"},
+ {"label":"r copies: downtime per year","expr":"(1-a/100)^r*365*86400","fmt":"dur","show":"(1 − availability) ^ r"},
+ {"label":"r copies fail one request in","expr":"1/(1-a/100)^r","fmt":"si"}],
+ "note":"Assumes independent failures. Real systems combine both: a chain of tiers, each tier made of redundant copies."}</calc>
+
+<h4>Two more ways to say the same thing</h4>
+<ul>
+  <li><b>Count requests, not minutes.</b> A service spread over many servers and regions is rarely “down”; it fails some requests. So availability is often measured as successful requests ÷ all requests. The SRE book's example: 2.5 million requests a day at a 99.99% target leaves room for 250 failures. That allowance is the <b>error budget</b>.</li>
+  <li><b>Fail less often, or recover faster.</b> Availability = MTBF ÷ (MTBF + MTTR): mean time between failures, over that plus mean time to recover. A component that fails every 150 days and takes an hour to bring back is 99.97% available. Halving the recovery time buys as much as doubling the time between failures, and is usually far cheaper.</li>
+</ul>
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“My request path has four hard dependencies at three nines each, so I can't promise better than about 99.6% without changing the structure. I'd either make some of them soft, with a cache or a fallback, or make each one redundant across zones.”</div>
+
+@topic ch02-twitter | must | Worked example: Twitter QPS and storage | nav=Twitter example
+<div class="callout tip"><span class="ctitle">In one sentence</span>Five assumptions and a handful of multiplications: 150 million daily users posting twice a day is about 3,500 tweets per second, and a megabyte of media on every tenth tweet is 30 TB a day, about 55 PB in five years.</div>
+
+<p>This is the book's one worked estimate. It starts with a disclaimer worth copying in an interview: the numbers are for this exercise only and are not real numbers from Twitter.</p>
+
+<h4>Step 1: write the assumptions down</h4>
+<ul>
+  <li>300 million monthly active users (MAU).</li>
+  <li>50% of users use Twitter daily.</li>
+  <li>Users post 2 tweets per day on average.</li>
+  <li>10% of tweets contain media.</li>
+  <li>Data is stored for 5 years.</li>
+</ul>
+
+<h4>Step 2: follow the chain</h4>
+<diagram caption="Playbook sketch (not a book figure) · The book's whole estimate as one chain of multiplications" cellw="160">
+box mau "300 M\n~monthly users" @0,0
+box dau "150 M\n~daily users" @1.3,0
+box tw "300 M\n~tweets per day" @2.6,0 accent
+box qps "≈ 3,500 / s\n~average QPS" @3.9,0
+box peak "≈ 7,000 / s\n~peak QPS" @5.2,0 warn
+box media "30 M\n~with media, per day" @2.6,1.3
+box day "30 TB\n~media per day" @3.9,1.3
+box five "≈ 55 PB\n~in 5 years" @5.2,1.3 warn
+mau -> dau "× 50%"
+dau -> tw "× 2"
+tw -> qps "÷ 86,400"
+qps -> peak "× 2"
+tw -> media "× 10%"
+media -> day "× 1 MB"
+day -> five "× 365 × 5"
+</diagram>
+
+<h4>The QPS estimate</h4>
+<ol class="flow">
+  <li><b>Daily active users (DAU)</b> = 300 million × 50% = <b>150 million</b>.</li>
+  <li><b>Tweets per day</b> = 150 million × 2 = 300 million.</li>
+  <li><b>Tweets QPS</b> = 300 million ÷ 24 hours ÷ 3,600 seconds = 3,472, call it <b>~3,500</b>.</li>
+  <li><b>Peak QPS</b> = 2 × QPS = <b>~7,000</b>.</li>
+</ol>
+<p>Notice what this number is: <i>writes</i>. It counts tweets being posted. The book does not estimate how often tweets are read, which for a product like this is the far bigger number (the what-if topic picks that up). The factor of 2 for the peak is an assumption too, and the book does not list it with the others. Say it out loud when you use it.</p>
+
+<h4>The storage estimate</h4>
+<p>The book lists what an average tweet contains and then says it will only estimate media storage. Here is the list with the sizes corrected:</p>
+<table>
+  <thead><tr><th>Field</th><th class="num">Size</th><th>Note</th></tr></thead>
+  <tbody>
+    <tr><td><code>tweet_id</code></td><td class="num nw">8 bytes</td><td>A 64-bit ID. The book prints “64 bytes”.</td></tr>
+    <tr><td><code>text</code></td><td class="num nw">140 bytes</td><td>The book's figure: the old 140-character limit at one byte per character. Today the limit is 280 characters.</td></tr>
+    <tr><td><code>media</code></td><td class="num nw">1 MB</td><td>Present on 10% of tweets.</td></tr>
+  </tbody>
+</table>
+<diagram type="bits" caption="Playbook sketch (not a book figure) · A 64-bit ID is eight bytes of 8 bits each, not 64 bytes">
+8 "byte 1"
+8 "byte 2"
+8 "byte 3"
+8 "byte 4"
+8 "byte 5"
+8 "byte 6"
+8 "byte 7"
+8 "byte 8"
+</diagram>
+{{errata:ch02-e-tweet}}
+<ol class="flow">
+  <li><b>Media storage per day</b> = 150 million × 2 × 10% × 1 MB = 30 million MB = <b>30 TB per day</b>.</li>
+  <li><b>5-year media storage</b> = 30 TB × 365 × 5 = 54,750 TB = <b>~55 PB</b>.</li>
+</ol>
+<p>Why is it fair to skip the text? 300 million tweets × roughly 150 bytes is about 45 GB a day. Next to 30 TB of media that is 0.15%: a rounding error on a rounding error. Part of the skill is knowing what you may ignore, and saying that you are ignoring it.</p>
+
+<div class="kv">
+  <div><b>150 million</b><span>daily active users</span></div>
+  <div><b>~3,500 / s</b><span>tweets written, average</span></div>
+  <div><b>~7,000 / s</b><span>tweets written, peak</span></div>
+  <div><b>30 TB / day</b><span>new media</span></div>
+  <div><b>~55 PB</b><span>media after 5 years</span></div>
+</div>
+
+<calc title="Twitter: QPS and media storage">{"inputs":[{"id":"mau","label":"Monthly active users","value":300000000},
+ {"id":"daily","label":"Share who use it daily","value":50,"unit":"%"},
+ {"id":"tw","label":"Tweets per daily user per day","value":2},
+ {"id":"pk","label":"Peak factor","value":2,"hint":"peak ÷ average"},
+ {"id":"mp","label":"Tweets that contain media","value":10,"unit":"%"},
+ {"id":"mb","label":"Media size","value":1,"unit":"MB"},
+ {"id":"yrs","label":"Years kept","value":5}],
+ "outputs":[{"id":"dau","label":"Daily active users","expr":"mau*daily/100","fmt":"si","show":"MAU × daily share"},
+ {"id":"t","label":"Tweets per day","expr":"dau*tw","fmt":"si"},
+ {"id":"q","label":"Average tweet QPS","expr":"t/86400","fmt":"int","show":"tweets per day ÷ 86,400"},
+ {"label":"Peak tweet QPS","expr":"q*pk","fmt":"int"},
+ {"id":"d","label":"New media per day","expr":"t*mp/100*mb*1000000","fmt":"bytes","show":"tweets × media share × size"},
+ {"label":"Media kept after the retention period","expr":"d*365*yrs","fmt":"bytes","show":"per day × 365 × years"}],
+ "note":"The exact results are 3,472 QPS and 54.75 PB. The book rounds to ~3,500 and ~55 PB, which is the right instinct."}</calc>
+
+<div class="callout"><span class="ctitle">Reality check</span>How close is a made-up estimate to the real thing? In August 2013 Twitter's engineering blog said the service took in more than 500 million tweets a day, about 5,700 per second on average: the same order of magnitude as the book's 3,500. The peak is another story. The record that month was 143,199 tweets in a single second, about 25 times the average, not 2 times.</div>
+
+<h4>What the numbers decide</h4>
+<ul>
+  <li><b>~7,000 writes per second at peak:</b> more than you want to bet on one database primary, so plan for partitioned writes (sharding, or a store built for write volume) from the start.</li>
+  <li><b>55 PB of media:</b> that is not a database. It is an object store, with a CDN in front for reads.</li>
+  <li><b>45 GB of text a day</b> (about 80 TB in five years): the tweet table and the media differ in size by a factor of about 700. They are two storage problems; design them separately.</li>
+</ul>
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“300 million monthly users, half of them daily, two posts each: 300 million posts a day, so about 3,500 writes per second, 7,000 at a 2× peak. A tenth carry a megabyte of media: 30 terabytes a day, roughly 55 petabytes over five years. So the write path needs partitioning, and media goes to object storage behind a CDN.”</div>
+
+@topic ch02-recipe | must | A recipe for the estimates you will be asked for | nav=The recipe
+<div class="callout tip"><span class="ctitle">In one sentence</span>Nearly every capacity estimate is the same ladder: users, actions per day, per second, peak; then separately bytes per day and bytes kept. Cache size and server count hang off those.</div>
+
+<p>The book's last tip lists the estimates that get asked most: <b>QPS, peak QPS, storage, cache, number of servers</b>. The Twitter example demonstrates the first three. The book leaves cache and servers as practice, so the formulas for those two (and for bandwidth) are this playbook's addition, using the usual interview conventions.</p>
+<ol class="flow">
+  <li><b>Daily active users.</b> <code>DAU = MAU × share active daily</code>. If the interviewer gives DAU directly, skip this step.</li>
+  <li><b>Actions per day.</b> <code>DAU × actions per user per day</code>. Do it once per kind of action: posts, reads, uploads.</li>
+  <li><b>Average QPS.</b> <code>actions per day ÷ 86,400</code>. In your head: divide by 100,000, then add about 15%.</li>
+  <li><b>Peak QPS.</b> <code>average × peak factor</code>. The book uses 2. State your factor; spiky products need far more.</li>
+  <li><b>Storage.</b> <code>new objects per day × bytes per object × days kept</code>, then <code>× number of copies</code> for what you actually have to buy.</li>
+  <li><b>Bandwidth.</b> <code>bytes per day × 8 ÷ 86,400</code> gives bits per second. Links are sold in bits, storage in bytes.</li>
+  <li><b>Cache memory.</b> <code>objects worth caching × bytes per object</code>. A common starting point is the 80/20 rule: assume 20% of the objects serve 80% of the reads, and cache that 20%.</li>
+  <li><b>Servers.</b> <code>peak QPS ÷ QPS one server can sustain</code>, plus spare capacity so that losing a server (or a zone) at peak is survivable.</li>
+</ol>
+
+<h4>Constants that make the arithmetic fast</h4>
+<table>
+  <thead><tr><th>Fact</th><th class="num">Exact</th><th>Round to</th></tr></thead>
+  <tbody>
+    <tr><td>Seconds in a day</td><td class="num nw">86,400</td><td>10<sup>5</sup>, then add about 15% to the quotient</td></tr>
+    <tr><td>Seconds in a 30-day month</td><td class="num nw">2,592,000</td><td>2.5 million</td></tr>
+    <tr><td>Seconds in a year</td><td class="num nw">31,536,000</td><td>30 million</td></tr>
+    <tr><td>1 million per day</td><td class="num nw">11.6 per second</td><td>12 per second</td></tr>
+    <tr><td>1 billion per day</td><td class="num nw">11,574 per second</td><td>12,000 per second</td></tr>
+  </tbody>
+</table>
+
+<h4>The two the book leaves to you, on the Twitter numbers</h4>
+<p><b>Cache.</b> Say you want the hottest 20% of the last day's tweets in memory, and a cached tweet with its metadata takes about 1 KB. 300 million × 20% × 1 KB = <b>60 GB</b>. That fits in the RAM of one large machine. You would still spread it over several, for redundancy and to share the read load.</p>
+<p><b>Servers.</b> Say each daily user opens the timeline 20 times a day: 150 million × 20 ÷ 86,400 ≈ 35,000 reads per second, 70,000 at a 2× peak. If a load test shows one app server sustains 1,000 requests per second at a comfortable CPU level, that is <b>70 servers</b>, about 90 with 30% spare for failures. “1,000 per server” is the weakest number in that sentence, which is why real teams measure it instead of guessing.</p>
+
+<calc title="From users to servers">{"inputs":[{"id":"dau","label":"Daily active users","value":150000000},
+ {"id":"n","label":"Requests per user per day","value":20},
+ {"id":"pk","label":"Peak factor","value":2},
+ {"id":"cap","label":"Requests per second one server sustains","value":1000,"hint":"measure it with a load test"},
+ {"id":"spare","label":"Spare capacity","value":30,"unit":"%"}],
+ "outputs":[{"id":"q","label":"Average QPS","expr":"dau*n/86400","fmt":"int","show":"DAU × requests ÷ 86,400"},
+ {"id":"p","label":"Peak QPS","expr":"q*pk","fmt":"int"},
+ {"label":"Servers needed at peak","expr":"ceil(p/cap)","fmt":"int","show":"peak ÷ per-server capacity"},
+ {"label":"Servers with spare capacity","expr":"ceil(p/cap*(1+spare/100))","fmt":"int"}],
+ "note":"The per-server figure is the input most likely to be wrong by 5× in either direction. Everything else is multiplication."}</calc>
+
+<div class="callout warn"><span class="ctitle">Peak sizes the fleet; average sizes the bill</span>Servers, connection pools and queues have to survive the <i>peak</i> second. Storage, bandwidth invoices and the monthly cloud bill follow the <i>average</i>. Mixing the two is the most common way to be wrong by exactly the peak factor.</div>
+
+@topic ch02-whatif | must | What if the interviewer said otherwise? | whatif | nav=What if…?
+<p>This chapter has no scoping dialogue, but the Twitter estimate stands on five stated assumptions and two unstated ones (the peak factor, and that only writes are counted). Interviewers probe by changing one and watching whether you redo the chain calmly or start over. Here is each assumption flipped, followed by the two process curveballs: “be precise” and “here are different units”.</p>
+
+<whatif title="What if… only 10% of monthly users showed up each day?" taken="50% of users use Twitter daily." other="Only 10% do.">
+<h5>How the estimate changes</h5>
+<ul>
+  <li>DAU drops to 30 million, tweets to 60 million a day.</li>
+  <li>QPS: 60 million ÷ 86,400 ≈ <b>700</b>, peak about 1,400.</li>
+  <li>Media: 6 TB a day, about <b>11 PB</b> in five years.</li>
+</ul>
+<p>Everything divides by five, because the chain is a pure product: every later number is proportional to DAU. You never need to redo the whole estimate. Scale the answers.</p>
+<h5>How the design changes</h5>
+<p>A few hundred writes per second no longer force partitioned writes on day one. A primary with replicas can carry that, and sharding becomes something you plan for instead of something you start with. 11 PB of media is still an object store and a CDN. So the write path gets simpler and the media path does not change at all.</p>
+<h5>Choose it or avoid it?</h5>
+<p>The daily-to-monthly ratio depends on the kind of product: something people open many times a day sits high, something used for an occasional errand sits low. If the interviewer can give you DAU directly, take it and skip the guess. In a real system, design for the high case and pay for the actual one by scaling the stateless tiers with demand.</p>
+</whatif>
+
+<whatif title="What if… they ask about reads, and reads are 10× the writes?" taken="Only tweets posted are counted: about 3,500 writes per second." other="Estimate the read path too. Assume ten reads for every write.">
+<h5>How the estimate changes</h5>
+<ul>
+  <li>Reads: 10 × 3,500 ≈ <b>35,000 per second</b>, 70,000 at peak. (That is each daily user loading the timeline 20 times a day.)</li>
+  <li>At 100 reads per write it would be 350,000 per second.</li>
+  <li>Storage does not move. Reading creates no data.</li>
+</ul>
+<h5>How the design changes</h5>
+<ul>
+  <li><b>The read path becomes the design.</b> Caches, read replicas and precomputed timelines (the fan-out of <a href="#/ch/ch11">Chapter 11</a>) exist because of this ratio.</li>
+  <li><b>You now owe a cache estimate.</b> The hot 20% of a day's tweets at about 1 KB each is 60 GB (worked in <a href="#/ch/ch02/ch02-recipe">the recipe</a>).</li>
+  <li><b>Media reads move to a CDN</b>, so image bytes never touch your application servers.</li>
+</ul>
+<h5>Choose it or avoid it?</h5>
+<p>Almost every consumer product is read-heavy, so ask for the read-to-write ratio early. It shapes more of the architecture than total QPS does. The exceptions are write-heavy by nature: logging and metrics ingestion, sensor data, chat. There the numbers to worry about are the write path and storage growth, and a cache buys little.</p>
+</whatif>
+
+<whatif title="What if… the media were video instead of images?" taken="10% of tweets contain media of about 1 MB." other="The media is video: tens of megabytes per clip.">
+<h5>How the estimate changes</h5>
+<ul>
+  <li>Take 50 MB per clip. 30 million clips × 50 MB = <b>1.5 PB per day</b>.</li>
+  <li>Five years: 1.5 PB × 365 × 5 ≈ <b>2.7 EB</b> (exabytes), fifty times the image case.</li>
+  <li>Ingest bandwidth: 1.5 PB a day is about <b>140 Gbit/s</b> of continuous upload.</li>
+  <li>QPS is untouched: still about 3,500 tweets per second.</li>
+</ul>
+<p>That last line is the insight. Request rate and byte volume are separate axes, and one assumption moved the second by 50× without touching the first.</p>
+<h5>How the design changes</h5>
+<ul>
+  <li><b>Uploads</b> become chunked and resumable. Nobody re-sends 50 MB after a dropped connection.</li>
+  <li><b>A transcoding pipeline</b> appears, and each clip is stored in several resolutions, which multiplies the stored bytes again (<a href="#/ch/ch14">Chapter 14</a> is this design).</li>
+  <li><b>CDN egress</b> becomes the largest line on the bill, ahead of storage.</li>
+  <li><b>Tiering</b> matters: access follows a long tail, with a few clips getting most of the views, so most of the bytes can sit on cheaper storage.</li>
+</ul>
+<h5>Choose it or avoid it?</h5>
+<p>If the product allows it, bound the problem before you build for it: cap clip length and resolution, compress hard on upload, and expire or move cold content. The book's own YouTube chapter assumes 300 MB per upload, six times the figure used here, so always ask what “video” means.</p>
+</whatif>
+
+<whatif title="What if… data were kept for one year, or forever?" taken="Data is stored for 5 years." other="One year only. Or: nothing is ever deleted.">
+<h5>How the estimate changes</h5>
+<ul>
+  <li><b>One year:</b> 30 TB × 365 ≈ <b>11 PB</b>, a fifth of the book's figure.</li>
+  <li><b>Forever:</b> there is no total, only a growth rate: about 11 PB a year, or 2.7 PB per quarter, before the user base grows.</li>
+  <li><b>Either way, count the copies:</b> the 55 PB is logical data. With three copies you provision about 165 PB.</li>
+</ul>
+<h5>How the design changes</h5>
+<ul>
+  <li><b>A retention limit is a feature you have to build.</b> Something must find and delete expired data: lifecycle rules on the object store, time-partitioned tables you can drop whole, and care around backups and replicas that still hold the bytes.</li>
+  <li><b>“Forever” turns sizing into a schedule.</b> The question becomes how much capacity to add each quarter, and when to move old data to cheaper, slower storage.</li>
+</ul>
+<h5>Choose it or avoid it?</h5>
+<p>Retention is usually a product or legal decision, not an engineering one, so ask instead of assuming. Engineers do get a say through the cost: showing that year six costs as much as year one, for data hardly anyone reads, is how retention limits and cold tiers get approved.</p>
+</whatif>
+
+<whatif title="What if… peak traffic were 10× or 25× the average, not 2×?" taken="Peak QPS = 2 × average QPS." other="A spiky product: the busiest second is 10 to 25 times the average.">
+<h5>How the estimate changes</h5>
+<ul>
+  <li>10×: about <b>35,000</b> tweets per second. 25×: about <b>87,000</b>.</li>
+  <li>Storage and the daily totals do not change. A spike moves <i>when</i> the tweets arrive, not how many there are.</li>
+</ul>
+<p>This is not a far-fetched fork. Twitter's real record in 2013, 143,199 tweets in one second against an average of about 5,700, was a factor of 25.</p>
+<h5>How the design changes</h5>
+<ul>
+  <li><b>You stop provisioning for the peak.</b> Running 25× the hardware all year for one second is waste.</li>
+  <li><b>Buffer:</b> put a queue between accepting a write and processing it, so a burst becomes a backlog instead of an outage.</li>
+  <li><b>Stretch:</b> autoscale the stateless tiers. Keep the stateful ones (databases) sized with real headroom, because they cannot grow in seconds.</li>
+  <li><b>Shed:</b> rate-limit and degrade gracefully past the limit (<a href="#/ch/ch04">Chapter 4</a>).</li>
+</ul>
+<h5>Choose it or avoid it?</h5>
+<p>The book's factor of 2 is a fair stand-in for an ordinary daily rhythm: busy evenings, quiet nights. Use a much larger factor for anything driven by events: sports, sales, ticket releases, breaking news, midnight on New Year's Eve. When unsure, ask “what is the biggest spike you have seen?”. It is one of the most useful scoping questions there is.</p>
+</whatif>
+
+<whatif title="What if… they want exact numbers, or give you units you didn't expect?" taken="Round numbers and approximation; precision is not expected." other="Tighter numbers, please. Or inputs that arrive per month, in Mbps, or in GiB.">
+<h5>If they want precision</h5>
+<ul>
+  <li><b>Give the exact figure and the rounding:</b> “3,472 per second, which I'll carry as 3,500.”</li>
+  <li><b>Say which units:</b> decimal or binary, 365 or 365.25 days. Each choice moves the answer by a few percent. None moves the design.</li>
+  <li><b>Add what the napkin left out:</b> replication copies, indexes and metadata, compression, growth in users over the five years.</li>
+  <li><b>Offer a range, not a decimal point:</b> low, likely, high. Three inputs that are each good to ±30% do not produce an answer good to 1%.</li>
+  <li><b>Say what you would measure:</b> real payload sizes from logs, per-server throughput from a load test.</li>
+</ul>
+<h5>If the units are different</h5>
+<table>
+  <thead><tr><th>They say</th><th>You convert</th><th>Example</th></tr></thead>
+  <tbody>
+    <tr><td>per month</td><td>÷ 2.6 million seconds</td><td>1.2 billion requests a month ≈ 460 QPS</td></tr>
+    <tr><td>Mbps or Gbps</td><td>÷ 8 for bytes per second</td><td>100 Mbps = 12.5 MB per second, so 1 TB takes about 22 hours</td></tr>
+    <tr><td>GiB, TiB</td><td>× 1.07 or × 1.10 for GB, TB</td><td>64 GiB of RAM ≈ 69 GB</td></tr>
+    <tr><td>ms, µs, ns</td><td>× 1,000 per step</td><td>0.5 ms = 500 µs = 500,000 ns</td></tr>
+  </tbody>
+</table>
+<h5>Choose it or avoid it?</h5>
+<p>Precision earns its keep when money is committed: a hardware order, a cloud budget, an SLA you are about to sign. In an interview it mostly costs time, so default to round numbers. But answer the question that was asked: if the interviewer wants the tighter figure, give it, and say which assumption limits how tight it can honestly be.</p>
+</whatif>
+
+@topic ch02-tips | must | Tips and wrap-up: process beats precision | wrap | nav=Tips &amp; wrap-up
+<p>The book closes on the sentence that should stay with you: back-of-the-envelope estimation is all about the process, and solving the problem is more important than obtaining results. Interviewers may be testing your problem-solving skills. Then it gives four tips.</p>
+
+<h4>1. Rounding and approximation</h4>
+<p>Complicated arithmetic is hard to do live, and precision is not expected. The book's example: what is 99,987 ÷ 9.1? Don't. Make it <b>100,000 ÷ 10</b> = 10,000. The true answer is about 10,988, so the shortcut is 9% off, well inside the error of the assumptions that produced those numbers.</p>
+
+<h4>2. Write down your assumptions</h4>
+<p>Put them where you and the interviewer can both see them, so they can be referenced later. An assumption on the board is a number the interviewer can correct for you. An assumption in your head is a mistake waiting to be found.</p>
+
+<h4>3. Label your units</h4>
+<p>When you write “5”, is that 5 KB or 5 MB? You will confuse yourself first and the interviewer second. Write “5 MB”. The same goes for per second versus per day, bits versus bytes, average versus peak.</p>
+
+<h4>4. Practise the commonly asked estimations</h4>
+<p>QPS, peak QPS, storage, cache, number of servers. They are all in <a href="#/ch/ch02/ch02-recipe">the recipe</a> and in the drills below. Practice makes perfect, and with estimation it really is a matter of repetitions.</p>
+
+<h4>Where estimates usually go wrong</h4>
+<table>
+  <thead><tr><th>Slip</th><th class="num">Size of the error</th><th>The guard</th></tr></thead>
+  <tbody>
+    <tr><td>Million vs billion</td><td class="num nw">1,000×</td><td>Write powers of ten: 3 × 10<sup>8</sup>, not a string of zeros.</td></tr>
+    <tr><td>Per day used as per second</td><td class="num nw">86,400×</td><td>Put the unit on every line: “/day”, “/s”.</td></tr>
+    <tr><td>Bits vs bytes</td><td class="num nw">8×</td><td>Links in bits, storage in bytes. Convert once, on purpose.</td></tr>
+    <tr><td>MAU used as DAU</td><td class="num nw">2× to 10×</td><td>Ask which one the number is.</td></tr>
+    <tr><td>Average used for capacity</td><td class="num nw">the peak factor</td><td>Peak for servers, average for storage.</td></tr>
+    <tr><td>Logical bytes used for provisioning</td><td class="num nw">about 3×</td><td>Multiply by the number of copies.</td></tr>
+    <tr><td>GiB read as GB</td><td class="num nw">7%</td><td>Harmless in an interview. Check it on an invoice.</td></tr>
+  </tbody>
+</table>
+<p>One more habit catches most of these: a <b>sanity check against something you know</b>. If your estimate says a chat app needs more storage than a video site, or a startup needs more servers than a search engine, go back up the chain.</p>
+
+<div class="callout say"><span class="ctitle">🎙 The 30-second summary</span>“I estimate in four moves. Assumptions on the board, with units. Users to actions per day to QPS, times a peak factor. Bytes per day times retention times copies. Then I hold each result against a threshold that changes the design: can one machine do it, does it fit in memory, is it a database or an object store. I round hard, and I'd rather be roughly right in a minute than exactly right in ten.”</div>
+<p>The book ends the chapter with congratulations for getting this far and a pat on the back. Take it, then do the drills.</p>
+
+
+@compare Back-of-the-envelope estimates at a glance
+Estimate | Formula | Primary input | What it decides | Common trap
+<b>Average QPS</b> | <code>DAU × actions/day ÷ 86,400</code> | Daily active users and actions per user | Baseline load, monthly cloud bill | Using MAU as DAU, or forgetting ÷ 86,400
+<b>Peak QPS</b> | <code>Average QPS × peak factor</code> | Traffic spikiness (2× steady; 10–25× event-driven) | Server count, connection pools, DB write partitioning | Sizing the fleet for average instead of peak
+<b>Storage</b> | <code>New objects/day × size × days × copies</code> | Payload size, retention, replication factor | Single disk vs. sharded DB vs. object store | Mixing bits and bytes, or omitting replication copies
+<b>Bandwidth</b> | <code>Bytes/day × 8 ÷ 86,400</code> | Daily or peak byte volume | NICs, CDN egress cost, resumable uploads | Forgetting × 8 (storage is in bytes, links in bits)
+<b>Cache memory</b> | <code>Hot objects × bytes per object</code> (often 20% of daily reads) | Read-to-write ratio and hot-set skew | Single cache node vs. Redis/Memcached cluster | Caching cold data or ignoring per-key overhead
+<b>Server count</b> | <code>Peak QPS ÷ QPS per server × (1 + spare)</code> | Measured single-node throughput and headroom | Fleet size, multi-zone redundancy, autoscaling floor | Guessing per-server QPS instead of stating you'd load-test it
+
+@drill ch02-d1 | Size a photo-sharing app: QPS, storage, bandwidth and cache
+<p>An interviewer hands you a fresh prompt: <b>100 million MAU</b>, <b>40%</b> active daily. Each daily user uploads <b>1 photo</b> (average <b>2 MB</b>) and views <b>50 photos</b> per day. Assume a <b>3× peak factor</b>, <b>5-year retention</b> with <b>3 replication copies</b>, and a metadata cache holding the hottest <b>20%</b> of a day's uploaded photos at <b>1 KB</b> per metadata record. Estimate write QPS, read QPS, 5-year raw storage, average upload bandwidth, and metadata cache size.</p>
+@step
+<p><b>Users and QPS.</b> DAU = 100 million × 40% = <b>40 million</b>. Uploads = 40 million/day ÷ 86,400 ≈ <b>463 write QPS</b> (peak 3× ≈ <b>1,400 write QPS</b>). Views = 40 million × 50 = 2 billion/day ÷ 86,400 ≈ <b>23,148 read QPS</b> (peak 3× ≈ <b>70,000 read QPS</b>).</p>
+@step
+<p><b>Storage (logical and raw).</b> New photos per day = 40 million × 2 MB = <b>80 TB/day</b>. Over 5 years: 80 TB × 365 × 5 = 146,000 TB = <b>146 PB logical</b>. With 3 copies: 146 PB × 3 = <b>438 PB raw</b>.</p>
+@step
+<p><b>Average upload bandwidth.</b> Convert bytes to bits (× 8) and divide by seconds in a day: 80 TB × 8 ÷ 86,400 s = 640 × 10<sup>12</sup> bits ÷ 86,400 s ≈ <b>7.4 Gbps</b> average (about 22 Gbps at a 3× peak).</p>
+@step
+<p><b>Metadata cache.</b> 20% of 40 million daily photos = 8 million records. 8 million × 1 KB = <b>8 GB</b> — easily fits in RAM on a single cache server (replicated for availability). Actual photo bytes are served from a CDN, not your app cache.</p>
+@answer
+<p><b>~460 write QPS (~1,400 peak), ~23,000 read QPS (~70,000 peak), 146 PB logical / 438 PB raw storage, ~7.4 Gbps upload bandwidth, and 8 GB metadata cache.</b> What this decides: a 50:1 read-to-write ratio makes caching and a CDN mandatory; 146+ PB of blobs belongs in an object store; and 8 GB of hot metadata fits comfortably in memory.</p>
+<calc title="Photo app capacity">{"inputs":[{"id":"mau","label":"Monthly active users","value":100000000},
+ {"id":"dpct","label":"Daily active share","value":40,"unit":"%"},
+ {"id":"up","label":"Uploads per DAU per day","value":1},
+ {"id":"vw","label":"Views per DAU per day","value":50},
+ {"id":"pk","label":"Peak factor","value":3},
+ {"id":"mb","label":"Average photo size","value":2,"unit":"MB"},
+ {"id":"yrs","label":"Retention","value":5,"unit":"years"},
+ {"id":"rep","label":"Replication copies","value":3},
+ {"id":"hot","label":"Daily uploads cached (metadata)","value":20,"unit":"%"},
+ {"id":"meta","label":"Metadata record size","value":1000,"unit":"bytes"}],
+ "outputs":[{"id":"dau","label":"Daily active users","expr":"mau*dpct/100","fmt":"si"},
+ {"id":"wq","label":"Average write QPS","expr":"dau*up/86400","fmt":"int"},
+ {"label":"Peak write QPS","expr":"wq*pk","fmt":"int"},
+ {"id":"rq","label":"Average read QPS","expr":"dau*vw/86400","fmt":"int"},
+ {"label":"Peak read QPS","expr":"rq*pk","fmt":"int"},
+ {"id":"dayb","label":"New photo bytes per day","expr":"dau*up*mb*1000000","fmt":"bytes"},
+ {"label":"Logical storage (retention)","expr":"dayb*365*yrs","fmt":"bytes"},
+ {"label":"Raw storage (with copies)","expr":"dayb*365*yrs*rep","fmt":"bytes"},
+ {"label":"Average upload bandwidth","expr":"dayb*8/86400/1e9","fmt":"num","unit":"Gbps","show":"bytes/day × 8 ÷ 86,400"},
+ {"label":"Metadata cache","expr":"dau*up*hot/100*meta","fmt":"bytes"}],
+ "note":"Change uploads or photo size to see which bottlenecks move together and which stay flat."}</calc>
+
+@drill ch02-d2 | Jeff Dean's thumbnail page: spinning disk vs. parallel disks vs. NVMe SSD
+<p>You need to render a results page with <b>30 thumbnails</b>, each read from a <b>256 KB</b> image. Compare three designs: (1) read all 30 sequentially from one spinning disk (<b>10 ms</b> seek, <b>30 MB/s</b> throughput), (2) issue all 30 reads in parallel across separate spinning disks, and (3) read all 30 sequentially from a local NVMe SSD (<b>0.2 ms</b> random read latency, <b>2,000 MB/s</b> throughput).</p>
+@step
+<p><b>Design 1: Sequential on one spinning disk.</b> Seek time = 30 × 10 ms = 300 ms. Transfer time = 30 × (0.256 MB ÷ 30 MB/s) = 0.256 s = 256 ms. Total = 300 + 256 = <b>556 ms</b> (about 560 ms).</p>
+@step
+<p><b>Design 2: Parallel across 30 spinning disks.</b> Only one seek and one image transfer on the critical path: 10 ms + (0.256 MB ÷ 30 MB/s) = 10 + 8.53 = <b>18.5 ms</b> (Dean's slide notes ~30–60 ms in practice once tail latency across 30 disks is included).</p>
+@step
+<p><b>Design 3: Sequential on a local NVMe SSD.</b> Random read overhead = 30 × 0.2 ms = 6 ms. Transfer time = 30 × (0.256 MB ÷ 2,000 MB/s) = 3.84 ms. Total = 6 + 3.84 = <b>9.84 ms</b> (~10 ms).</p>
+@answer
+<p><b>556 ms sequential HDD vs. ~18.5 ms parallel HDD vs. ~10 ms sequential NVMe SSD.</b> Two lessons in one drill: first, back-of-the-envelope math exposes a 30× architectural gap in seconds; second, modern NVMe SSDs shrink random-read latency by 50×, which is why “avoid disk seeks” is far less rigid on flash than it was on 2009 spinning platters.</p>
+<calc title="Thumbnail page latency">{"inputs":[{"id":"n","label":"Images per page","value":30},
+ {"id":"kb","label":"Image size","value":256,"unit":"KB"},
+ {"id":"hseek","label":"HDD seek","value":10,"unit":"ms"},
+ {"id":"htput","label":"HDD throughput","value":30,"unit":"MB/s"},
+ {"id":"sseek","label":"NVMe SSD random read","value":0.2,"unit":"ms"},
+ {"id":"stput","label":"NVMe SSD throughput","value":2000,"unit":"MB/s"}],
+ "outputs":[{"label":"Sequential HDD","expr":"n*(hseek/1000 + kb/1000/htput)","fmt":"dur","show":"n × (seek + size ÷ throughput)"},
+ {"label":"Parallel HDD (ideal)","expr":"hseek/1000 + kb/1000/htput","fmt":"dur"},
+ {"label":"Sequential NVMe SSD","expr":"n*(sseek/1000 + kb/1000/stput)","fmt":"dur"}],
+ "note":"Parallel HDD assumes zero variance; with 30 disks in parallel, the slowest disk sets the real latency (typically 30–60 ms)."}</calc>
+
+@drill ch02-d3 | End-to-end availability: hard dependencies and targeted redundancy
+<p>A checkout request must succeed through four hard dependencies in series: a <b>Load Balancer (99.99%)</b>, an <b>API tier (99.9%)</b>, an <b>Inventory DB (99.95%)</b>, and a <b>Payment Gateway (99.9%)</b>. Compute the end-to-end availability and annual downtime (using 365.25 days). Then suppose you add a second independent Payment Gateway in parallel and harden the API tier to 99.99%. What is the new availability and annual downtime?</p>
+@step
+<p><b>Baseline series availability.</b> Multiply all four: 0.9999 × 0.999 × 0.9995 × 0.999 = 0.997402 → <b>99.74%</b>. That is worse than every single component in the chain.</p>
+@step
+<p><b>Baseline annual downtime.</b> Unavailability = 1 − 0.997402 = 0.002598. Multiply by 365.25 × 86,400 s (31,557,600 s) ≈ 81,979 s ≈ <b>22.8 hours/year</b>.</p>
+@step
+<p><b>Parallel Payment Gateways.</b> Both fail together only (1 − 0.999)<sup>2</sup> = 0.001<sup>2</sup> = 0.000001 of the time, so the pair is 1 − 0.000001 = <b>99.9999%</b> (six nines), assuming independent failures.</p>
+@step
+<p><b>New series availability.</b> 0.9999 × 0.9999 × 0.9995 × 0.999999 = 0.999299 → <b>99.93%</b>. Annual downtime drops to (1 − 0.999299) × 31,557,600 s ≈ 22,118 s ≈ <b>6.1 hours/year</b>.</p>
+@answer
+<p><b>99.74% (~22.8 hours/year) improves to 99.93% (~6.1 hours/year).</b> Notice what now dominates the downtime budget: the 99.95% Inventory DB accounts for over 70% of the remaining outage time. Always fix the lowest-availability link in the chain first.</p>
+<calc title="Checkout availability chain">{"inputs":[{"id":"lb","label":"Load balancer","value":99.99,"unit":"%"},
+ {"id":"api","label":"API tier","value":99.9,"unit":"%"},
+ {"id":"db","label":"Inventory DB","value":99.95,"unit":"%"},
+ {"id":"pay","label":"Single payment gateway","value":99.9,"unit":"%"},
+ {"id":"api2","label":"Hardened API tier","value":99.99,"unit":"%"},
+ {"id":"pr","label":"Parallel payment gateways","value":2}],
+ "outputs":[{"id":"base","label":"Baseline availability","expr":"(lb/100)*(api/100)*(db/100)*(pay/100)*100","fmt":"pct"},
+ {"label":"Baseline downtime / year","expr":"(1-base/100)*365.25*86400","fmt":"dur"},
+ {"id":"payp","label":"Parallel payment availability","expr":"(1-(1-pay/100)^pr)*100","fmt":"pct"},
+ {"id":"imp","label":"Improved availability","expr":"(lb/100)*(api2/100)*(db/100)*(payp/100)*100","fmt":"pct"},
+ {"label":"Improved downtime / year","expr":"(1-imp/100)*365.25*86400","fmt":"dur"}],
+ "note":"Uses 365.25 days/year to match Table 2-3."}</calc>
+
+@drill ch02-d4 | Mental-math speed round: four unit conversions
+<p>Work these four without a calculator, rounding sensibly: (a) <b>1.2 billion API calls per month</b> → average QPS; (b) a <b>500 Mbps</b> link → MB/s, and how long to transfer <b>1 TB</b>; (c) <b>10 million</b> daily users with a <b>5 KB</b> profile each → total RAM; (d) <b>99.95%</b> availability → allowed downtime in a <b>30-day month</b>.</p>
+@step
+<p><b>(a) Monthly calls to QPS.</b> A 30-day month has 2.592 million seconds (round to 2.5 million). 1,200 million ÷ 2.5 million = <b>480 QPS</b> (exact: 463 QPS — within 4%).</p>
+@step
+<p><b>(b) Link speed and 1 TB transfer.</b> Divide bits by 8: 500 Mbps ÷ 8 = <b>62.5 MB/s</b>. 1 TB = 1,000,000 MB ÷ 62.5 MB/s = 16,000 seconds ≈ <b>4.4 hours</b> (16,000 ÷ 3,600).</p>
+@step
+<p><b>(c) Profile RAM.</b> Multiply the words first: 10 million × 5 KB = 50 × (million × KB) = <b>50 GB</b>.</p>
+@step
+<p><b>(d) Monthly downtime at 99.95%.</b> Allowed failure share = 0.05% = 0.0005. A 30-day month is 30 × 1,440 = 43,200 minutes. 0.0005 × 43,200 = <b>21.6 minutes</b> (or shortcut: 99.9% is 43.2 min/month, and 99.95% cuts the failure budget in half → 21.6 min).</p>
+@answer
+<p><b>~460–480 QPS, 62.5 MB/s (~4.4 hours), 50 GB, and 21.6 minutes/month.</b> If you can knock out those four in under two minutes with clear units, you are faster than almost every candidate in the room.</p>
+
+@card ch02-c1 | Your estimate says 3,500 write QPS on average, 7,000 at peak. A teammate says “one Postgres primary can do 7,000 writes/sec, so why shard?” How do you answer? | beyond averages
+<p><b>I agree we shouldn't shard prematurely — and I'd check three things before betting on one primary.</b></p>
+<ul>
+  <li><b>Real peaks beat 2×.</b> A 2× peak factor covers daily rhythm, not live events. Twitter's 2013 record was 25× average. If a spike hits 30,000 writes/sec, a single primary falls over unless writes are buffered in a queue.</li>
+  <li><b>Not all writes are equal.</b> Synthetic benchmarks hit 10,000+ simple inserts/sec, but production writes carry secondary indexes, foreign-key checks, WAL replication, vacuum/compaction, and concurrent reads fighting for the same CPU and IOPS.</li>
+  <li><b>Operational headroom.</b> You need margin for schema migrations, backups, and failovers. Running a primary at 70% CPU at normal peak leaves no room for a traffic surge or a slow replica catch-up.</li>
+</ul>
+<p>My recommendation: start on a single primary with read replicas if a load test confirms comfortable headroom (under ~40–50% utilization at peak), but choose a clean partition key (like <code>user_id</code> or <code>tweet_id</code>) on day one so sharding later is a planned migration, not a rewrite.</p>
+
+@card ch02-c2 | Why do back-of-the-envelope storage estimates almost always undercount the actual cloud bill by 3× to 5×? | cost &amp; provisioning
+<p><b>Because a napkin estimate counts logical payload bytes, while you pay for physical bytes on disk and bytes on the wire.</b> Five multipliers routinely hide behind the headline number:</p>
+<ul>
+  <li><b>Replication (typically 3×).</b> Storing 55 PB safely across zones means provisioning ~165 PB raw (or ~1.3–1.5× with erasure coding in object storage).</li>
+  <li><b>Indexes, metadata, and write amplification.</b> Secondary indexes, B-tree page fill factors, LSM compaction overhead, and WAL logs easily add 30–100% on top of raw row size.</li>
+  <li><b>Backups and snapshots.</b> Point-in-time recovery and compliance archives keep deleted or overwritten bytes alive for weeks or years.</li>
+  <li><b>User growth.</b> Multiplying year-one daily volume by 5 assumes zero growth. At 30% annual growth, five-year storage is almost double the flat estimate.</li>
+  <li><b>Egress and CDN bandwidth.</b> For media-heavy apps, serving the bytes to users often costs more per month than storing them.</li>
+</ul>
+<p>In an interview, state the logical number first, then explicitly say “for provisioning I'd multiply by 3× for replication and add index/growth headroom.”</p>
+
+@card ch02-c3 | Product asks for “five nines” (99.999%) on a new service. How do you push back constructively with numbers? | availability trade-offs
+<p><b>Translate the percentage into seconds, then price the architecture it forces.</b></p>
+<ul>
+  <li><b>The budget:</b> 99.999% allows <b>5.26 minutes per year</b> — about <b>26 seconds per month</b>. No human on-call can even open a laptop in 26 seconds, so every failover, rollback, and traffic shift must be fully automated.</li>
+  <li><b>The dependency trap:</b> Hard dependencies multiply. To hit 99.999% end-to-end, you cannot depend synchronously on any database, cloud service, or third-party API whose SLA is 99.99%. You end up building multi-region active-active with strict blast-radius isolation.</li>
+  <li><b>The user reality:</b> As Google's SRE book notes, a user on a 99% reliable mobile network cannot perceive the difference between 99.99% and 99.999%. The extra nine buys invisible reliability at the cost of much slower feature velocity and 2–5× infrastructure spend.</li>
+</ul>
+<p>My counter-proposal: tier the SLO. Commit to <b>99.99%</b> (4.3 min/month) on the critical read/checkout path, <b>99.9%</b> on non-critical writes and admin tools, and revisit if an actual error-budget burn hurts customers.</p>
+
+@card ch02-c4 | You estimated 70 app servers at peak, yet in production p99 latency spikes at half that traffic. What did the back-of-the-envelope math miss? | queueing &amp; tail latency
+<p><b>Linear division (<code>peak QPS ÷ per-server QPS</code>) ignores queueing, skew, and tail amplification.</b></p>
+<ul>
+  <li><b>Queueing non-linearity.</b> Latency does not stay flat until 100% CPU and then fall off a cliff. Past ~60–70% utilization, request queues grow steeply and p99 latency spikes even while average CPU looks fine.</li>
+  <li><b>Skew and hot keys.</b> Traffic is rarely uniform. One celebrity account, one tenant, or one heavy query can saturate a single server or DB shard while the fleet average sits at 35%.</li>
+  <li><b>Hidden bottlenecks.</b> App servers may be fine while a shared database connection pool, a mutex, or a garbage-collection pause stalls requests.</li>
+  <li><b>Fan-out tail amplification.</b> If one user request fans out to 20 backend calls in parallel, the chance that at least one hits its p99 latency is 1 − 0.99<sup>20</sup> ≈ 18%.</li>
+</ul>
+<p>The fix: treat the napkin count as a starting point, size for ~50% peak utilization (leaving room for a zone loss too), and validate with production-shaped load tests that measure p99, not just throughput.</p>
+
+@card ch02-c5 | The interviewer interrupts: “Why are you estimating storage when this is a read-heavy cache problem?” How do you choose which numbers to compute and which to skip? | interview judgment
+<p><b>Only compute numbers that can change a box on the whiteboard.</b> Every estimate should test an architectural boundary:</p>
+<ol>
+  <li><b>QPS boundary:</b> Does traffic exceed what one app server or one database primary can handle?</li>
+  <li><b>Memory boundary:</b> Does the hot working set fit in one cache node's RAM, or do we need a distributed cache?</li>
+  <li><b>Storage boundary:</b> Does total data fit on one database disk, require sharding, or belong in an object store?</li>
+  <li><b>Bandwidth boundary:</b> Does payload transfer saturate a NIC or require a CDN and resumable uploads?</li>
+</ol>
+<p>If a number clearly won't cross a boundary — like 45 GB/day of tweet text next to 30 TB/day of media — say out loud “text is ~0.15% of media, so I'm skipping it” and move on. Spending three minutes on an irrelevant calculation signals you're running a checklist instead of designing a system.</p>
+
+@card ch02-c6 | Your service runs in two independent regions at 99.99% each, yet a single bad config push took both down for 20 minutes. Why did the parallel availability formula fail? | correlated failures
+<p><b>Because <code>1 − (1 − a)<sup>2</sup></code> assumes independent failures, and a global config push is a correlated failure.</b></p>
+<p>Multi-region redundancy protects against physical faults — power cuts, fibre cuts, rack fires — because those happen independently per region. It does <i>not</i> protect against shared software bugs, bad schema migrations, expired TLS certificates, or global control-plane outages that hit every region at once. In practice, correlated failures cause most major outages.</p>
+<ul>
+  <li><b>Staged rollouts:</b> Deploy code and config to a canary, then one region, bake with automated metrics checks, and only then promote globally.</li>
+  <li><b>Separate the control plane from the data plane:</b> Existing traffic should keep serving from cached config even if the config service is broken.</li>
+  <li><b>Cell-based architecture:</b> Partition users into isolated cells with independent deployments so a bad change caps blast radius to one cell, not 100% of users.</li>
+</ul>
+
+@q ch02-q1 | concept | at=ch02-why
+What is the main purpose of a back-of-the-envelope estimate in a system design interview?
+- To prove you can compute exact figures to two decimal places without a calculator. :: Precision is not expected; the book explicitly says to round hard and focus on the process.
+* To quickly tell which candidate architectures can meet the requirements before designing in detail. :: Right: order-of-magnitude numbers decide whether you need one DB or sharding, RAM or disk, a CDN or not.
+- To produce a final cloud budget for the finance team. :: Cloud budgets need measured profiles, replication, egress, and pricing tiers — far beyond a napkin estimate.
+- To replace load testing once the system is built. :: Estimates guide early design; real capacity always has to be verified with load tests.
+
+@q ch02-q2 | calc | at=ch02-pow2
+You store <b>50 million</b> user profiles, each taking <b>2 KB</b>. Roughly how much storage is that?
+- 100 MB :: Off by 1,000×. Remember: 1 million × 1 KB = 1 GB, not 1 MB.
+* 100 GB :: Multiply the words first: 50 × 2 = 100, and million × KB = GB → 100 GB.
+- 1 TB :: That would be 500 million profiles of 2 KB, or 50 million profiles of 20 KB.
+- 10 GB :: Off by 10×: 50 million × 2 KB = 100 million KB = 100 GB.
+
+@q ch02-q3 | factcheck | at=ch02-pow2
+You buy a 1 TB drive (10<sup>12</sup> bytes), and your operating system reports about <b>931 GiB</b>. Why?
+- The drive reserves 7% of its capacity for bad-sector sparing that the OS hides. :: Modern drives do have spare sectors, but that is separate from the 931 GiB reading.
+- File system metadata consumes exactly 69 GB on a fresh drive. :: Formatting uses some space, but 931.3 GiB is pure unit conversion before any files exist.
+* Storage vendors sell decimal TB (10<sup>12</sup> bytes), while the OS divides by binary GiB (2<sup>30</sup> = 1,073,741,824 bytes). :: 10<sup>12</sup> ÷ 2<sup>30</sup> = 931.32 GiB. Nothing is missing; the same bytes are counted with a larger unit.
+- 1 TB is 2<sup>40</sup> bytes, which is smaller than 1,000 GiB. :: 2<sup>40</sup> bytes is 1,024 GiB (1 TiB), which is <i>larger</i> than 10<sup>12</sup> bytes, not smaller.
+
+@q ch02-q4 | concept | at=ch02-latency
+Using Table 2-2, roughly how many main memory references (100 ns) fit inside a single spinning-disk seek (10 ms)?
+- 100 :: 100 × 100 ns is 10 µs, still 1,000× shorter than 10 ms.
+- 1,000 :: 1,000 × 100 ns is 100 µs (0.1 ms), close to an SSD random read, not a spinning disk seek.
+- 10,000 :: 10,000 × 100 ns is 1 ms — ten times too small.
+* 100,000 :: 10 ms = 10,000,000 ns; divided by 100 ns gives 100,000 memory references per disk seek.
+
+@q ch02-q5 | factcheck | at=ch02-fig
+Figure 2-1 shows “Read 1 MB sequentially from disk” as <b>825 µs</b> in 2020, whereas measured cloud spinning disks take around <b>5 ms</b>. Why is Figure 2-1 so far off?
+- The book misprinted milliseconds as microseconds. :: The 825 µs number really comes straight from Colin Scott's interactive page set to 2020.
+* Colin Scott's tool projects from early baselines using fixed growth rates rather than measuring 2020 hardware. :: Extrapolating disk throughput exponentially produced ~1.2 GB/s on a spinning platter, which real HDDs never reached.
+- Figure 2-1 measures an NVMe SSD, not a spinning disk. :: Figure 2-1 has a separate row for “Read 1 MB sequentially from SSD” (49 µs); the 825 µs row is specifically for spinning disk.
+- Cloud providers artificially throttle sequential disk reads by 6×. :: Even raw bare-metal spinning disks top out around 200–250 MB/s (~4–5 ms per MB), not 1.2 GB/s.
+
+@q ch02-q6 | tradeoff | at=ch02-lessons
+Compressing a 1 MB JSON payload (2× ratio, 250 MB/s compressor) cuts transfer time nearly in half on a 100 Mbps internet link. What happens on a 10 Gbps intra-datacenter link?
+- It still cuts latency in half, because sending half the bytes is always faster. :: Transferring 1 MB over 10 Gbps takes only 0.8 ms, while compressing takes 4 ms.
+* End-to-end latency gets <i>worse</i>, because compression time (4 ms) exceeds the 0.4 ms of network time saved. :: 4 ms + 0.4 ms = 4.4 ms vs. 0.8 ms uncompressed. Inside a data center you compress to save bandwidth or storage, not latency.
+- Compression fails on 10 Gbps links because TCP packets are too small. :: Compression happens before packets hit the wire; link speed doesn't break compression.
+- Latency stays identical because decompression cancels out compression. :: Decompression adds even more CPU time; it never cancels out compression time.
+
+@q ch02-q7 | calc | at=ch02-availability
+A service commits to <b>99.99% (four nines)</b> availability. Roughly how much downtime is allowed in a <b>30-day month</b>?
+- 43.2 minutes :: That is three nines (99.9%) over 30 days.
+* 4.32 minutes :: 0.01% of 30 days (43,200 minutes) = 4.32 minutes — why four nines requires automated failover.
+- 25.9 seconds :: That is five nines (99.999%) over 30 days.
+- 52.6 minutes :: That is four nines over a full <i>year</i>, not a month.
+
+@q ch02-q8 | concept | at=ch02-availability
+What is the practical difference between an <b>SLO</b> and an <b>SLA</b>?
+- An SLO is measured in latency; an SLA is measured in uptime percentage. :: Both can cover availability, latency, or error rate.
+- An SLO is for internal databases; an SLA is only for cloud providers. :: Any customer-facing service can have an SLA, and any service should have SLOs.
+* An SLA is a binding agreement with consequences (such as credits) if missed; an SLO is an internal target without contractual penalties. :: Teams typically set internal SLOs tighter than external SLAs to preserve a safety margin.
+- An SLA is the raw metric you measure; an SLO is the contract. :: The raw metric is the <b>SLI</b> (indicator), not the SLA.
+
+@q ch02-q9 | calc | at=ch02-avail-math
+A request must call <b>three independent services in series</b>, each with <b>99.9%</b> availability. What is the approximate combined availability?
+- 99.9% :: A serial chain is always <i>worse</i> than its individual components, never equal.
+* 99.7% :: 0.999<sup>3</sup> ≈ 0.9970 (about 26 hours of downtime per year, roughly triple a single component's downtime).
+- 99.9999999% :: That confuses parallel redundancy with serial hard dependencies.
+- 99.97% :: Three 99.99% services give ~99.97%; three 99.9% services give ~99.7%.
+
+@q ch02-q10 | scenario | at=ch02-avail-math
+You deploy two redundant servers behind a load balancer, each 99% available, expecting 99.99% availability. A single bad deployment takes both down at once. Why did the formula fail?
+- Load balancers cannot route around failed servers. :: Health checks do route around failed servers, provided at least one healthy server remains.
+- 1% × 1% equals 1%, not 0.01%. :: 0.01 × 0.01 = 0.0001 = 0.01%, so the arithmetic was fine.
+* The parallel formula assumes failures are <i>independent</i>, and a simultaneous bad deploy is a correlated failure. :: Redundancy only multiplies reliability when failure modes are isolated (staged rollouts, separate zones).
+- You need at least three servers before parallel availability applies. :: Two independent servers already square the failure probability; adding a third won't save you from a bad global push.
+
+@q ch02-q11 | factcheck | at=ch02-twitter
+In the book's Twitter storage example, <code>tweet_id</code> is listed as <b>64 bytes</b>. What is wrong with that number, and how does it affect the book's 55 PB result?
+- A 64-bit ID is 8 bytes, so the 55 PB result is 8× too high. :: The 55 PB figure only sums 1 MB media files, so <code>tweet_id</code> never entered the calculation.
+* A 64-bit ID is <b>8 bytes</b> (not 64 bytes), and it does not change the 55 PB result because the calculation only counts 1 MB media files. :: Classic bits-vs-bytes slip; media (30 TB/day) dwarfs text and IDs (~45 GB/day) by roughly 700×.
+- Nothing is wrong; a 64-bit integer takes 64 bytes in UTF-8. :: Even as decimal ASCII text, a 64-bit integer is at most 20 bytes; in binary it is 8 bytes.
+- A 64-bit ID is 16 bytes, which is the size of a UUID. :: 16 bytes is 128 bits (a UUID); 64 bits is 8 bytes.
+
+@q ch02-q12 | calc | at=ch02-recipe
+A service ingests <b>86.4 TB</b> of new data per day. What is the average ingest bandwidth in <b>Gbps</b>?
+- 1 Gbps :: That is 1 GB/s, forgetting to multiply by 8 to convert bytes to bits.
+* 8 Gbps :: 86.4 TB ÷ 86,400 s = 1 GB/s; multiply by 8 bits/byte = 8 Gbps.
+- 80 Gbps :: Off by 10×: 86.4 × 10<sup>12</sup> × 8 ÷ 86,400 = 8 × 10<sup>9</sup> bits/s = 8 Gbps.
+- 125 Mbps :: Dividing by 8 instead of multiplying by 8 moves the conversion in the wrong direction.
+
+@q ch02-q13 | scenario
+In the Twitter worked example, the interviewer changes media from <b>1 MB photos</b> to <b>50 MB video clips</b> (keeping 30 million media tweets/day). What changes?
+- Both write QPS and 5-year storage increase by 50×. :: Users still post the same number of tweets per second, so write QPS is untouched.
+* Write QPS stays ~3,500/s, while 5-year media storage jumps 50× to ~2.7 EB and uploads need chunking and transcoding. :: Request rate and byte volume are independent axes; larger payloads reshape bandwidth, storage, and upload pipelines.
+- Write QPS drops by 50× because video takes longer to upload. :: Upload duration per request increases, but the arrival rate of 300 million tweets/day does not change.
+- Nothing changes in the architecture except buying bigger database disks. :: 2.7 EB of video is an object-store + transcoding + CDN egress problem, not a database disk problem.
+
+@q ch02-q14 | tradeoff
+Why do you size your server fleet using <b>peak QPS</b>, but size storage and monthly cloud bills using <b>average</b> throughput?
+- Because cloud providers charge for storage only at midnight. :: Cloud storage is billed continuously on stored volume, not at one instant.
+- Because average QPS is always half of peak QPS. :: The peak factor can be 2×, 10×, or 25× depending on the workload.
+* Servers, queues, and connection pools must survive the busiest second without failing, while storage and monthly bills accumulate over every second of the day. :: Mixing average and peak is one of the fastest ways to be off by the peak factor.
+- Because databases cannot handle peak QPS at all. :: Databases do handle peak QPS — which is why you size DB capacity for peak too, while DB disk growth follows the daily average.
+
+@q ch02-q15 | scenario
+Your product normally sees 3,500 writes/sec, but during live sports events traffic spikes <b>25×</b> (~87,000 writes/sec) for a few minutes. What is the strongest architectural strategy?
+- Provision 25× database primaries and app servers year-round so the spike is invisible. :: Paying for 25× idle capacity all year for a few minutes of traffic is prohibitively wasteful.
+- Ignore the spike and let requests time out; it only lasts a few minutes. :: Unbounded timeouts trigger client retry storms that can turn a short spike into a prolonged outage.
+* Buffer writes with a message queue, autoscale stateless tiers, keep headroom on stateful stores, and shed excess load with rate limiting. :: Decoupling ingestion from processing turns a short burst into a manageable backlog without 25× standing hardware.
+- Turn on compression on the internal load balancer to reduce QPS by 25×. :: Compression shrinks payload bytes, not request count (QPS).
+
+@errata ch02-e-quote | The opening definition is from High Scalability's write-up, not a verbatim Jeff Dean quote
+book: “According to Jeff Dean, Google Senior Fellow, ‘back-of-the-envelope calculations are estimates you create using a combination of thought experiments and common performance numbers to get a good feel for which designs will meet your requirements’ [1].” (p. 34)
+truth: Those words were written by Todd Hoff on <i>High Scalability</i> (January 2011) to introduce Jeff Dean's Stanford talk, not spoken verbatim by Dean. The idea is faithfully Dean's, and the two ingredients (thought experiments + common performance numbers) are right; only the attribution as a direct quote is off.
+src: High Scalability: Google Pro Tip: Use Back-Of-The-Envelope-Calculations To Choose The Best Design :: https://highscalability.com/google-pro-tip-use-back-of-the-envelope-calculations-to-choo/
+
+@errata ch02-e-kib | Table 2-1 mixes binary powers (2<sup>10</sup>) with decimal unit names (KB, MB, GB)
+book: Table 2-1 defines 1 KB as 2<sup>10</sup> (≈ 1 thousand), 1 MB as 2<sup>20</sup> (≈ 1 million), 1 GB as 2<sup>30</sup> (≈ 1 billion), 1 TB as 2<sup>40</sup>, and 1 PB as 2<sup>50</sup>.
+truth: Under IEC/SI standards, power-of-two units are <b>KiB, MiB, GiB, TiB, PiB</b> (1 KiB = 1,024 bytes), while <b>KB, MB, GB, TB, PB</b> are exact powers of 10 (1 KB = 1,000 bytes). Storage vendors and cloud bills use decimal GB/TB; RAM and many OS tools report binary GiB/TiB. The gap grows from 2.4% at KB to 7.4% at GB and 12.6% at PB — harmless for interview rounding, worth checking on hardware orders and invoices.
+src: NIST: Prefixes for binary multiples :: https://physics.nist.gov/cuu/Units/binary.html
+
+@errata ch02-e-dean | Jeff Dean's latency table is from his 2009 LADIS keynote, not 2010
+book: “Dr. Dean from Google reveals the length of typical computer operations in 2010 [1].” (p. 35)
+truth: The numbers in Table 2-2 match Jeff Dean's <b>2009</b> LADIS keynote slide (“Designs, Lessons and Advice from Building Large Distributed Systems”, October 2009) verbatim; reference [1] is the January 2011 <i>High Scalability</i> post. The figures are accurate for 2009–2010 hardware (spinning disks, 1 Gbps links, no SSDs), not a mistake in the table itself — just note that SSDs and modern CPUs changed the storage and bandwidth rows since.
+src: Jeff Dean: Designs, Lessons and Advice from Building Large Distributed Systems (LADIS 2009) :: https://www.cs.cornell.edu/projects/ladis2009/talks/dean-keynote-ladis2009.pdf
+
+@errata ch02-e-fig | Figure 2-1 is a mathematical projection, not 2020 hardware measurements
+book: “Figures 2-1 shows the visualized latency numbers as of 2020 (source of figures: reference material [3]).” (p. 36)
+truth: Colin Scott's interactive page takes early-2000s baselines and extrapolates them with fixed annual growth assumptions. By 2020 several projected rows overshoot real hardware: 1 MB sequential disk read is shown as 825 µs (≈ 1.2 GB/s from a spinning platter, versus ~200 MB/s in reality), a disk seek as 2 ms (still ~5–10 ms on real HDDs), and 1 MB sequential RAM read as 3 µs (~330 GB/s on one thread). Use measured benchmarks such as <i>napkin-math</i> for modern numbers: CPU and bandwidth scaled, SSDs made random reads 50–100× faster, and latency-bound operations (RAM, DC RTT, cross-ocean RTT) barely moved.
+src: Colin Scott: Latency Numbers Every Programmer Should Know :: https://colin-scott.github.io/personal_website/research/interactive_latency.html
+src: Simon Eskildsen: napkin-math (measured cloud latencies) :: https://github.com/sirupsen/napkin-math
+
+@errata ch02-e-sla | Cloud compute SLAs are not always “99.9% or above”
+book: “Cloud providers Amazon [4], Google [5] and Microsoft [6] set their SLAs at 99.9% or above.” (p. 37)
+truth: The 99.99% figures apply when you deploy redundantly across multiple Availability Zones. Single-instance compute SLAs can fall below 99.9%: Amazon EC2 sets <b>99.5%</b> for a single instance, and Azure Virtual Machines sets <b>99.5%</b> (Standard SSD) or <b>95%</b> (Standard HDD) for a single VM (99.9% requires Premium SSD or Ultra Disk). Your actual SLA depends on the redundancy you architect.
+src: Amazon Compute Service Level Agreement :: https://aws.amazon.com/compute/sla/
+src: Google Compute Engine Service Level Agreement :: https://cloud.google.com/compute/sla
+
+@errata ch02-e-tweet | Twitter example: <code>tweet_id</code> is 8 bytes (64 bits), not 64 bytes
+book: Under “Average tweet size”, the book lists <code>tweet_id 64 bytes</code>, <code>text 140 bytes</code>, <code>media 1 MB</code> (and prints “Peek QPS” for “Peak QPS”) (p. 38).
+truth: A 64-<b>bit</b> ID (such as Twitter's Snowflake ID in Chapter 7) is <b>8 bytes</b>, not 64 bytes — an 8× bits-vs-bytes slip. Twitter also doubled the tweet text limit from 140 to 280 characters in 2017 (and UTF-8 characters can take 1–4 bytes). Because the book's storage sum only counts 1 MB media files (30 TB/day, ~55 PB over 5 years), the 64-byte error does not change the final totals.
+src: The book's own text (p. 38) and Snowflake 64-bit ID layout (Chapter 7, p. 114)
+
+@remember
+- Estimation is about the <b>process</b>, not the third decimal place: write assumptions down, label units, round hard, and connect every result to a design decision.
+- <b>Powers of two:</b> every +10 in the exponent steps up one unit (2<sup>10</sup> ≈ KB, 2<sup>20</sup> ≈ MB, 2<sup>30</sup> ≈ GB, 2<sup>40</sup> ≈ TB, 2<sup>50</sup> ≈ PB). Carry <code>1 M × 1 KB = 1 GB</code> and <code>1 M × 1 MB = 1 TB</code> in your head.
+- <b>Latency bands:</b> RAM ~100 ns, intra-DC round trip ~0.5 ms, SSD random read ~0.1–0.2 ms, HDD seek ~10 ms, cross-continent RTT ~150 ms. Serve hot reads from memory and keep chatty calls inside one region.
+- <b>Availability nines:</b> three nines (99.9%) ≈ 9 hours/year; each extra nine divides downtime by 10 (four nines ≈ 53 min, five nines ≈ 5 min). Past a point, extra nines cost more than users can notice.
+- <b>Combining availability:</b> hard dependencies in series multiply availabilities (worse than the weakest link); independent redundant copies multiply <i>failure</i> probabilities.
+- <b>The universal ladder:</b> <code>DAU → actions/day → average QPS (÷ 86,400) → peak QPS (× peak factor)</code>. Size servers for <b>peak</b>, storage and monthly bills for <b>average</b>.
+- <b>Guard the big multipliers:</b> bits vs. bytes (8×), per day vs. per second (86,400×), logical vs. replicated storage (3×), and average vs. event-driven peak (up to 25×).
+
+@glossary
+Back-of-the-envelope estimation :: A rough calculation combining stated assumptions and memorised hardware numbers to rule architectures in or out before building.
+QPS (Queries Per Second) :: The rate of requests arriving at a system per second, usually computed by dividing daily actions by 86,400.
+Peak QPS :: The request rate during the busiest moments, estimated as average QPS times a peak factor (2× for steady daily cycles, 10–25× for event-driven spikes).
+DAU / MAU :: Daily Active Users and Monthly Active Users. The DAU/MAU ratio measures how frequently users return and sets the starting point for traffic estimates.
+Byte / Bit :: A bit is a single 0 or 1; a byte is 8 bits (one ASCII character). Storage is measured in bytes, while network links are measured in bits per second (× 8).
+Binary vs. decimal prefixes :: Binary prefixes (KiB, MiB, GiB = 2<sup>10</sup>, 2<sup>20</sup>, 2<sup>30</sup>) differ from decimal SI prefixes (KB, MB, GB = 10<sup>3</sup>, 10<sup>6</sup>, 10<sup>9</sup>) by 2.4% at KB up to 12.6% at PB.
+Disk seek :: The mechanical delay (~10 ms) of moving a spinning hard disk's read/write head to the right track. Eliminated on SSDs, where random reads take ~0.1–0.2 ms.
+Round-trip time (RTT) :: The time for a packet to travel to a destination and back: ~0.5 ms inside a data center, ~100–200 ms across continents due to the speed of light in fibre.
+High availability :: The ability of a system to remain continuously operational over a long period, expressed as a percentage of uptime (often counted in “nines”).
+SLA (Service Level Agreement) :: A formal contract between a service provider and customer defining promised uptime and the penalty (usually credits) if missed.
+SLO / SLI :: An SLI (Service Level Indicator) is the raw metric measured (e.g., % successful requests); an SLO (Service Level Objective) is the internal target set for that metric.
+Error budget :: The allowed share of failed requests or downtime under an SLO (<code>100% − SLO</code>), used to balance reliability work against feature velocity.
+Durability :: The probability that stored data is not lost or corrupted over time (e.g., S3's 11 nines). Distinct from availability, which measures whether you can reach it right now.
+MTBF / MTTR :: Mean Time Between Failures and Mean Time To Recover. Availability equals <code>MTBF ÷ (MTBF + MTTR)</code>, so halving recovery time helps as much as doubling reliability.
+
+@sources
+Jeff Dean: Designs, Lessons and Advice from Building Large Distributed Systems (LADIS 2009) :: https://www.cs.cornell.edu/projects/ladis2009/talks/dean-keynote-ladis2009.pdf
+High Scalability: Google Pro Tip: Use Back-Of-The-Envelope-Calculations To Choose The Best Design :: https://highscalability.com/google-pro-tip-use-back-of-the-envelope-calculations-to-choo/
+Colin Scott: Latency Numbers Every Programmer Should Know :: https://colin-scott.github.io/personal_website/research/interactive_latency.html
+Simon Eskildsen: napkin-math (measured cloud latencies) :: https://github.com/sirupsen/napkin-math
+NIST: Prefixes for binary multiples (KiB vs. KB) :: https://physics.nist.gov/cuu/Units/binary.html
+Google SRE book: Service Level Objectives (SLI, SLO, SLA) :: https://sre.google/sre-book/service-level-objectives/
+Google SRE book: Embracing Risk (why 100% is the wrong target) :: https://sre.google/sre-book/embracing-risk/
+AWS Well-Architected Reliability Pillar: Availability calculation with hard dependencies :: https://docs.aws.amazon.com/wellarchitected/latest/reliability-pillar/availability-calculation-with-hard-dependencies.html
+Amazon Compute Service Level Agreement :: https://aws.amazon.com/compute/sla/
+Google Compute Engine Service Level Agreement :: https://cloud.google.com/compute/sla
+Amazon S3 Data Durability :: https://docs.aws.amazon.com/AmazonS3/latest/userguide/DataDurability.html

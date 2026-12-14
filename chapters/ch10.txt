@@ -1,0 +1,850 @@
+@chapter
+id: ch10
+num: 10
+title: Design a Notification System
+nav: Notification system
+pages: 151–165
+summary: Push notifications, SMS messages, and emails look simple until you have to deliver 16 million of them a day without losing one, spamming users, or letting one broken vendor stall the others. You'll learn how APNs, FCM, SMS, and email pipelines work, why per-channel queues isolate failures, why “exactly-once” delivery is a myth, and how templates, opt-outs, rate limits, retries, and analytics fit together.
+
+@topic ch10-why | must | What a notification system is, and why it's more than push | nav=Why notifications
+<div class="callout tip"><span class="ctitle">In one sentence</span>A notification system takes events from internal services, resolves who should be reached and how, and reliably hands messages off to external delivery networks (APNs, FCM, SMS, email) without losing data or overwhelming users.</div>
+
+<div class="callout analogy"><span class="ctitle">Think of it like this</span>A hotel concierge desk. Different departments (room service, valet, front desk) drop notes at the desk saying “tell room 412 their car is ready.” The concierge checks whether the guest put a Do Not Disturb sign on the door, looks up whether they prefer a phone call or a text, formats the note cleanly, and retries if the line is busy—so the valet never has to know how the phone switchboard works.</div>
+
+<p>Notifications alert users to breaking news, product updates, calendar events, order deliveries, and promotional offers. Crucially, a notification system is <b>more than mobile push</b>. The book focuses on three formats, shown side by side in Figure 10-1:</p>
+
+<table>
+  <thead>
+    <tr><th>Format (Figure 10-1)</th><th>Book's example</th><th>How it reaches the user</th><th>Typical use cases</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><b>Mobile push notification</b></td>
+      <td>iOS lock-screen alerts: a Thinkorswim stock spread alert and an Amazon “package was delivered” alert.</td>
+      <td>Delivered via Apple (APNs) or Google (FCM) to an installed app.</td>
+      <td>Order updates, chat alerts, breaking news, time-sensitive nudges.</td>
+    </tr>
+    <tr>
+      <td><b>SMS message</b></td>
+      <td>An AT&amp;T county phone-outage alert sent as a plain text message.</td>
+      <td>Delivered over cellular carrier networks via an SMS aggregator.</td>
+      <td>2FA codes, fraud/outage alerts, delivery confirmations when offline.</td>
+    </tr>
+    <tr>
+      <td><b>Email</b></td>
+      <td>A rich HTML promotional email from GoDaddy (“Make your screen time count”).</td>
+      <td>Delivered over SMTP via an email service provider to any inbox.</td>
+      <td>Receipts, digests, onboarding, marketing campaigns, password resets.</td>
+    </tr>
+  </tbody>
+</table>
+
+<p>Why not let every microservice call Twilio or Apple directly? Because once you send millions of messages a day, every service would end up re-implementing user preference checks, device token lookups, retries, deduplication, rate limiting, templates, and vendor failover. Centralising all of that in one notification platform keeps product teams fast and keeps users from getting spammed into uninstalling your app.</p>
+
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“A notification system is an async fan-out and delivery pipeline with unreliable third parties at the far end. Before drawing boxes, I'll clarify the channels, latency expectations, opt-out rules, and daily volume.”</div>
+
+@topic ch10-scope | must | Step 1: scope it with the interviewer | scope | nav=Scope
+<p>“Design a notification system” is deliberately open-ended. The book's candidate asks six crisp questions that nail down the channels, timing, devices, triggers, user controls, and scale. Each dashed note marks a fork we replay with the <i>other</i> answer in <a href="#/ch/ch10/ch10-whatif">What if the interviewer said otherwise?</a></p>
+
+<dialogue>
+C: What types of notifications does the system support?
+I: Push notification, SMS message, and email.
+fork: Road not taken → add web push or an in-app notification inbox
+C: Is it a real-time system?
+I: Let us say it is a soft real-time system. We want a user to receive notifications as soon as possible, but a slight delay under heavy load is acceptable.
+fork: Road not taken → hard real-time delivery guarantees (e.g., 2FA OTPs, fraud alerts)
+C: What are the supported devices?
+I: iOS devices, Android devices, and laptop/desktop.
+C: What triggers notifications?
+I: Notifications can be triggered by client applications, and they can also be scheduled on the server side.
+fork: Road not taken → server-side scheduled batches only
+C: Will users be able to opt out?
+I: Yes, users who choose to opt out will no longer receive notifications.
+fork: Road not taken → mandatory alerts where opt-out is not allowed
+C: How many notifications are sent out each day?
+I: 10 million mobile push notifications, 1 million SMS messages, and 5 million emails.
+fork: Road not taken → 100× volume (1.6 billion notifications per day)
+</dialogue>
+
+<h4>Turning those numbers into QPS</h4>
+<p>The book doesn't pause to compute QPS here, but you should—it takes ten seconds and immediately tells you how big the system needs to be. There are <b>86,400 seconds</b> in a day:</p>
+<div class="kv">
+  <div><b>16 M / day</b><span>total notifications (10M push + 1M SMS + 5M email)</span></div>
+  <div><b>~185 QPS</b><span>average send rate across all channels</span></div>
+  <div><b>~926 QPS</b><span>peak rate assuming a 5× traffic spike</span></div>
+</div>
+<ul>
+  <li><b>Mobile push:</b> 10,000,000 ÷ 86,400 ≈ <b>116 QPS</b> average (~580 QPS at 5× peak).</li>
+  <li><b>Email:</b> 5,000,000 ÷ 86,400 ≈ <b>58 QPS</b> average (~290 QPS at 5× peak).</li>
+  <li><b>SMS:</b> 1,000,000 ÷ 86,400 ≈ <b>12 QPS</b> average (~58 QPS at 5× peak).</li>
+</ul>
+
+<p>Notice what that arithmetic reveals: 185 average QPS is modest for modern web servers. The real engineering challenge here is <b>not</b> raw CPU—it is <b>reliability, burst absorption, vendor isolation, and user protection</b> when a marketing blast drops 2 million messages in a minute or an external vendor slows down.</p>
+
+<calc title="Notification traffic & QPS estimator">{"inputs":[{"id":"push","label":"Mobile push per day","value":10000000},{"id":"sms","label":"SMS per day","value":1000000},{"id":"email","label":"Emails per day","value":5000000},{"id":"peak","label":"Peak-to-average multiplier","value":5,"hint":"e.g. flash sales or 9 AM blasts"}],"outputs":[{"id":"total","label":"Total notifications / day","expr":"push+sms+email","fmt":"si"},{"id":"avg","label":"Average QPS (all channels)","expr":"total/86400","fmt":"num","unit":"QPS","show":"total ÷ 86,400"},{"label":"Peak QPS (all channels)","expr":"avg*peak","fmt":"num","unit":"QPS","show":"avg × peak"},{"label":"Push average QPS","expr":"push/86400","fmt":"num","unit":"QPS"},{"label":"Email average QPS","expr":"email/86400","fmt":"num","unit":"QPS"},{"label":"SMS average QPS","expr":"sms/86400","fmt":"num","unit":"QPS"}],"note":"Soft real-time lets queues absorb short spikes above peak QPS and drain them smoothly."}</calc>
+
+<h4>Requirements that fall out</h4>
+<table>
+  <thead><tr><th>Requirement</th><th>Architectural consequence</th></tr></thead>
+  <tbody>
+    <tr><td><b>Three channels (iOS/Android push, SMS, email)</b></td><td>Pluggable third-party integrations; isolate each channel so one vendor outage doesn't block the others.</td></tr>
+    <tr><td><b>Soft real-time</b></td><td>Asynchronous message queues are a great fit: fast in normal times, buffered under load.</td></tr>
+    <tr><td><b>No data loss</b></td><td>Persist every notification in a log DB and retry failures; messages may be delayed or reordered, never dropped.</td></tr>
+    <tr><td><b>User opt-out &amp; rate limiting</b></td><td>Check user preferences and per-user frequency caps before sending.</td></tr>
+    <tr><td><b>Client &amp; server triggers</b></td><td>Expose an authenticated internal/verified API for microservices, mobile backends, and scheduled cron jobs.</td></tr>
+  </tbody>
+</table>
+
+@topic ch10-channels | must | Step 2: how each notification channel works | nav=Delivery channels
+<div class="callout tip"><span class="ctitle">In one sentence</span>You do not push bits straight to a user's phone or inbox; your servers (the <i>provider</i>) hand formatted requests to specialised third-party delivery services that own the last mile.</div>
+
+<h4>1. iOS push notification (APNs)</h4>
+<p>Sending a push notification to an iPhone or iPad takes three pieces (Figure 10-2):</p>
+<ul>
+  <li><b>Provider:</b> your server, which builds the notification request and sends it to Apple. It supplies two things: a <b>device token</b> (a unique identifier Apple assigns to a specific app on a specific device) and a <b>JSON payload</b>.</li>
+  <li><b>APNs (Apple Push Notification service):</b> Apple's remote service that maintains the persistent connection to iOS devices and forwards the notification.</li>
+  <li><b>iOS device:</b> the end client that displays the alert.</li>
+</ul>
+
+<diagram caption="Figure 10-2 · iOS push notification flow">
+box prov "Provider\n~your server" @0,0 accent
+cloud apns "APNs\n~Apple Push Service" @1.7,0
+client ios "iOS device" @3.4,0
+prov -> apns "device token + JSON"
+apns -> ios "push alert"
+</diagram>
+
+<p>Here is the book's sample APNs JSON payload:</p>
+<pre><code>{
+  "aps": {
+    "alert": {
+      "title": "Game Request",
+      "body": "Bob wants to play chess",
+      "action-loc-key": "PLAY"
+    },
+    "badge": 5
+  }
+}</code></pre>
+<p>Everything inside <code>aps</code> is interpreted by iOS itself: <code>alert</code> controls the banner text and action button label, while <code>badge</code> sets the red unread counter on the app icon.</p>
+
+<h4>2. Android push notification (FCM)</h4>
+<p>Android follows the exact same three-hop pattern (Figure 10-3): your <b>Provider</b> sends a device registration token and JSON payload to <b>Firebase Cloud Messaging (FCM)</b>, which delivers it to the <b>Android device</b>. (In markets where Google Play Services are blocked, such as China, apps use regional push services like JPush or Pushy instead.)</p>
+
+<h4>3. SMS message</h4>
+<p>Rather than negotiating directly with hundreds of mobile carriers worldwide, applications call commercial SMS aggregators such as <b>Twilio</b> or <b>Vonage</b> (formerly Nexmo) (Figure 10-4). Your provider sends the destination phone number and message text over HTTPS, and the SMS service routes it through carrier gateways to the user's phone.</p>
+{{errata:ch10-e-nexmo}}
+
+<h4>4. Email</h4>
+<p>You <i>can</i> run your own SMTP mail servers, but almost everyone uses commercial email services like <b>SendGrid</b> or <b>Mailchimp</b> (Figure 10-5). Maintaining IP reputation, SPF/DKIM/DMARC alignment, bounce handling, and spam-filter compliance is a full-time job; commercial providers give you much higher inbox delivery rates plus built-in open/click analytics.</p>
+
+<h4>Putting all four channels together</h4>
+<p>Figure 10-6 groups all four external delivery services into a single <b>Third-party services</b> boundary—the abstraction that the rest of the architecture talks to:</p>
+
+<diagram caption="Figure 10-6 · All four third-party delivery channels (combining Figures 10-2 through 10-5)">
+ext apns "APNs" @0.8,0
+ext fcm "FCM" @0.8,1
+ext sms "SMS Service\n~Twilio, Vonage" @0.8,2
+ext email "Email Service\n~SendGrid, Mailchimp" @0.8,3
+client ios "iOS" @2.8,0
+client and "Android" @2.8,1
+client phone "SMS" @2.8,2
+client mail "Email" @2.8,3
+apns -> ios
+fcm -> and
+sms -> phone
+email -> mail
+group "Third-party services" apns fcm sms email dashed
+</diagram>
+
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Every channel ends in a third-party service we don't control. That's why I'll put a thin adapter layer in front of them—so swapping Twilio for Vonage, or adding JPush in China, doesn't touch the rest of the system.”</div>
+
+@topic ch10-contact | must | Contact info gathering and data model | nav=Contact info
+<div class="callout tip"><span class="ctitle">In one sentence</span>Before you can notify anyone, you have to collect their email, phone number, and per-device push tokens at sign-up or app install and store them in a 1-to-many user-to-device schema.</div>
+
+<p>When a user installs your mobile app or creates an account, the app registers with APNs/FCM to get a device token and sends that token (along with email or phone number) to your API servers, which persist it in the database (Figure 10-7).</p>
+
+<diagram caption="Figure 10-7 · Contact info gathering flow">
+user u "User\n~mobile / web" @0,0
+lb lb "Load balancer" @1.5,0
+servers api "API servers" @3.0,0
+db db "DB" @4.5,0
+u -> lb "app install\nor sign up"
+lb -> api
+api -> db "store contact\ninfo"
+</diagram>
+
+<h4>Database schema (Figure 10-8, corrected)</h4>
+<p>The book splits contact info into two tables: <code>user</code> holds email and phone number, while <code>device</code> holds push tokens. Because one user can own an iPhone, an iPad, and a work Android phone at the same time, the relationship is <b>1-to-many</b> (<code>user.user_id</code> → <code>device.user_id</code>), so a push notification can fan out to all of a user's active devices.</p>
+
+<table>
+  <thead>
+    <tr><th colspan="3"><code>user</code> table (1)</th><th colspan="3"><code>device</code> table (*)</th></tr>
+    <tr><th>Column</th><th>Type</th><th>Notes</th><th>Column</th><th>Type</th><th>Notes</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><b><code>user_id</code></b></td><td class="nw"><code>bigint</code></td><td>Primary key</td><td><b><code>id</code></b></td><td class="nw"><code>bigint</code></td><td>Primary key</td></tr>
+    <tr><td><code>email</code></td><td class="nw"><code>varchar</code></td><td>User's email address</td><td><code>device_token</code></td><td class="nw"><code>varchar</code></td><td>APNs or FCM token</td></tr>
+    <tr><td><code>country_code</code></td><td class="nw"><code>varchar</code></td><td>e.g. <code>+1</code>, <code>+44</code> (string, not int)</td><td><code>user_id</code></td><td class="nw"><code>bigint</code></td><td>Foreign key → <code>user.user_id</code></td></tr>
+    <tr><td><code>phone_number</code></td><td class="nw"><code>varchar</code></td><td>E.164 string (e.g. <code>+14155550199</code>)</td><td><code>last_logged_in_at</code></td><td class="nw"><code>timestamp</code></td><td>Helps prune stale devices</td></tr>
+    <tr><td><code>created_at</code></td><td class="nw"><code>timestamp</code></td><td>Account creation time</td><td><code>platform</code> <i>(added)</i></td><td class="nw"><code>varchar</code></td><td><code>ios</code> / <code>android</code> (routing)</td></tr>
+  </tbody>
+</table>
+{{errata:ch10-e-phone-int}}
+
+<div class="callout"><span class="ctitle">Why <code>last_logged_in_at</code> matters</span>Device tokens rot: users uninstall apps, reset phones, or log out. Tracking <code>last_logged_in_at</code> (and deleting tokens when APNs returns <code>410 Unregistered</code> or FCM returns <code>UNREGISTERED</code>) keeps you from paying to push notifications into the void.</div>
+
+@topic ch10-hld | must | High-level design: from one server to decoupled queues | nav=High-level design
+<div class="callout tip"><span class="ctitle">In one sentence</span>Start with a single notification server to show the data flow, point out why it fails under load, and then split out the database, cache, stateless notification servers, per-channel message queues, and worker pools.</div>
+
+<h4>Initial design (and why it breaks)</h4>
+<p>Figure 10-9 shows the simplest possible design: upstream callers (<b>Service 1 to N</b>—microservices, cron jobs, or distributed systems like a billing job or a shipping tracker) call a single <b>Notification System</b> server, which builds payloads and calls third-party services directly.</p>
+
+<diagram caption="Figure 10-9 · Initial high-level design (single notification server)">
+box s1 "Service 1" @0,0.4
+box s2 "Service 2" @0,1.4
+box sn "Service N" @0,2.6
+server ns "Notification\nSystem\n~single server" @1.7,1.5 warn
+ext apns "APNs" @3.4,0
+ext fcm "FCM" @3.4,1
+ext sms "SMS Service" @3.4,2
+ext email "Email Service" @3.4,3
+client ios "iOS" @4.9,0
+client and "Android" @4.9,1
+client phone "SMS" @4.9,2
+client mail "Email" @4.9,3
+s1 -> ns
+s2 -> ns
+sn -> ns
+ns -> apns
+ns -> fcm
+ns -> sms
+ns -> email
+apns -> ios
+fcm -> and
+sms -> phone
+email -> mail
+group "Third-party services" apns fcm sms email dashed
+</diagram>
+
+<p>The book highlights one critical design property right here—<b>extensibility</b>: you must be able to plug in or unplug a third-party vendor cleanly. Vendors go down, raise prices, or aren't available in every market. For example, <b>FCM is unavailable in China</b>, so apps targeting Chinese Android users plug in alternatives like <b>JPush</b> or <b>Pushy</b>.</p>
+
+<p>This single-server design has three fatal flaws:</p>
+<ol>
+  <li><b>Single point of failure (SPOF):</b> one notification server dies, and every notification across the company stops.</li>
+  <li><b>Hard to scale:</b> databases, caches, API handling, and channel-specific delivery logic are all glued together on one box, so you can't scale them independently.</li>
+  <li><b>Performance bottleneck:</b> rendering HTML emails and waiting on slow third-party HTTP responses tie up threads and overload the server during peak hours.</li>
+</ol>
+
+<h4>Improved high-level design</h4>
+<p>Three fixes solve all three problems:</p>
+<ul>
+  <li>Move the <b>database and cache</b> out of the notification server.</li>
+  <li>Run a fleet of <b>stateless notification servers</b> behind autoscaling.</li>
+  <li>Insert <b>per-channel message queues</b> and <b>workers</b> between the notification servers and third-party services.</li>
+</ul>
+
+<diagram caption="Figure 10-10 · Improved high-level design with per-channel queues and workers" cellw="135" cellh="80">
+box s1 "Service 1" @0,0.5
+box s2 "Service 2" @0,1.5
+box sn "Service N" @0,2.5
+servers ns "Notification\nservers" @1.3,1.5 accent
+cache cache "Cache" @1.3,2.8
+db db "DB" @1.3,3.8
+queue q1 "iOS PN\nqueue" @2.6,0
+queue q2 "Android PN\nqueue" @2.6,1
+queue q3 "SMS\nqueue" @2.6,2
+queue q4 "Email\nqueue" @2.6,3
+workers w1 "Workers" @3.8,0
+workers w2 "Workers" @3.8,1
+workers w3 "Workers" @3.8,2
+workers w4 "Workers" @3.8,3
+ext apns "APNs" @4.9,0
+ext fcm "FCM" @4.9,1
+ext sms "SMS\nService" @4.9,2
+ext email "Email\nService" @4.9,3
+client ios "iOS" @6.0,0
+client and "Android" @6.0,1
+client phone "SMS" @6.0,2
+client mail "Email" @6.0,3
+s1 -> ns "1"
+s2 -> ns
+sn -> ns
+ns -> cache "2"
+cache -> db
+ns -> q1 "3"
+ns -> q2
+ns -> q3
+ns -> q4
+q1 -> w1 "4"
+q2 -> w2
+q3 -> w3
+q4 -> w4
+w1 -> q1 "retry on error" bad curve=36 lpos=0.5
+w1 -> apns "5"
+w2 -> fcm
+w3 -> sms
+w4 -> email
+apns -> ios "6"
+fcm -> and
+sms -> phone
+email -> mail
+group "Third-party" apns fcm sms email dashed
+</diagram>
+
+<h4>Walkthrough of the 6 steps (left to right)</h4>
+<ol class="flow">
+  <li><b>Trigger:</b> Service 1..N calls an internal API on the notification servers.</li>
+  <li><b>Lookup &amp; validate:</b> Notification servers validate emails/phone numbers and fetch metadata (user info, device tokens, notification settings) from the <b>Cache</b> (falling back to the <b>DB</b> on a miss).</li>
+  <li><b>Enqueue:</b> Each notification event is pushed onto its channel-specific message queue (e.g., an iOS push goes to the <code>iOS PN</code> queue).</li>
+  <li><b>Pull:</b> Dedicated <b>Workers</b> pull events from their queue.</li>
+  <li><b>Send:</b> Workers format the payload and send it to the matching third-party service (re-queuing on transient error).</li>
+  <li><b>Deliver:</b> Third-party services deliver the notification to the user's iOS, Android, SMS, or email client.</li>
+</ol>
+
+<div class="callout warn"><span class="ctitle">Why four separate queues instead of one?</span><b>Bulkhead isolation.</b> If SendGrid slows down or goes offline, the <code>Email queue</code> backs up while <code>iOS PN</code>, <code>Android PN</code>, and <code>SMS</code> keep flowing at full speed. With one shared queue, a single stalled vendor blocks every channel.</div>
+
+<h4>What the notification servers do (and the Send API)</h4>
+<p>The notification servers expose internal APIs (restricted to verified internal clients to prevent spam), run basic input validation, fetch metadata from cache/DB, and publish events to the queues. Here is the email-sending API example from the book, with its endpoint path corrected:</p>
+<pre><code>POST https://api.example.com/v1/email/send
+
+{
+  "to": [
+    { "user_id": 123456 }
+  ],
+  "from": {
+    "email": "from_address@example.com"
+  },
+  "subject": "Hello, World!",
+  "content": [
+    {
+      "type": "text/plain",
+      "value": "Hello, World!"
+    }
+  ]
+}</code></pre>
+{{errata:ch10-e-api-path}}
+
+<p>Notice the caller passes <code>user_id</code> rather than a raw email address: the notification server looks up the user's current email and opt-in status itself, so upstream services never store stale contact data.</p>
+
+@topic ch10-reliability | must | Step 3: reliability—no lost notifications, and why “exactly once” is a myth | nav=Reliability
+<div class="callout tip"><span class="ctitle">In one sentence</span>Persist every notification in a durable log database and retry failures so nothing is lost; accept that distributed delivery is <i>at-least-once</i> and deduplicate by event ID to minimise duplicates.</div>
+
+<div class="callout analogy"><span class="ctitle">Think of it like this</span>Mailing a cheque with tracking. You write the cheque number in your ledger before dropping it in the postbox. If the postal service never confirms delivery, you resend it—and you rely on the recipient checking the cheque number so they don't cash it twice.</div>
+
+<h4>1. How to prevent data loss?</h4>
+<p>One of the hardest requirements in a notification system is that it <b>cannot lose data</b>. Notifications can usually be delayed or reordered, but never silently dropped. To guarantee that, the system combines two mechanisms:</p>
+<ul>
+  <li><b>Durable persistence:</b> workers persist notification data in a <b>Notification log database</b> (Figure 10-11), recording what was queued, sent, and failed.</li>
+  <li><b>Retry mechanism:</b> if a worker crashes mid-send or a third-party service returns an error, the message is retried rather than discarded.</li>
+</ul>
+
+<diagram caption="Figure 10-11 · Persisting notifications in the notification log database">
+queue q "iOS PN\nqueue" @0,0
+workers w "Workers" @1.7,0 accent
+ext apns "APNs" @3.4,0
+db log "Notification log\n~DB" @1.7,1.4
+q -> w
+w -> apns
+w -> log "persist"
+</diagram>
+
+<div class="callout"><span class="ctitle">Where should you persist first?</span>In Figure 10-11 the worker writes to the notification log. In production, you also want the message queue itself to be <b>durable and replicated</b> (e.g., Kafka or RabbitMQ quorum queues) and/or persist the event at ingestion in the notification server before returning <code>202 Accepted</code> to the caller—otherwise a crash before a worker ever sees the message would still lose it.</div>
+
+<h4>2. Will recipients receive a notification exactly once?</h4>
+<p><b>The short answer is no.</b> Most of the time a user gets a notification once, but in a distributed system with retries, network timeouts make duplicates unavoidable. Picture a worker sending a request to APNs: APNs delivers the push to the phone, and then the network drops before the HTTP <code>200 OK</code> reaches your worker. The worker sees a timeout, assumes failure, and retries—now the user gets two alerts.</p>
+
+<p>This is a classic result in distributed systems (the book cites Tyler Treat's essay <i>You Cannot Have Exactly-Once Delivery</i>): across an unreliable network, you choose between <b>at-most-once</b> (never retry, risk losing messages) and <b>at-least-once</b> (retry until acknowledged, risk duplicates). Because notifications must not be lost, we choose <b>at-least-once</b> and add a <b>deduplication mechanism</b>:</p>
+
+<ol class="flow">
+  <li>Every notification event carries a unique <b><code>event_id</code></b> generated by the caller (e.g., <code>order-9812-shipped</code>).</li>
+  <li>When an event arrives at the worker, check whether <code>event_id</code> has already been processed (using a fast cache like Redis backed by the notification log DB).</li>
+  <li><b>Seen before?</b> Discard it. <b>First time?</b> Record the <code>event_id</code> and send the notification.</li>
+</ol>
+
+<p>That eliminates duplicate retries from upstream services and re-deliveries from the message queue. The tiny remaining window—where the third-party vendor delivers the message but the response is lost before our worker records success—is why the honest answer is “at-least-once with best-effort deduplication,” not mathematical exactly-once. (Some vendors also support an idempotency key header, which narrows that window further.)</p>
+
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“True exactly-once delivery across a third-party boundary isn't possible. I'll guarantee at-least-once with durable queues, a notification log, and retries, then deduplicate on <code>event_id</code> so duplicates are rare.”</div>
+
+@topic ch10-templates-prefs | good | Notification templates and user settings | nav=Templates & settings
+<div class="callout tip"><span class="ctitle">In one sentence</span>Templates let you reuse structure across millions of messages without rebuilding payloads from scratch; the notification settings table lets users opt out per channel and is checked before every send.</div>
+
+<h4>Notification templates</h4>
+<p>When a platform sends 16 million notifications a day, most of them share the same layout with only a few fields swapped in. A <b>notification template</b> is a preformatted blueprint with placeholders for parameters, styling, localisation, and tracking links. The book gives this push-notification example:</p>
+<pre><code>BODY:
+You dreamed of it. We dared it. [ITEM NAME] is back — only until [DATE].
+
+CTA:
+Order Now. Or, Save My [ITEM NAME]</code></pre>
+
+<p>Templates give you three concrete wins:</p>
+<ul>
+  <li><b>Consistent format</b> across teams and channels.</li>
+  <li><b>Lower error rate:</b> marketing or product edits a versioned template once instead of shipping code changes in ten microservices.</li>
+  <li><b>Faster development:</b> callers pass a <code>template_id</code> and a small JSON map of variables instead of raw HTML.</li>
+</ul>
+
+<h4>Notification settings (opt-out)</h4>
+<p>Users receive far too many notifications and will mute or uninstall an app that ignores their preferences. The book stores per-user, per-channel preferences in a <code>notification_setting</code> table:</p>
+
+<table>
+  <thead><tr><th>Column</th><th>Type</th><th>Description</th></tr></thead>
+  <tbody>
+    <tr><td><code>user_id</code></td><td class="nw"><code>bigint</code></td><td>User identifier</td></tr>
+    <tr><td><code>channel</code></td><td class="nw"><code>varchar</code></td><td><code>push</code>, <code>email</code>, or <code>sms</code></td></tr>
+    <tr><td><code>opt_in</code></td><td class="nw"><code>boolean</code></td><td><code>true</code> if the user wants notifications on this channel</td></tr>
+  </tbody>
+</table>
+
+<p>Before any notification is enqueued or sent, the system checks whether the user is opted in for that channel. Because this check runs on every single notification, settings are cached in Redis and invalidated whenever a user updates their preferences.</p>
+
+<div class="callout"><span class="ctitle">The book stops here; in practice…</span>Most real apps add a <code>category</code> column (e.g., <code>marketing</code>, <code>social</code>, <code>security</code>) to the composite key <code>(user_id, channel, category)</code>. That way a user can turn off promotional emails without accidentally blocking password-reset emails or fraud alerts.</div>
+
+@topic ch10-protect | must | Rate limiting, retries, and push security | nav=Rate limit, retry, auth
+<div class="callout tip"><span class="ctitle">In one sentence</span>Rate limiting protects users from fatigue, bounded retries with alerts absorb transient vendor failures, and modern token-based auth keeps unauthorised callers off your send APIs.</div>
+
+<h4>1. Rate limiting (frequency capping)</h4>
+<p>Even if a user opted in, sending them 20 push alerts in an hour is the fastest way to make them disable notifications at the OS level forever. Notification servers enforce a <b>per-user frequency cap</b> (for example, at most 3 marketing pushes per day per user), using the same Redis counter or token-bucket patterns from <a href="#/ch/ch04">Chapter 4</a>. Transactional alerts (like a login code) bypass or get a separate higher quota.</p>
+
+<h4>2. Retry mechanism</h4>
+<p>Third-party services return timeouts, HTTP <code>5xx</code> errors, and <code>429 Too Many Requests</code> regularly. When a worker fails to deliver a notification:</p>
+<ol class="flow">
+  <li><b>Classify the error.</b> Don't retry permanent failures (like an invalid email format or APNs <code>410 Unregistered</code>); log them and clean up the bad token.</li>
+  <li><b>Re-enqueue transient failures</b> onto a retry queue (ideally with <b>exponential backoff and jitter</b>—e.g., 10 s, 30 s, 2 min—so a struggling vendor isn't hammered by instant retries).</li>
+  <li><b>Cap retries and alert.</b> After a predefined number of attempts, move the message to a <b>dead-letter queue (DLQ)</b> and fire an alert to developers if failure rates persist.</li>
+</ol>
+
+<h4>3. Security in push notifications</h4>
+<p>There are <b>two</b> security boundaries in a notification system, and interviews go much smoother when you keep them separate:</p>
+<ul>
+  <li><b>Internal boundary (Service 1..N → Notification servers):</b> only authenticated, verified services or clients may call your send API, preventing internal bugs or leaked credentials from spamming millions of users. In practice, teams use mutual TLS (mTLS), signed service-to-service JWTs, or scoped API keys.</li>
+  <li><b>External boundary (Workers → APNs / FCM):</b> how your servers prove to Apple and Google that they are authorised to push to your app:
+    <ul>
+      <li><b>APNs:</b> communicates over <b>HTTP/2</b> using either a stateless <b>ES256-signed JWT</b> (provider authentication token, rotated at least hourly) or a TLS client certificate.</li>
+      <li><b>FCM HTTP v1:</b> authenticates with short-lived <b>OAuth 2.0 access tokens</b> minted from a Google service account (the legacy static server-key API was shut down in June 2024).</li>
+    </ul>
+  </li>
+</ul>
+{{errata:ch10-e-appkey}}
+
+@topic ch10-observe | good | Monitoring queued notifications and event tracking | nav=Monitoring & analytics
+<div class="callout tip"><span class="ctitle">In one sentence</span>Queue depth tells you if your workers are falling behind right now; lifecycle event tracking tells you whether users actually received, opened, or unsubscribed from your notifications.</div>
+
+<h4>Monitoring queued notifications (Figure 10-12)</h4>
+<p>The single most important operational metric in this architecture is the <b>total number of queued notifications</b> per channel. If a queue's depth climbs and stays high, your workers are not draining events as fast as producers are pushing them—which translates directly into delivery delay. The fix is to autoscale the worker pool (or check whether the downstream third-party vendor is throttling you).</p>
+
+<p>Figure 10-12 in the book shows a 1-minute RabbitMQ “Queued messages” chart where queue depth spikes as bursts arrive and drops as workers catch up:</p>
+<div class="barsm"><span>09:02:15 (small burst)</span><div class="bar"><div style="width:28%"></div></div><span>~60 queued</span></div>
+<div class="barsm"><span>09:02:25 (drained)</span><div class="bar"><div style="width:5%"></div></div><span>~10 queued</span></div>
+<div class="barsm"><span>09:02:30 (burst)</span><div class="bar"><div style="width:55%"></div></div><span>~115 queued</span></div>
+<div class="barsm"><span>09:02:40 (burst)</span><div class="bar"><div style="width:62%"></div></div><span>~130 queued</span></div>
+<div class="barsm"><span>09:02:55 (drained)</span><div class="bar"><div style="width:7%"></div></div><span>~15 queued</span></div>
+<div class="barsm"><span>09:03:00 (spike → scale!)</span><div class="bar"><div style="width:95%"></div></div><span>~200 queued</span></div>
+
+<h4>Events tracking (Figure 10-13)</h4>
+<p>Product and marketing teams need to know open rate, click-through rate, delivery rate, and unsubscribe rate. The notification system integrates with an <b>Analytics service</b> that tracks each notification through its lifecycle:</p>
+
+<diagram caption="Figure 10-13 · Notification lifecycle events tracked by the analytics service" cellw="135" cellh="85">
+circle st "start" @0,0.8
+circle pend "pending" @1.1,0.8
+circle sent "sent" @2.2,0.8
+circle deliv "deliver" @3.3,0.8
+circle click "click" @4.4,0 ok
+circle unsub "unsubscribe" @4.4,1.6 warn
+circle err "error" @1.65,2.0 bad
+st -> pend
+pend -> sent
+sent -> deliv
+deliv -> click
+deliv -> unsub
+pend -> err bad
+sent -> err bad
+</diagram>
+
+<ul>
+  <li><b><code>start</code> → <code>pending</code>:</b> notification server accepted and queued the request.</li>
+  <li><b><code>pending</code> → <code>sent</code>:</b> worker handed it off to the third-party provider (or hit <code>error</code>).</li>
+  <li><b><code>sent</code> → <code>deliver</code>:</b> provider confirmed delivery to the device/carrier/mailbox (via webhook or receipt), or reported an <code>error</code> (bounce, invalid token).</li>
+  <li><b><code>deliver</code> → <code>click</code> / <code>unsubscribe</code>:</b> the user tapped the push, clicked a tracked link in the email, or opted out.</li>
+</ul>
+
+<div class="callout"><span class="ctitle">How do you actually know an email was opened or clicked?</span>Email providers rewrite links to pass through a redirector (tracking <code>click</code>) and embed a tiny 1×1 tracking pixel (tracking <code>open</code>—though Apple Mail Privacy Protection and similar features now prefetch pixels, making click rate far more reliable than open rate). Mobile apps report <code>click</code> directly to your analytics endpoint when the user taps the banner.</div>
+
+@topic ch10-updated | must | The updated design, end to end | nav=Updated design
+<div class="callout tip"><span class="ctitle">In one sentence</span>Figure 10-14 combines the decoupled queue architecture with authentication, rate limiting, templates, persistent logs, retries, and analytics into one cohesive pipeline.</div>
+
+<p>For clarity, Figure 10-14 traces the <b>iOS push path</b>; the Android, SMS, and Email paths run in parallel with identical queues, workers, templates, and logging.</p>
+
+<diagram caption="Figure 10-14 · Updated notification system design (showing the iOS push path)" cellw="148" cellh="88">
+box svc "Service N" @0,1.1
+servers ns "Notification\nservers\n~Auth · Rate limit" @1.3,1.1 accent
+cache cache "Cache" @1.3,2.3
+db db "DB\n~device, setting\n~user info" @1.3,3.4
+queue q "iOS PN\nqueue" @2.7,1.1
+workers w "Workers" @4.0,1.1
+ext apns "APNs" @5.1,1.1
+client ios "iOS" @6.1,1.1
+service ana "Analytics\nservice" @3.4,0 hl
+file tpl "Notification\ntemplate" @3.4,2.4
+db log "Notification\nlog" @4.7,2.4
+svc -> ns
+ns -> cache
+cache -> db
+ns -> q
+ns -> ana "send pending" bend=vh lpos=0.6
+q -> w
+w -> q "retry on error" bad curve=34 lpos=0.5
+w -> apns
+apns -> ios
+w -> tpl
+w -> log
+w -> ana "sent" bend=vh lpos=0.5
+ios -> ana "click tracking" bend=vh lpos=0.5
+</diagram>
+
+<h4>What changed from Figure 10-10 to Figure 10-14?</h4>
+<ul>
+  <li><b>Authentication &amp; rate limiting</b> are now built directly into the notification servers, blocking unauthorised callers and capping per-user notification frequency before messages hit the queues.</li>
+  <li><b>Retry loop:</b> when a worker fails to send via APNs (or another vendor), it puts the event back into the queue for a bounded number of retries (and alerts engineers on persistent failure).</li>
+  <li><b>Notification templates</b> are fetched by workers (and cached) to format messages consistently and efficiently.</li>
+  <li><b>Notification log DB</b> records every attempt for durability, auditing, and deduplication.</li>
+  <li><b>Analytics &amp; monitoring</b> hook into three points of the lifecycle: <code>send pending</code> at the notification server, <code>sent</code> at the workers, and <code>click tracking</code> from the user's device.</li>
+</ul>
+
+@topic ch10-whatif | must | What if the interviewer said otherwise? | whatif | nav=What if…?
+<p>In Step 1, the interviewer's six answers steered us toward a soft real-time, opt-out-enabled, 16M/day, multi-channel pipeline. Good interviewers love to flip one constraint and ask “what breaks?” Here are the six most common forks.</p>
+
+<whatif title="What if… it required hard real-time delivery guarantees?" taken="Soft real-time: slight delay under heavy load is acceptable." other="Hard real-time (e.g., 2FA OTPs, fraud alerts, emergency warnings within 2–5 seconds).">
+<h5>How the design changes</h5>
+<ul>
+  <li><b>Priority queues &amp; isolated worker pools.</b> You can never let a 2-million-message marketing blast sit ahead of a 2FA code. Split each channel into at least two tiers—<code>critical</code> (OTP, fraud) and <code>bulk</code> (marketing, digests)—with dedicated workers and autoscaling headroom.</li>
+  <li><b>Multi-vendor active-active failover.</b> A single SMS vendor having a 3-minute hiccup violates your SLA. Integrate two or more SMS providers (e.g., Twilio + Vonage), monitor live delivery latency per carrier/country, and route around degraded vendors automatically.</li>
+  <li><b>TTL / expiration.</b> An OTP delivered 10 minutes late is useless and confusing. Attach a strict expiry timestamp (e.g., <code>apns-expiration</code> or worker-side check) and drop expired alerts instead of retrying forever.</li>
+  <li><b>Channel fallback.</b> If push isn't acknowledged within N seconds for a critical security alert, automatically fall back to SMS.</li>
+</ul>
+<h5>Choose it or avoid it?</h5>
+<p>Pay for this complexity only for transactional/security tiers. Running bulk promotional traffic through multi-vendor failover and over-provisioned pools wastes money with zero user benefit.</p>
+</whatif>
+
+<whatif title="What if… users were NOT allowed to opt out?" taken="Yes, users can opt out per channel." other="Mandatory regulatory, billing, or security alerts where opt-out is prohibited.">
+<h5>How the design changes</h5>
+<ul>
+  <li><b>Notification classification becomes mandatory.</b> You split traffic into <code>transactional</code> (legal notices, password resets, fraud, receipts) and <code>promotional</code>. The opt-out check still exists for promotional messages, while transactional messages bypass user opt-out (and promotional frequency caps).</li>
+  <li><b>Stricter auditability.</b> Regulatory notices often require proving <i>when</i> a notice was sent and delivered. The notification log becomes a long-retention, append-only compliance store rather than a short-lived operational log.</li>
+  <li><b>OS-level opt-out still exists!</b> Even if your database says “cannot opt out,” a user can still revoke push permissions in iOS/Android settings or block your number. So mandatory alerts must fall back to email (or physical mail for legal notices) when push is disabled.</li>
+</ul>
+<h5>Choose it or avoid it?</h5>
+<p>Almost every mature product runs a hybrid: opt-out respected strictly for marketing (legally required by CAN-SPAM, GDPR, TCPA), bypassed only for genuinely transactional messages. Never abuse the transactional bypass for promos—users will mark you as spam and tank your domain reputation.</p>
+</whatif>
+
+<whatif title="What if… we also needed Web Push or an in-app notification inbox?" taken="Mobile push (iOS/Android), SMS, and email only." other="Add browser Web Push and a persistent in-app “bell icon” notification feed.">
+<h5>What you'd be building instead</h5>
+<p>An in-app inbox turns the notification system from a fire-and-forget delivery pipe into a <b>user-facing read-heavy datastore</b>.</p>
+<h5>How the design changes</h5>
+<ul>
+  <li><b>Per-user inbox store.</b> Store each user's recent notifications (indexed by <code>user_id, created_at DESC</code>) with <code>is_read</code> / <code>seen_at</code> state, plus a fast unread badge counter in Redis.</li>
+  <li><b>Live delivery to open tabs.</b> Add a WebSocket or Server-Sent Events (SSE) gateway so active web/mobile sessions see the bell counter increment immediately without polling (see <a href="#/ch/ch12">Chapter 12</a>).</li>
+  <li><b>Web Push channel.</b> For closed browser tabs, add a Web Push worker speaking the standard W3C Push API / VAPID protocol to browser push services (Chrome, Firefox, Safari).</li>
+  <li><b>Cross-device read sync.</b> Opening a notification on the phone should clear the badge on the desktop, which means publishing read-state updates back through the gateway.</li>
+</ul>
+<h5>Choose it or avoid it?</h5>
+<p>Add it whenever users need a history they can return to (social apps, SaaS tools, GitHub/Linear). Skip it if notifications are purely ephemeral nudges—maintaining per-user read state multiplies storage and read QPS.</p>
+</whatif>
+
+<whatif title="What if… notifications were only triggered by server-side schedules?" taken="Triggered by both client apps and server-side schedules." other="100% server-side scheduled notifications (daily digests, bill reminders, 9 AM campaigns).">
+<h5>How the design changes</h5>
+<ul>
+  <li><b>You need a distributed scheduler.</b> Add a scheduling tier that scans due jobs (e.g., partitioned by time bucket and user time zone) and feeds them into the notification servers.</li>
+  <li><b>The 9:00 AM thundering herd.</b> Scheduled notifications are the opposite of smooth traffic: millions of users in Eastern Time hit 9:00 AM at the exact same second. Instead of dumping 5 million messages at 09:00:00, you <b>pre-compute</b> payloads ahead of time and <b>jitter / pace</b> dispatch across a 5–15 minute window so workers and third-party rate limits aren't crushed.</li>
+  <li><b>Cancel-before-send.</b> If a user pays their bill at 8:55 AM, the scheduled 9:00 AM reminder must be cancelled or re-validated at dispatch time.</li>
+</ul>
+<h5>Choose it or avoid it?</h5>
+<p>Even in a mixed system, separating a dedicated “campaign/scheduler” producer that drips events at a controlled rate protects your real-time API path from scheduled traffic spikes.</p>
+</whatif>
+
+<whatif title="What if… volume were 100× larger (1.6 billion notifications/day)?" taken="16 million notifications/day (~185 avg QPS)." other="1.6 billion notifications/day (~18,500 avg QPS, ~100,000+ peak QPS).">
+<h5>How the design changes</h5>
+<ul>
+  <li><b>Partitioned streaming queues.</b> Single-broker queues won't cut it; move to horizontally partitioned Kafka clusters (partitioned by <code>user_id</code> or random key for max parallelism) with autoscaled consumer groups.</li>
+  <li><b>Sharded contact &amp; log stores.</b> Shard <code>user</code>, <code>device</code>, and <code>notification_setting</code> by <code>user_id</code>, and serve almost all lookups from a distributed Redis cluster. Write the notification log to a high-write-throughput store (e.g., Cassandra or DynamoDB) with TTL-based archival to object storage.</li>
+  <li><b>Connection pooling &amp; batching.</b> Keep persistent HTTP/2 connection pools to APNs and use batch APIs where providers support them (e.g., SendGrid personalizations, FCM multicast) to cut TLS/HTTP overhead.</li>
+  <li><b>Multi-region deployment.</b> Run notification stacks closer to users and regional vendors, and negotiate higher rate limits with Twilio/SendGrid/Apple in advance.</li>
+</ul>
+<h5>Choose it or avoid it?</h5>
+<p>Don't over-engineer to 1.6B/day when the prompt says 16M/day, but knowing the exact triggers—queue throughput, DB write IOPS, and third-party rate limits—shows you can scale the design smoothly.</p>
+</whatif>
+
+<whatif title="What if… strict ordering were required per user?" taken="Notifications may be delayed or reordered." other="Strict FIFO ordering per user (e.g., “Payment pending” must never arrive after “Payment succeeded”).">
+<h5>How the design changes</h5>
+<ul>
+  <li><b>Partition by <code>user_id</code>.</b> Route all events for a given user to the same queue partition and process that partition sequentially per user, so worker B can't overtake worker A.</li>
+  <li><b>Head-of-line blocking trade-off.</b> If message #1 for Alice fails and needs a 30-second retry, message #2 for Alice (or worse, everyone else on that partition) can be blocked behind it.</li>
+  <li><b>You still can't control the last mile.</b> APNs, SMS carriers, and SMTP servers do <b>not</b> guarantee strict ordering across two separate network hops. The only bulletproof fix is to include a <b>version or sequence number</b> in the payload so the client app ignores stale state transitions (or fetches latest state on wake).</li>
+</ul>
+<h5>Choose it or avoid it?</h5>
+<p>Avoid promising strict delivery ordering across SMS/email—it's physically impossible once packets leave your network. Use per-user partitioning to keep your own pipeline tidy, and make payloads idempotent and self-contained.</p>
+</whatif>
+
+@topic ch10-wrap | good | Step 4: wrap-up talking points | wrap | nav=Wrap-up
+<p>The book closes Chapter 10 by recapping the five pillars beyond the core high-level design. In an interview, use the final 3–5 minutes to verify you touched each one—and to flag any production hardening you'd add next:</p>
+
+<ul>
+  <li><b>Reliability:</b> durable message queues, a persistent notification log database, and a bounded retry mechanism (with exponential backoff, DLQ, and alerts) prevent data loss; deduplication by <code>event_id</code> minimises duplicates under at-least-once delivery.</li>
+  <li><b>Security:</b> authenticate internal callers (mTLS / signed JWTs / API keys) so only verified services can trigger sends, and use each push platform's native auth (APNs ES256 JWT / cert over HTTP/2; FCM HTTP v1 OAuth 2.0 service accounts).</li>
+  <li><b>Tracking and monitoring:</b> watch queue depth per channel to autoscale workers before latency spikes, and emit lifecycle events (<code>pending → sent → deliver → click / unsubscribe / error</code>) to an analytics service.</li>
+  <li><b>Respect user settings:</b> check the <code>notification_setting</code> table (cached in Redis) before sending, so opted-out users never receive unwanted messages.</li>
+  <li><b>Rate limiting:</b> enforce per-user frequency caps so high-volume producers don't annoy users into disabling notifications completely.</li>
+</ul>
+
+<div class="callout say"><span class="ctitle">🎙 The 30-second summary</span>“Stateless notification servers authenticate callers, validate inputs, check cached opt-in settings and per-user rate limits, and fan events into separate per-channel queues (iOS, Android, SMS, email) for fault isolation. Worker pools pull from each queue, render cached templates, deduplicate on <code>event_id</code>, log to a persistent notification DB, and call pluggable third-party adapters (APNs, FCM, Twilio, SendGrid) with bounded retries and DLQ alerts. We monitor queue depth to autoscale workers and stream delivery and click events to analytics.”</div>
+
+@compare The four notification channels at a glance
+Channel | Third-party service | Addressing | Latency &amp; cost | Delivery feedback | Best for
+<b>iOS Push</b> | APNs (Apple) | Per-app <code>device_token</code> | Sub-second to seconds; free (Apple infrastructure) | HTTP/2 status (<code>200</code> accepted, <code>410</code> unregistered); no guaranteed read receipt | Real-time mobile alerts, badges, silent background wakes
+<b>Android Push</b> | FCM (Google); JPush/Pushy in China | Per-app registration token | Sub-second to seconds; free | HTTP v1 status + <code>UNREGISTERED</code> cleanup | Real-time mobile alerts on Android devices
+<b>SMS</b> | Twilio, Vonage (formerly Nexmo) | E.164 phone number (<code>varchar</code>) | Seconds; <b>expensive</b> per message (varies by country) | Carrier delivery receipts via webhook (best-effort) | 2FA codes, urgent outage/fraud alerts, offline reach
+<b>Email</b> | SendGrid, Mailchimp | Email address (<code>varchar</code>) | Seconds to minutes; very cheap per message | Bounces, spam complaints, link clicks via webhooks | Receipts, digests, password resets, rich HTML campaigns
+
+@drill ch10-d1 | Estimate average and peak QPS from daily volumes
+<p>The interviewer gives you the book's daily volumes: <b>10 million</b> mobile push notifications, <b>1 million</b> SMS messages, and <b>5 million</b> emails per day. Estimate the average QPS per channel, the combined average QPS, and the combined peak QPS assuming a <b>5×</b> peak-to-average multiplier.</p>
+@step
+<p><b>Sum the daily total.</b> 10M + 1M + 5M = <b>16 million notifications/day</b>.</p>
+@step
+<p><b>Divide by seconds in a day (86,400).</b><br>
+Push: 10,000,000 ÷ 86,400 ≈ <b>116 QPS</b>.<br>
+Email: 5,000,000 ÷ 86,400 ≈ <b>58 QPS</b>.<br>
+SMS: 1,000,000 ÷ 86,400 ≈ <b>12 QPS</b>.<br>
+Combined average: 16,000,000 ÷ 86,400 ≈ <b>185 QPS</b>.</p>
+@step
+<p><b>Apply the 5× peak factor.</b> 185.19 × 5 ≈ <b>926 QPS</b> combined peak (~579 push, ~289 email, ~58 SMS).</p>
+@answer
+<p><b>~185 QPS average, ~926 QPS peak.</b> A handful of stateless notification servers handle 1,000 QPS effortlessly. The takeaway to voice in the interview: our bottleneck isn't API server CPU—it's third-party vendor latency, rate limits, and sudden campaign bursts, which is why per-channel queues and autoscaled workers are the centerpiece of the design.</p>
+
+@drill ch10-d2 | Size the push worker pool from third-party latency
+<p>Suppose your iOS push queue sees a peak burst of <b>1,000 notifications/second</b>. Each HTTP/2 request to APNs takes an average of <b>100 ms</b> (0.1 s) round-trip. Each worker instance comfortably sustains <b>50 concurrent in-flight requests</b>. How many workers do you need at minimum, and how many should you provision with a <b>2×</b> safety margin?</p>
+@step
+<p><b>Use Little's Law to find concurrency.</b> Concurrent in-flight requests = throughput × latency = 1,000 req/s × 0.1 s = <b>100 concurrent requests</b>.</p>
+@step
+<p><b>Divide by per-worker concurrency.</b> 100 ÷ 50 = <b>2 workers</b> minimum just to keep up with the arrival rate (queue depth flat).</p>
+@step
+<p><b>Add headroom.</b> Multiplying by 2× gives <b>4 workers</b>, so a single host failure or a sudden jump in APNs latency to 200 ms doesn't immediately build a backlog.</p>
+@answer
+<p><b>2 workers minimum; 4 workers with 2× headroom.</b> Now notice what happens if APNs latency spikes to 1 second (10× slower): concurrency jumps to 1,000, needing 20 workers. That's why monitoring queue depth (Figure 10-12) and autoscaling workers—plus setting tight HTTP timeouts—is essential.</p>
+<calc title="Worker pool sizing (Little's Law)">{"inputs":[{"id":"qps","label":"Peak notifications / sec","value":1000},{"id":"rtt","label":"Vendor RTT (ms)","value":100},{"id":"conc","label":"In-flight requests per worker","value":50},{"id":"headroom","label":"Headroom multiplier","value":2}],"outputs":[{"id":"inflight","label":"Concurrent in-flight calls","expr":"qps*(rtt/1000)","fmt":"num","show":"QPS × (RTT ÷ 1000)"},{"id":"minw","label":"Minimum workers","expr":"ceil(inflight/conc)","fmt":"int","show":"ceil(in-flight ÷ per-worker)"},{"label":"Provisioned workers","expr":"ceil(minw*headroom)","fmt":"int","show":"min workers × headroom"}],"note":"Try raising Vendor RTT to 1000 ms to see how a slow third party forces worker autoscaling."}</calc>
+
+@drill ch10-d3 | Estimate storage for the Notification Log DB
+<p>You persist every notification event in the Notification Log DB (16 million notifications/day). Each log record averages <b>500 bytes</b> (event ID, user ID, channel, template ID, status, timestamps, provider response code). How much raw storage do you need for <b>90 days</b> of hot retention, and for <b>1 full year</b>?</p>
+@step
+<p><b>Daily volume.</b> 16,000,000 × 500 bytes = 8,000,000,000 bytes = <b>8 GB/day</b>.</p>
+@step
+<p><b>90 days of hot retention.</b> 8 GB/day × 90 days = <b>720 GB</b> (fits comfortably on a single replicated database or a small partitioned cluster).</p>
+@step
+<p><b>1 year (365 days).</b> 8 GB/day × 365 days = <b>2,920 GB ≈ 2.92 TB</b>.</p>
+@answer
+<p><b>8 GB/day, 720 GB for 90 days, ~2.92 TB/year</b> (before indexes and replication—multiply by ~3× for primary + replicas + indexes). Keep the last 30–90 days in the operational log DB for fast deduplication and customer support lookups, and archive older partitions to cheap object storage (S3/GCS).</p>
+<calc title="Notification log storage">{"inputs":[{"id":"daily","label":"Notifications per day","value":16000000},{"id":"rec","label":"Bytes per log record","value":500},{"id":"days","label":"Retention (days)","value":90},{"id":"rf","label":"Replication + index factor","value":3,"hint":"e.g. 3× for replicas & indexes"}],"outputs":[{"id":"perday","label":"Raw storage / day","expr":"daily*rec","fmt":"bytes","show":"daily × record bytes"},{"id":"raw","label":"Raw storage (retention)","expr":"perday*days","fmt":"bytes","show":"daily bytes × days"},{"label":"Total cluster storage","expr":"raw*rf","fmt":"bytes","show":"raw × replication factor"}],"note":"Change Retention to 365 days to verify the 2.92 TB/year raw figure."}</calc>
+
+@card ch10-c1 | Your SMS provider goes down for 20 minutes during a flash sale. What happens in your system, and how do you recover? | third-party outage
+<p>Because each channel has its own queue (Figure 10-10), <b>iOS push, Android push, and email are completely unaffected</b>—bulkhead isolation contains the blast radius to the SMS queue.</p>
+<ul>
+  <li><b>Detect fast:</b> SMS workers see a spike in <code>5xx</code>/timeouts; circuit breakers trip and alerts fire when SMS queue depth and error rate cross thresholds.</li>
+  <li><b>Failover or buffer:</b> if we have a secondary SMS vendor (e.g., Vonage backing up Twilio) behind our provider adapter, traffic automatically shifts over. If not, transient failures re-enter the retry queue with exponential backoff + jitter so we don't DDoS the recovering vendor.</li>
+  <li><b>Expire stale alerts:</b> time-sensitive SMS (like 2FA OTPs) carry a TTL and are dropped once expired instead of flooding users 20 minutes late. Non-urgent SMS (order confirmations) drain once the vendor recovers.</li>
+  <li><b>Cap retries:</b> messages that exhaust retries land in a DLQ for inspection or manual replay.</li>
+</ul>
+
+@card ch10-c2 | Walk me through how your deduplication store works at scale, and where a duplicate can still sneak through. | deduplication
+<p>Every upstream caller attaches a deterministic <b><code>event_id</code></b> (for example, <code>hash(order_id, "shipped", user_id)</code>) so retries from the caller produce the same key.</p>
+<ul>
+  <li><b>Fast path:</b> before calling the third party, the worker runs an atomic <code>SET dedupe:{event_id} 1 NX EX 86400</code> in Redis. If Redis returns <code>nil</code>, we've already processed this event within the last 24 hours—discard it.</li>
+  <li><b>Memory sizing:</b> 16M events/day × ~64 bytes per Redis key ≈ <b>1 GB</b> for a 24-hour dedupe window. Easily fits on one replicated Redis shard.</li>
+  <li><b>Where duplicates still happen:</b> (1) a worker calls APNs, APNs delivers the push, and the network drops before the worker receives <code>200 OK</code>—if the worker releases or doesn't hold the dedupe key, a retry sends a second push; (2) Redis fails over and loses the last second of async-replicated keys; (3) an event arrives after the 24-hour TTL expires.</li>
+</ul>
+<p>To narrow window (1), mark the <code>event_id</code> as <code>IN_FLIGHT</code> before the external call and pass provider idempotency keys where supported. Still, be transparent: distributed delivery is at-least-once with best-effort dedupe.</p>
+
+@card ch10-c3 | Marketing drops 5 million promotional emails into the Email queue right when users are requesting password resets. How do you stop password resets from being delayed? | priority queues
+<p>A single FIFO <code>Email queue</code> suffers from <b>head-of-line blocking</b>: a password reset enqueued behind 5 million promos could wait 30+ minutes. I'd fix this with <b>priority lanes</b>:</p>
+<ul>
+  <li><b>Split queues by priority</b> within each channel: <code>email-critical</code> (password resets, 2FA, security), <code>email-transactional</code> (receipts, shipping), and <code>email-bulk</code> (marketing, digests).</li>
+  <li><b>Dedicated worker pools</b> (or weighted polling) so <code>email-critical</code> always has warm, uncontested capacity regardless of how deep <code>email-bulk</code> gets.</li>
+  <li><b>Separate sender IPs/domains</b> at SendGrid/Mailchimp too: if a marketing campaign triggers spam complaints and hurts IP reputation, your password-reset emails keep landing in the primary inbox.</li>
+  <li><b>Pace bulk producers:</b> drip large campaigns into <code>email-bulk</code> at a capped rate rather than dumping 5 million messages in one second.</li>
+</ul>
+
+@card ch10-c4 | Millions of users uninstall the app or switch phones every year. How do you keep stale device tokens from clogging your push pipeline? | token hygiene
+<p>Stale tokens waste worker CPU, pollute delivery-rate metrics, and can even trigger throttling from Apple or Google if too many requests fail.</p>
+<ul>
+  <li><b>Feedback-driven cleanup:</b> APNs returns HTTP <code>410 Unregistered</code> (and FCM returns <code>UNREGISTERED</code>) when a token is permanently dead. Workers catch that error, do <b>not</b> retry it, and emit an async cleanup event that deletes or marks the row inactive in the <code>device</code> table and evicts it from Redis.</li>
+  <li><b>Token refresh on app open:</b> whenever the app launches, it checks its current APNs/FCM token, updates <code>last_logged_in_at</code>, and upserts any rotated token.</li>
+  <li><b>Logout hook:</b> when a user explicitly logs out, the client calls our API to disassociate that <code>device_token</code> from the <code>user_id</code>—preventing the next person using a shared device from receiving private notifications.</li>
+  <li><b>Periodic sweep:</b> a background job prunes tokens whose <code>last_logged_in_at</code> is older than, say, 180 days.</li>
+</ul>
+
+@card ch10-c5 | Your SMS bill triples overnight. How do you investigate and prevent SMS pumping / runaway spend? | cost control
+<p>SMS is orders of magnitude more expensive than push or email (often cents per message, and much more in certain countries), making it a prime target for <b>SMS pumping (toll fraud)</b> and buggy retry loops.</p>
+<ul>
+  <li><b>Triage first:</b> break down SMS volume by <code>template_id</code>, calling service, destination <code>country_code</code>, and error/retry rate in the notification log. A spike to one unusual country prefix on the signup OTP template screams SMS pumping; a spike across all countries from one service screams a caller bug or retry loop.</li>
+  <li><b>Immediate mitigations:</b> enforce strict per-phone-number, per-IP, and per-country-prefix rate limits at the notification server; add CAPTCHA or device attestation on unauthenticated OTP endpoints; block high-fraud country prefixes if you don't serve them.</li>
+  <li><b>Structural guardrails:</b> set automated spend/volume anomaly alerts and hard circuit-breaker budgets per service so no single bug can burn $100k before morning.</li>
+</ul>
+
+@card ch10-c6 | Every user wants their daily digest at 9:00 AM local time. How do you schedule and deliver that without melting your system? | scheduling
+<p>Timezone-aligned digests create 24 predictable thundering herds a day, with huge spikes on US Eastern, Central European, and India time zones.</p>
+<ul>
+  <li><b>Store user timezone</b> in the user profile and bucket scheduled jobs by UTC hour (or 15-minute slot).</li>
+  <li><b>Pre-generate content early:</b> run a batch job 30–60 minutes before 9:00 AM to render personalised digest payloads into storage, so the dispatch workers only have to send, not query ten backend services at 9:00:00.</li>
+  <li><b>Spread the send window:</b> assign each user a deterministic offset (e.g., <code>hash(user_id) % 600</code> seconds) so the blast is smoothed over 9:00–9:10 AM—nobody notices a 4-minute offset on a daily digest, and peak QPS drops by 10×.</li>
+  <li><b>Route to the bulk queue:</b> keep digests in the low-priority queue so real-time notifications are unaffected.</li>
+</ul>
+
+@q ch10-q1 | concept | at=ch10-channels
+To send an iOS push notification through APNs, what two pieces of data must your provider server supply?
+- The user's Apple ID and password :: Your server never handles a user's Apple ID credentials.
+* The device token and a JSON payload :: Figure 10-2: the device token identifies the target app installation, and the JSON payload (containing the <code>aps</code> dictionary) holds the alert content and badge count.
+- The user's phone number and an HTML template :: Phone numbers are for SMS and HTML is for email; APNs uses device tokens and JSON.
+- The device's IP address and a TCP port :: Phones change IPs constantly; APNs maintains the persistent connection to the device and routes by device token.
+
+@q ch10-q2 | factcheck | at=ch10-contact
+Figure 10-8 in the book defines <code>phone_number</code> as an <code>integer</code> in the <code>user</code> table. Why is that a bug in production?
+- Relational databases cannot index integer columns efficiently. :: Integer columns are actually very fast to index; that's not the problem.
+* Integers strip leading zeros, can't store a leading <code>+</code> or extensions, and 32-bit integers overflow on many 10-digit numbers. :: Phone numbers are identifiers, not quantities—store them as <code>varchar</code> in E.164 format (e.g., <code>+14155550199</code>).
+- Twilio and Vonage only accept binary-encoded phone numbers. :: SMS APIs accept E.164 strings over JSON/HTTP, not binary integers.
+- Storing phone numbers as integers violates SQL foreign-key rules. :: Foreign keys work on integers; the issue is data corruption and overflow, not foreign keys.
+
+@q ch10-q3 | concept | at=ch10-hld
+In Figure 10-10, why does the improved design give iOS push, Android push, SMS, and Email each their own separate message queue instead of one shared queue?
+- Message queues can only hold one JSON schema per cluster. :: A queue can hold arbitrary bytes; schema isn't the reason.
+* Fault isolation: an outage or slowdown in one third-party service (e.g., SendGrid) won't block notifications on the other channels. :: Separate queues act as bulkheads, and also let you scale each channel's worker pool independently.
+- APNs requires RabbitMQ while FCM requires Kafka. :: Third-party push services only see HTTPS/HTTP2 calls from your workers; they don't know or care what queue you use internally.
+- Separate queues guarantee exactly-once delivery. :: Queues provide buffering and decoupling, not exactly-once delivery across external networks.
+
+@q ch10-q4 | factcheck | at=ch10-hld
+In Step 2, the book shows an API example introduced as “an example of the API to send an email” with a JSON body containing <code>from.email</code>, <code>subject</code>, and <code>content</code>. What is wrong with the URL printed above it?
+- It uses <code>POST</code> instead of <code>GET</code>. :: Sending a notification has side effects and a request body, so <code>POST</code> is completely right.
+* The path is <code>/v/sms/send</code> instead of an email (or generic notification) endpoint with a proper version like <code>/v1/email/send</code>. :: It's a copy-paste error in the book: an email request body paired with an unversioned SMS path.
+- It uses HTTPS instead of SMTP. :: Your internal microservices call your notification server over HTTPS; only the email delivery provider deals with SMTP.
+- It passes <code>user_id</code> instead of the raw email address. :: Passing <code>user_id</code> is actually good design—it lets the notification server look up the latest email and opt-in setting centrally.
+
+@q ch10-q5 | concept | at=ch10-reliability
+Why does the book say recipients cannot be guaranteed <i>exactly-once</i> notification delivery, and what does it do instead?
+- Message queues randomly duplicate 1% of all messages by design. :: Queues don't duplicate randomly; duplicates happen during retries after network or node failures.
+* Network timeouts after a third party already delivered a message force retries, causing occasional duplicates; we accept at-least-once delivery and deduplicate by <code>event_id</code>. :: Because we can't lose notifications, we retry on uncertain outcomes and check <code>event_id</code> to discard seen events.
+- APNs and FCM always send every push twice for reliability. :: Push providers don't intentionally double-send; duplicates come from distributed retries.
+- Deduplication is impossible in a database, so duplicates are ignored. :: We explicitly implement a deduplication check on <code>event_id</code> to make duplicates rare.
+
+@q ch10-q6 | factcheck | at=ch10-protect
+The book says <code>appKey</code> and <code>appSecret</code> are used to secure iOS and Android push notification APIs. How do APNs and FCM HTTP v1 actually authenticate your provider server?
+- Both APNs and FCM require a static <code>appKey</code> and <code>appSecret</code> pair in every request body. :: That pair was specific to IBM Cloud's Mobile Push wrapper, not native APNs or FCM.
+* APNs uses an ES256-signed JWT (or TLS client certificate) over HTTP/2; FCM HTTP v1 uses short-lived OAuth 2.0 access tokens from a Google service account. :: Both platforms use modern token/certificate auth, and FCM shut down its legacy static server-key API in June 2024.
+- Neither APNs nor FCM requires authentication because device tokens are secret. :: Both strictly authenticate the provider server so strangers can't spam your app's users.
+- Both use HTTP Basic Auth with the developer's personal password. :: Neither uses personal passwords or Basic Auth.
+
+@q ch10-q7 | concept | at=ch10-observe
+Your monitoring dashboard (like Figure 10-12) shows the number of queued messages in the <code>iOS PN</code> queue climbing steadily for 10 minutes. What does that tell you?
+- Users are uninstalling the app faster than usual. :: Uninstalls return <code>410 Unregistered</code> quickly; they don't stall queue draining.
+* Workers are not processing events as fast as they are arriving—either you need more workers or the downstream vendor (APNs) is slowing down. :: Growing queue depth means arrival rate exceeds drain rate; autoscale workers and check vendor latency/error rates.
+- The notification log database has deduplicated too many events. :: Deduplicating events discards them immediately, which would make the queue drain faster, not slower.
+- Users have opted out of push notifications. :: Opted-out notifications are filtered before entering the queue, reducing queue depth.
+
+@q ch10-q8 | calc
+With the book's daily volumes (10M push + 1M SMS + 5M email = 16M notifications/day), what is the combined average send rate in QPS?
+- ~18 QPS :: Off by a factor of 10 (16,000,000 ÷ 86,400 is ~185, not 18).
+* ~185 QPS :: 16,000,000 ÷ 86,400 seconds/day = 185.19 QPS.
+- ~1,850 QPS :: That's 10× the average (closer to a 10× peak spike).
+- ~16,000 QPS :: Dividing by 1,000 instead of 86,400 seconds in a day.
+
+@q ch10-q9 | scenario
+A marketing campaign drops 5 million promotional emails into your Email queue at 9:00 AM, and password-reset emails suddenly take 25 minutes to arrive. What is the cleanest architectural fix?
+- Increase the retry limit on the email workers. :: Retries don't speed up a FIFO backlog; they can make it worse.
+* Split the Email queue into priority queues (e.g., <code>email-critical</code> vs. <code>email-bulk</code>) with dedicated worker pools. :: Separating critical transactional traffic from bulk campaigns eliminates head-of-line blocking.
+- Move email sending inside the notification server without a queue. :: Removing the queue brings back the Figure 10-9 bottleneck and SPOF.
+- Disable rate limiting during marketing campaigns. :: Removing rate limits would let even more bulk traffic flood the queue.
+
+@q ch10-q10 | scenario
+Your Android app is expanding into China, where Firebase Cloud Messaging (FCM) is unavailable. Which design property from Step 2 makes this expansion straightforward?
+- Caching notification templates in Redis. :: Templates help formatting, not regional push delivery.
+* Extensibility: putting a pluggable adapter interface in front of third-party services so you can add regional providers like JPush or Pushy. :: The book calls out this exact China/FCM scenario when explaining third-party extensibility.
+- Storing phone numbers in the <code>user</code> table. :: SMS is a different channel and far too expensive to replace all push notifications.
+- Removing the notification log database in that region. :: Removing persistence would risk data loss and doesn't solve FCM being blocked.
+
+@q ch10-q11 | tradeoff
+Why does the book keep notification templates and user contact info in a cache in front of the database?
+- Relational databases cannot store text templates. :: Databases store text easily; the issue is read latency and load.
+* Every notification requires looking up user/device metadata and templates; caching avoids hammering the database during bursts. :: At peak (thousands of QPS), serving hot templates and user settings from Redis protects the database.
+- Caches guarantee zero data loss if a server crashes. :: Durability comes from the database and replicated queues, not the cache.
+- Caching eliminates the need for a database altogether. :: The database remains the source of truth; the cache is a read acceleration layer.
+
+@q ch10-q12 | tradeoff
+Checking <code>notification_setting.opt_in</code> in the notification server (before enqueueing) versus in the worker (after dequeueing): what is the main advantage of checking before enqueueing?
+- It avoids needing a cache for user settings. :: Either place benefits from caching settings in Redis.
+* Opted-out notifications are dropped immediately without wasting queue bandwidth, worker CPU, or notification log space. :: Filtering early keeps queues lean—though for long-delayed scheduled sends, re-checking in the worker catches users who opted out while the message waited.
+- It guarantees strict FIFO ordering. :: Opt-out filtering has nothing to do with ordering.
+- It allows users to opt out of OS-level security updates. :: Your settings table only governs your own app's notifications.
+
+@q ch10-q13 | scenario
+Twilio starts returning HTTP <code>503 Service Unavailable</code> for 100% of SMS requests. What should your SMS workers do?
+- Discard the messages immediately so the queue stays empty. :: Violates the no-data-loss requirement.
+- Retry in a tight <code>while</code> loop with zero delay until Twilio recovers. :: Tight loops hammer a struggling vendor and starve worker threads.
+* Re-enqueue with exponential backoff and jitter up to a retry cap, move exhausted messages to a DLQ, alert engineers, and fail over to a secondary vendor if configured. :: Protects both the vendor and your workers while preserving messages (and dropping expired OTPs by TTL).
+- Shut down the iOS, Android, and Email workers until Twilio is back. :: Per-channel queues exist specifically so other channels stay up during one vendor's outage.
+
+@q ch10-q14 | calc
+You log 16 million notifications per day at 500 bytes per record. How much raw storage does <b>30 days</b> of logs require?
+- 24 GB :: Off by a factor of 10 (8 GB/day × 30 days = 240 GB).
+* 240 GB :: 16M × 500 B = 8 GB/day; 8 GB × 30 days = 240 GB.
+- 2.4 TB :: That would be 300 days, not 30 days.
+- 800 GB :: 8 GB/day × 30 days is 240 GB, not 800 GB.
+
+@errata ch10-e-api-path | Email API example uses the path /v/sms/send
+book: On p. 158, the book introduces “an example of the API to send an email” and prints <code>POST https://api.example.com/v/sms/send</code> above an email JSON body (<code>from.email</code>, <code>subject</code>, <code>content</code>).
+truth: The URL path is a copy-paste error: it says <code>sms</code> for an email request and omits the version number after <code>v</code>. Use an email or unified notification endpoint such as <code>POST https://api.example.com/v1/email/send</code> (or <code>/v1/notifications/send</code>).
+src: The book's own text (pp. 158–159)
+
+@errata ch10-e-phone-int | Phone numbers should be varchar (E.164), not integer
+book: Figure 10-8 (p. 156) defines both <code>country_code</code> and <code>phone_number</code> as <code>integer</code> in the <code>user</code> table.
+truth: Phone numbers are identifiers, not numbers you do arithmetic on. Storing them as <code>integer</code> drops leading zeros, cannot store the leading <code>+</code> or extensions, and overflows a 32-bit signed integer (max 2,147,483,647, smaller than many 10-digit numbers). Store phone numbers as <code>varchar</code> in ITU-T E.164 format (e.g., <code>+14155550199</code>, up to 15 digits plus <code>+</code>). In practice, the <code>device</code> table also needs a <code>platform</code> column (<code>ios</code> / <code>android</code>) to route between APNs and FCM.
+src: Twilio: What is E.164? :: https://www.twilio.com/docs/glossary/what-e164
+
+@errata ch10-e-appkey | appKey/appSecret is IBM-specific, not how APNs or FCM authenticate
+book: Under “Security in push notifications” (p. 161) and Step 4 (p. 164), the book states that for iOS or Android apps, <code>appKey</code> and <code>appSecret</code> are used to secure push notification APIs, citing IBM Cloud Mobile Push docs.
+truth: <code>appKey</code>/<code>appSecret</code> is a vendor-specific wrapper from IBM's push service. Native push platforms authenticate your provider server differently: <b>APNs</b> uses an ES256-signed JWT (provider authentication token) or a TLS client certificate over HTTP/2, and <b>FCM HTTP v1</b> uses short-lived OAuth 2.0 access tokens minted from a Google service account (FCM's legacy static server-key API was shut down in June 2024). For your own internal notification API, use mTLS, signed service JWTs, or scoped API keys.
+src: Apple: Establishing a token-based connection to APNs :: https://developer.apple.com/documentation/usernotifications/establishing-a-token-based-connection-to-apns
+src: Firebase: Authorize send requests (FCM HTTP v1) :: https://firebase.google.com/docs/cloud-messaging/auth-server
+
+@errata ch10-e-nexmo | Nexmo was rebranded to Vonage
+book: Under “SMS message” (p. 154) and Reference [2] (p. 165), the book lists Nexmo alongside Twilio as a commercial SMS provider.
+truth: Vonage acquired Nexmo in 2016 and rebranded Nexmo's APIs under the <b>Vonage Communications APIs</b> name in 2020. Mentioning Twilio and Vonage (formerly Nexmo) keeps your interview vocabulary current.
+src: Vonage SMS API overview :: https://developer.vonage.com/en/messaging/sms/overview
+
+@remember
+- Support <b>iOS push (APNs)</b>, <b>Android push (FCM)</b>, <b>SMS (Twilio/Vonage)</b>, and <b>Email (SendGrid/Mailchimp)</b> behind pluggable vendor adapters (so you can swap vendors or add JPush/Pushy in China).
+- Store contact info in a <b>1-to-many</b> <code>user</code> → <code>device</code> schema; store phone numbers as <b>E.164 <code>varchar</code></b>, never <code>integer</code>.
+- Give <b>each channel its own message queue</b> and worker pool so a single vendor outage never stalls the other channels.
+- Prevent data loss with <b>durable queues + a Notification Log DB + bounded retries</b> (exponential backoff, DLQ, alerts).
+- <b>Exactly-once delivery is not achievable</b> across external networks: guarantee at-least-once and <b>deduplicate by <code>event_id</code></b>.
+- Protect users by checking cached <b>opt-in settings</b> and enforcing <b>per-user rate limits (frequency caps)</b> before sending.
+- Monitor <b>queue depth</b> to autoscale workers, and stream lifecycle events (<code>pending → sent → deliver → click / unsubscribe / error</code>) to analytics.
+
+@glossary
+APNs :: Apple Push Notification service: Apple's remote service that delivers push notifications over HTTP/2 to iOS, iPadOS, and macOS devices.
+FCM :: Firebase Cloud Messaging: Google's cross-platform messaging service used primarily to deliver push notifications to Android devices (HTTP v1 uses OAuth 2.0).
+Device token :: A unique identifier issued by APNs or FCM for a specific app installation on a specific device, used to address push notifications.
+E.164 :: International phone-number formatting standard (leading <code>+</code>, country code, and subscriber number, up to 15 digits total), always stored as a string.
+Bulkhead isolation :: Separating resources (such as per-channel message queues and worker pools) so a failure in one dependency cannot sink the others.
+At-least-once delivery :: A delivery guarantee where messages are retried until acknowledged, ensuring no message is lost at the cost of occasional duplicates.
+Deduplication (dedupe) :: Checking a unique <code>event_id</code> before sending so duplicate retries are discarded instead of reaching the user twice.
+Notification template :: A reusable, parameterised message layout (body, CTA, styling, tracking links) that ensures consistency and reduces errors across millions of sends.
+Frequency capping :: Per-user rate limiting on outbound notifications to prevent alert fatigue and OS-level opt-outs.
+Dead-letter queue (DLQ) :: A holding queue for messages that still fail after exhausting their maximum retry count, allowing inspection, alerting, and replay.
+Soft real-time :: A latency goal where messages should arrive as soon as possible, but short delays under heavy load are acceptable.
+Event tracking :: Recording each stage of a notification's lifecycle (<code>pending</code>, <code>sent</code>, <code>deliver</code>, <code>click</code>, <code>unsubscribe</code>, <code>error</code>) for product analytics and health monitoring.
+
+@sources
+Apple Developer: Establishing a token-based connection to APNs :: https://developer.apple.com/documentation/usernotifications/establishing-a-token-based-connection-to-apns
+Apple Developer: Generating a remote notification :: https://developer.apple.com/documentation/usernotifications/generating-a-remote-notification
+Firebase Cloud Messaging: Authorize send requests (HTTP v1) :: https://firebase.google.com/docs/cloud-messaging/auth-server
+Firebase Cloud Messaging: Send messages :: https://firebase.google.com/docs/cloud-messaging/send-message
+Brave New Geek: You Cannot Have Exactly-Once Delivery :: https://bravenewgeek.com/you-cannot-have-exactly-once-delivery/
+Twilio: What is E.164? :: https://www.twilio.com/docs/glossary/what-e164
+Twilio Messaging API :: https://www.twilio.com/docs/messaging/api
+Twilio SendGrid Mail Send API :: https://www.twilio.com/docs/sendgrid/api-reference/mail-send/mail-send
+Vonage SMS API overview :: https://developer.vonage.com/en/messaging/sms/overview

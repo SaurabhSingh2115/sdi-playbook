@@ -1,0 +1,896 @@
+@chapter
+id: ch13
+num: 13
+title: Design a Search Autocomplete System
+nav: Search autocomplete
+pages: 200–219
+summary: Every keystroke in a search box fires a lookup with a 100-millisecond budget. You'll start with a naive SQL query, watch it hit a wall, build a trie tuned all the way down to <code>O(1)</code> lookups by trading memory for speed, separate offline log aggregation from online serving, and shard the trie without creating hot spots. Along the way we also fix a few mismatches in the book's figures, complexity notation, and streaming tools list.
+
+@topic ch13-intro | must | What search autocomplete is (and why it's also called “top k”) | nav=Overview
+<div class="callout tip"><span class="ctitle">In one sentence</span>A search autocomplete system predicts and returns the top <i>k</i> most popular queries that start with whatever prefix the user has typed so far, fast enough to keep up with human typing.</div>
+
+<div class="callout analogy"><span class="ctitle">Think of it like this</span>A librarian who has already sorted every book title into nested folders by its first letter, then second letter, then third—and taped a sticky note with the 5 most-borrowed titles onto the front of every single folder. You say “din”, they open three folders and read the sticky note without rummaging through the shelves.</div>
+
+<p>When you type into Google Search or Amazon's search bar, suggestions drop down after every single keystroke. Industry teams call this feature <b>autocomplete</b>, <b>typeahead</b>, <b>search-as-you-type</b>, or <b>incremental search</b>. In system design interviews, the exact same problem is often phrased as <b>“design top k”</b> or <b>“design top k most searched queries”</b>.</p>
+
+<p>Figure 13-1 in the book shows what happens when a user types <code>dinner</code> into Google Search: the dropdown surfaces the most likely completions starting with that exact prefix, with the predicted suffix bolded.</p>
+
+<table>
+  <thead><tr><th colspan="2">Figure 13-1 · Example autocomplete dropdown for “dinner”</th></tr></thead>
+  <tbody>
+    <tr><td class="nw"><b>Search box</b></td><td><code>dinner|</code></td></tr>
+    <tr><td><b>Suggestions</b></td><td>dinner <b>ideas</b> · dinner <b>recipes</b> · dinner <b>near me</b> · dinner · dinner<b>ly</b> · dinner <b>in spanish</b> · dinner <b>nearby</b> · dinner <b>tonight</b> · dinner <b>rolls</b> · dinner<b>ware sets</b></td></tr>
+  </tbody>
+</table>
+
+<p>Notice two subtle things in that dropdown before we even open Step 1: every suggestion begins with <code>dinner</code> (prefix matching), and the list is ordered by usefulness/popularity rather than alphabetically. Both of those shape the entire architecture.</p>
+
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Autocomplete is a read-heavy, latency-critical system with two very different halves: a hot <i>query path</i> that has to answer in under 100 ms on every keystroke, and a colder <i>data gathering path</i> that turns raw search logs into ranked prefixes. Let's scope the exact rules before we draw boxes.”</div>
+
+@topic ch13-scope | must | Step 1: scope it with the interviewer | scope | nav=Scope
+<p>“Design search autocomplete” can mean a 50-line prefix tree or a personalised ML ranking stack. The book's candidate asks seven targeted questions to pin down the problem. Each <code>fork:</code> line below marks a door the interviewer closed—we reopen every one of them in <a href="#/ch/ch13/ch13-whatif">What if the interviewer said otherwise?</a></p>
+
+<dialogue>
+C: Is matching only supported at the beginning of a search query, or in the middle as well?
+I: Only at the beginning of a search query.
+fork: Road not taken → matching in the middle of a query (infix / substring matching)
+C: How many autocomplete suggestions should the system return?
+I: 5.
+C: How does the system decide which 5 suggestions to return?
+I: By popularity, determined by historical query frequency.
+fork: Road not taken → personalised or ML-ranked suggestions
+C: Does the system support spell check?
+I: No, spell check or autocorrect is not supported.
+fork: Road not taken → typo-tolerant / fuzzy autocomplete
+C: Are search queries in English?
+I: Yes. If time allows at the end, we can discuss multi-language support.
+fork: Road not taken → multi-language (Unicode) and per-country tries
+C: Do we allow capitalisation and special characters?
+I: No, assume all search queries use lowercase alphabetic characters only.
+fork: Road not taken → mixed case, numbers, and punctuation
+C: How many users use the product?
+I: 10 million DAU.
+</dialogue>
+
+<h4>Requirements</h4>
+<table>
+  <thead><tr><th>Requirement</th><th>What it means for the design</th></tr></thead>
+  <tbody>
+    <tr><td><b>Fast response time</b></td><td>Suggestions must appear as the user types without feeling sluggish. Facebook's engineering write-up on typeahead puts the budget at <b>100 ms</b>; slower than that and the UI visibly stutters.</td></tr>
+    <tr><td><b>Relevant</b></td><td>Returned suggestions must match the typed search term (here, its exact prefix).</td></tr>
+    <tr><td><b>Sorted</b></td><td>Results must be ordered by popularity (historical frequency) or another ranking model.</td></tr>
+    <tr><td><b>Scalable</b></td><td>Must handle high read QPS (tens of thousands of requests per second) and a growing query corpus.</td></tr>
+    <tr><td><b>Highly available</b></td><td>Suggestions must keep flowing even when individual servers go offline, slow down, or hit network errors.</td></tr>
+  </tbody>
+</table>
+
+<h4>Back-of-the-envelope estimation</h4>
+<p>The book starts from <b>10 million DAU</b> and layers four simple assumptions:</p>
+<ul>
+  <li>Each active user runs <b>10 searches per day</b> → 100 million full searches per day.</li>
+  <li>Each query averages <b>4 words × 5 ASCII characters = 20 bytes</b> (1 ASCII character = 1 byte; the book treats spaces as absorbed into this rough 20-character average).</li>
+  <li>A request fires on <b>every character typed</b>, so each search sends <b>20 autocomplete requests</b> on average. Typing <code>dinner</code> sends 6 requests:</li>
+</ul>
+
+<pre><code>GET /search?q=d
+GET /search?q=di
+GET /search?q=din
+GET /search?q=dinn
+GET /search?q=dinne
+GET /search?q=dinner</code></pre>
+
+<ul>
+  <li><b>Average QPS:</b> <code>10,000,000 × 10 × 20 ÷ 86,400 = 23,148 QPS</code>. The book rounds this up generously to <b>~24,000 QPS</b>.</li>
+  <li><b>Peak QPS:</b> <code>2 × QPS ≈ 46,300 QPS</code> (book: <b>~48,000 QPS</b>).</li>
+  <li><b>New storage per day:</b> Assume <b>20%</b> of daily queries are new. <code>10,000,000 × 10 × 20 bytes × 20% = 400,000,000 bytes = 0.4 GB/day</code>.</li>
+</ul>
+
+<div class="kv">
+  <div><b>23.1k</b><span>exact avg QPS (~24k rounded)</span></div>
+  <div><b>46.3k</b><span>exact peak QPS (~48k rounded)</span></div>
+  <div><b>0.4 GB</b><span>new query strings per day</span></div>
+  <div><b>100 ms</b><span>end-to-end latency budget</span></div>
+</div>
+
+<calc title="Autocomplete QPS & daily storage">{"inputs":[{"id":"dau","label":"Daily active users (DAU)","value":10000000},{"id":"searches","label":"Searches per user per day","value":10},{"id":"chars","label":"Characters (bytes) per query","value":20,"hint":"4 words × 5 ASCII chars"},{"id":"peak","label":"Peak multiplier","value":2},{"id":"newpct","label":"New queries (%)","value":20}],"outputs":[{"id":"qps","label":"Average QPS","expr":"dau*searches*chars/86400","fmt":"int","show":"DAU × searches × chars ÷ 86,400"},{"label":"Peak QPS","expr":"qps*peak","fmt":"int","show":"Average QPS × peak"},{"label":"New storage per day","expr":"dau*searches*chars*(newpct/100)","fmt":"bytes","show":"DAU × searches × bytes × new%"},{"label":"New storage per year","expr":"dau*searches*chars*(newpct/100)*365","fmt":"bytes","show":"Daily new × 365"}],"note":"Exact arithmetic gives 23,148 avg QPS (46,296 peak); the book rounds up to ~24,000 and ~48,000."}</calc>
+
+<div class="callout warn"><span class="ctitle">What the 0.4 GB/day number hides</span>0.4 GB/day (~146 GB/year) counts only raw query strings. It does <i>not</i> count trie pointers, per-node top-5 caches, or raw analytics logs before deduplication. On the other hand, you don't index every typo searched once—pruning low-frequency queries keeps the serving trie much smaller than the raw log.</div>
+
+@topic ch13-hld | must | Step 2: high-level design (and why SQL hits a wall) | nav=High-level design
+<div class="callout tip"><span class="ctitle">In one sentence</span>Split the system into a <b>data gathering service</b> that counts what people search for, and a <b>query service</b> that returns the top 5 matches for a prefix; a relational table is fine to start with, but it falls over at scale.</div>
+
+<p>At the high level, the book divides autocomplete into two services:</p>
+<ol>
+  <li><b>Data gathering service:</b> collects user search queries and aggregates their frequencies. In this first pass it updates a table in real time—impractical at scale, as we'll fix in Step 3, but clean for explaining the data model.</li>
+  <li><b>Query service:</b> given a typed prefix, returns the 5 most frequently searched queries that begin with it.</li>
+</ol>
+
+<h4>Data gathering service (naive version)</h4>
+<p>Start with an empty two-column <code>frequency_table</code> (<code>query</code>, <code>frequency</code>). As users submit <code>twitch</code>, <code>twitter</code>, <code>twitter</code>, and <code>twilio</code> one after another, the table updates like this (Figure 13-2):</p>
+
+<table>
+  <thead>
+    <tr><th colspan="5">Figure 13-2 · Frequency table updated sequentially in real time</th></tr>
+    <tr><th>Start (empty)</th><th>After “twitch”</th><th>After “twitter”</th><th>After “twitter”</th><th>After “twilio”</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><i>(empty)</i></td>
+      <td><code>twitch</code>: 1</td>
+      <td><code>twitch</code>: 1<br><code>twitter</code>: 1</td>
+      <td><code>twitch</code>: 1<br><code>twitter</code>: <b>2</b></td>
+      <td><code>twitch</code>: 1<br><code>twitter</code>: 2<br><code>twilio</code>: 1</td>
+    </tr>
+  </tbody>
+</table>
+
+<h4>Query service (naive version)</h4>
+<p>Now suppose the frequency table has accumulated real counts (Table 13-1; normalised to lowercase to match Step 1):</p>
+
+<table>
+  <thead><tr><th colspan="2">Table 13-1 · Example frequency table</th></tr><tr><th>Query</th><th class="num">Frequency</th></tr></thead>
+  <tbody>
+    <tr><td><code>twitter</code></td><td class="num">35</td></tr>
+    <tr><td><code>twitch</code></td><td class="num">29</td></tr>
+    <tr><td><code>twilight</code></td><td class="num">25</td></tr>
+    <tr><td><code>twin peak</code></td><td class="num">21</td></tr>
+    <tr><td><code>twitch prime</code></td><td class="num">18</td></tr>
+    <tr><td><code>twitter search</code></td><td class="num">14</td></tr>
+    <tr><td><code>twilio</code></td><td class="num">10</td></tr>
+    <tr><td><code>twin peak sf</code></td><td class="num">8</td></tr>
+  </tbody>
+</table>
+
+<p>When a user types <code>tw</code>, the query service returns the top 5 rows by frequency (Figure 13-3):</p>
+
+<table>
+  <thead><tr><th colspan="2">Figure 13-3 · Top 5 suggestions for prefix “tw”</th></tr></thead>
+  <tbody>
+    <tr><td class="nw"><b>Search box</b></td><td><code>tw|</code></td></tr>
+    <tr><td><b>Top 5 returned</b></td><td>1. <b>tw</b>itter (35) · 2. <b>tw</b>itch (29) · 3. <b>tw</b>ilight (25) · 4. <b>tw</b>in peak (21) · 5. <b>tw</b>itch prime (18)</td></tr>
+  </tbody>
+</table>
+
+<p>In SQL, fetching those top 5 rows looks like this (Figure 13-4, corrected):</p>
+<pre><code>SELECT query, frequency
+FROM frequency_table
+WHERE query LIKE 'prefix%'
+ORDER BY frequency DESC
+LIMIT 5;</code></pre>
+{{errata:ch13-e-sql-quotes}}
+
+<h4>Why this breaks at 48,000 peak QPS</h4>
+<p>For a small dataset (say, a few thousand product names), this SQL query is completely acceptable. At 10 million DAU it hits two walls at once:</p>
+<ul>
+  <li><b>Short prefixes scan huge ranges.</b> A B-tree index on <code>query</code> can locate the range <code>'t'</code> to <code>'u'</code>, but if 10 million queries start with <code>t</code>, the database still has to read and sort all 10 million matching rows by <code>frequency</code> just to keep 5.</li>
+  <li><b>Write contention on hot rows.</b> Updating <code>frequency_table</code> in real time on every search means thousands of concurrent <code>UPDATE</code> locks on popular queries like <code>weather</code> or <code>youtube</code>, colliding directly with the read path.</li>
+</ul>
+
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“A relational table with <code>LIKE 'prefix%'</code> is great for a small catalog, so I'd start there to establish the contract. At 48,000 peak QPS and a 100 ms budget, scanning and sorting millions of matching rows on disk is too slow—we need an in-memory prefix data structure and an offline aggregation pipeline.”</div>
+
+@topic ch13-trie-basics | must | Step 3: the trie data structure and naive lookup | nav=Trie basics
+<div class="callout tip"><span class="ctitle">In one sentence</span>A <b>trie</b> (prefix tree) stores strings character by character so shared prefixes share nodes, letting you jump straight to all queries starting with a prefix—though traversing the whole subtree is still too slow on its own.</div>
+
+<div class="callout analogy"><span class="ctitle">Think of it like this</span>A family tree of words. Every step down the tree appends one letter. All words that start with <code>tr</code> live under the exact same branch, so you never have to look at words starting with <code>w</code>.</div>
+
+<p>The word <b>trie</b> (pronounced “try”) comes from re<b>trie</b>val. Its core rules in our English lowercase design:</p>
+<ul>
+  <li>The <b>root</b> represents the empty string.</li>
+  <li>Each node stores a character (or prefix path) and can have up to <b>26 children</b>, one for each lowercase letter <code>a–z</code>. Empty links are omitted in diagrams (and in memory, sparse nodes use hash maps or sorted arrays instead of 26 null pointers).</li>
+  <li>Each node represents a prefix; nodes that complete a valid search query are marked as terminal words.</li>
+</ul>
+
+<p>Figure 13-5 shows a basic trie storing six queries: <code>tree</code>, <code>try</code>, <code>true</code>, <code>toy</code>, <code>wish</code>, and <code>win</code>. Valid search queries are highlighted.</p>
+
+<diagram type="tree" caption="Figure 13-5 · Basic trie storing tree, try, true, toy, wish, win">
+"root"
+  "t"
+    "tr"
+      "tre"
+        "tree" word
+      "tru"
+        "true" word
+      "try" word
+    "to"
+      "toy" word
+  "w"
+    "wi"
+      "wis"
+        "wish" word
+      "win" word
+</diagram>
+
+<h4>Adding frequency to trie nodes</h4>
+<p>A plain trie knows which strings exist, not which ones are popular. To rank suggestions, we attach a <b>frequency</b> count to every terminal word node. Given Table 13-2:</p>
+
+<table>
+  <thead><tr><th colspan="2">Table 13-2 · Query frequencies for the trie</th></tr><tr><th>Query</th><th class="num">Frequency</th></tr></thead>
+  <tbody>
+    <tr><td><code>tree</code></td><td class="num">10</td></tr>
+    <tr><td><code>try</code></td><td class="num">29</td></tr>
+    <tr><td><code>true</code></td><td class="num">35</td></tr>
+    <tr><td><code>toy</code></td><td class="num">14</td></tr>
+    <tr><td><code>wish</code></td><td class="num">25</td></tr>
+    <tr><td><code>win</code></td><td class="num">50</td></tr>
+  </tbody>
+</table>
+
+<p>Adding those counts produces Figure 13-6:</p>
+
+<diagram type="tree" caption="Figure 13-6 · Trie with query frequencies attached to word nodes">
+"root"
+  "t"
+    "tr"
+      "tre"
+        "tree: 10" word
+      "tru"
+        "true: 35" word
+      "try: 29" word
+    "to"
+      "toy: 14" word
+  "w"
+    "wi"
+      "wis"
+        "wish: 25" word
+      "win: 50" word
+</diagram>
+
+<h4>Naive top-k lookup algorithm</h4>
+<p>Let's define three quantities carefully:</p>
+<ul>
+  <li><code>p</code>: length of the typed prefix.</li>
+  <li><code>s</code>: total number of <b>descendant nodes</b> in the subtree rooted at the prefix node (in the worst case—say a 1-letter prefix—<code>s</code> approaches <code>n</code>, the total number of nodes in the entire trie).</li>
+  <li><code>m</code>: number of valid query strings found in that subtree (<code>m ≤ s</code>).</li>
+</ul>
+
+<ol class="flow">
+  <li><b>Find the prefix node.</b> Walk <code>p</code> edges from the root. Time: <code>O(p)</code>.</li>
+  <li><b>Traverse the entire subtree</b> below the prefix node to collect every valid query string. Time: <code>O(s)</code> (up to <code>O(n)</code> in the worst case).</li>
+  <li><b>Pick the top <i>k</i> by frequency.</b> Sorting all <code>m</code> matches takes <code>O(m log m)</code>; using a min-heap of size <code>k</code> improves that to <code>O(m log k)</code>.</li>
+</ol>
+<p>Total time: <code>O(p) + O(s) + O(m log m)</code> (or <code>O(p) + O(s) + O(m log k)</code> with a heap).</p>
+{{errata:ch13-e-complexity}}
+
+<p>Let's trace this on a concrete example with <code>k = 2</code> when a user types <code>be</code> (Figure 13-7, corrected so the text and figure match):</p>
+<ul>
+  <li><b>Step 1:</b> Walk <code>root → b → be</code> to locate prefix node <code>be</code>.</li>
+  <li><b>Step 2:</b> Traverse the subtree under <code>be</code> to collect all valid queries: <code>[bee: 20]</code>, <code>[beer: 10]</code>, <code>[best: 35]</code>, and <code>[bet: 29]</code>.</li>
+  <li><b>Step 3:</b> Rank them and return the top 2: <b><code>[best: 35, bet: 29]</code></b>.</li>
+</ul>
+
+<diagram type="tree" caption="Figure 13-7 (corrected) · Naive lookup for prefix “be” (k = 2): walk to “be”, traverse its subtree, return [best: 35, bet: 29]">
+"root"
+  "b" hl edge="1"
+    "be" hl edge="1" note="prefix found"
+      "bee: 20" word
+        "beer: 10" word
+      "bes"
+        "best: 35" word ok
+      "bet: 29" word ok
+    "bu"
+      "buy: 14" word
+  "w"
+    "wi"
+      "wis"
+        "wish: 25" word
+      "win: 50" word
+</diagram>
+{{errata:ch13-e-prefix-mismatch}}
+
+<p>Why is this still too slow? Because when a user types a single letter like <code>b</code> or <code>s</code>, the subtree contains millions of nodes. Traversing and sorting millions of candidates on every keystroke blows straight past our 100 ms budget.</p>
+
+@topic ch13-trie-opt | must | Optimising the trie to O(1): prefix cap and top-k caching | nav=O(1) trie
+<div class="callout tip"><span class="ctitle">In one sentence</span>Cap the maximum prefix length you'll autocomplete and precompute the top <i>k</i> suggestions directly inside every trie node—turning a million-node traversal into a bounded <code>O(1)</code> lookup.</div>
+
+<p>Two simple, high-leverage optimisations crush the latency:</p>
+
+<h4>Optimisation 1: limit the max length of a prefix</h4>
+<p>Users rarely expect autocomplete on a 200-character essay. If we cap the prefix length we traverse at a small constant—say <b><code>p ≤ 50</code> characters</b>—then walking from the root to the prefix node takes at most 50 pointer hops, which is <code>O(1)</code>.</p>
+
+<h4>Optimisation 2: cache the top <i>k</i> queries at every node</h4>
+<p>Instead of traversing the subtree at query time, we precompute and store the <b>top 5 most frequent queries</b> directly on every trie node when the trie is built. Returning suggestions becomes a single read of a 5-element list: <code>O(1)</code>.</p>
+
+<p>The trade-off is classic systems engineering: <b>we trade memory for speed</b>. Storing 5 query strings plus frequencies on every single node multiplies the trie's RAM footprint—and at 100 ms latency budgets, that trade is completely worth it. (In practice, you can also store integer query IDs or pointers to a string table inside each node so popular queries aren't duplicated as raw strings across 20 ancestor nodes.)</p>
+
+<p>Figure 13-8 shows the trie with top-5 caches attached to every node (including <code>be: 15</code> as a valid query itself). For instance, node <code>be</code> stores <code>[best: 35, bet: 29, bee: 20, be: 15, beer: 10]</code>.</p>
+
+<diagram type="tree" caption="Figure 13-8 (corrected) · Trie with cached top-5 queries at every node">
+"root"
+  "b" note="[best:35, bet:29, bee:20, be:15, buy:14]"
+    "be: 15" word note="[best:35, bet:29, bee:20, be:15, beer:10]"
+      "bee: 20" word note="[bee:20, beer:10]"
+        "beer: 10" word
+      "bes" note="[best:35]"
+        "best: 35" word
+      "bet: 29" word
+    "bu" note="[buy:14]"
+      "buy: 14" word
+  "w" note="[win:50, wish:25]"
+    "wi" note="[win:50, wish:25]"
+      "wis" note="[wish:25]"
+        "wish: 25" word
+      "win: 50" word
+</diagram>
+{{errata:ch13-e-fig-drift}}
+
+<p>Try it yourself below: type any prefix and watch how the trie walks one character at a time and immediately reads the precomputed top-<i>k</i> cache at that node—no subtree scan required.</p>
+
+<widget name="trie"/>
+
+<h4>Revisited time complexity</h4>
+<ol class="flow">
+  <li><b>Find the prefix node:</b> at most 50 hops → <code>O(1)</code>.</li>
+  <li><b>Return top <i>k</i>:</b> read the pre-cached list at that node → <code>O(1)</code>.</li>
+</ol>
+<p>Total lookup time: <b><code>O(1)</code></b>.</p>
+
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Caching the top 5 queries at every node is the turning point of the whole design. Reads drop from traversing a subtree of millions of nodes to at most 50 hops plus a constant-time list read. The cost is extra RAM and slower writes—which is fine because autocomplete is overwhelmingly read-heavy and we can build the trie offline.”</div>
+
+@topic ch13-gathering | must | Data gathering service: offline aggregation and storage | nav=Data gathering
+<div class="callout tip"><span class="ctitle">In one sentence</span>Stop updating the trie on every search; instead, append queries to raw analytics logs, aggregate them offline on a schedule, build a fresh trie with workers, persist it in Trie DB, and load snapshots into Trie Cache.</div>
+
+<p>In Step 2 we updated the frequency table on every search. At scale, real-time updates fail for two reasons:</p>
+<ul>
+  <li><b>Write load crushes reads.</b> Users enter billions of queries per day; mutating a live trie on every query causes lock contention and slows down the query service.</li>
+  <li><b>Most top suggestions don't change minute-to-minute.</b> For many products (like general Google keywords), rebuilding the trie periodically is good enough. (Real-time platforms like Twitter/X need shorter aggregation windows—always clarify freshness requirements with your interviewer. For this chapter, we assume a <b>weekly</b> rebuild.)</li>
+</ul>
+
+<diagram caption="Figure 13-9 · Redesigned offline data gathering pipeline">
+file logs "Analytics Logs\n~append-only" @0,1
+workers agg "Aggregators" @1.25,1
+db adata "Aggregated Data" @2.55,1
+workers wrk "Workers" @3.8,1
+db triedb "Trie DB\n~persistent" @5.35,1
+cache triec "Trie Cache\n~in-memory" @5.35,0 accent
+logs -> agg
+agg -> adata
+adata -> wrk
+wrk -> triedb "update weekly"
+triedb -> triec "weekly snapshot"
+</diagram>
+
+<h4>Every component in the pipeline</h4>
+<ol class="flow">
+  <li><b>Analytics Logs:</b> stores raw search queries as they happen. Logs are <b>append-only</b> and <b>not indexed</b>, so writing them is cheap and never blocks searches (Table 13-3).</li>
+  <li><b>Aggregators:</b> raw logs are huge and unsorted. Aggregators crunch them into compact frequency counts over a chosen window—short intervals for real-time apps, or weekly here.</li>
+  <li><b>Aggregated Data:</b> stores the rolled-up query counts per time window (Table 13-4, where <code>time</code> is the start of the week and <code>frequency</code> is the weekly sum).</li>
+  <li><b>Workers:</b> asynchronous servers that run on a schedule, read the aggregated data, build the full trie (including every node's cached top 5), and write it to Trie DB.</li>
+  <li><b>Trie DB:</b> durable, persistent storage for the built trie.</li>
+  <li><b>Trie Cache:</b> a distributed in-memory cache that holds the trie for sub-millisecond reads, taking a weekly snapshot from Trie DB.</li>
+</ol>
+
+<table>
+  <thead><tr><th colspan="2">Table 13-3 · Raw Analytics Logs (append-only)</th></tr><tr><th>query</th><th>time</th></tr></thead>
+  <tbody>
+    <tr><td><code>tree</code></td><td class="nw">2019-10-01 22:01:01</td></tr>
+    <tr><td><code>try</code></td><td class="nw">2019-10-01 22:01:05</td></tr>
+    <tr><td><code>tree</code></td><td class="nw">2019-10-01 22:01:30</td></tr>
+    <tr><td><code>toy</code></td><td class="nw">2019-10-01 22:02:22</td></tr>
+    <tr><td><code>tree</code></td><td class="nw">2019-10-02 22:02:42</td></tr>
+    <tr><td><code>try</code></td><td class="nw">2019-10-03 22:03:03</td></tr>
+  </tbody>
+</table>
+
+<table>
+  <thead><tr><th colspan="3">Table 13-4 · Aggregated weekly data</th></tr><tr><th>query</th><th>time (week start)</th><th class="num">frequency</th></tr></thead>
+  <tbody>
+    <tr><td><code>tree</code></td><td class="nw">2019-10-01</td><td class="num">12,000</td></tr>
+    <tr><td><code>tree</code></td><td class="nw">2019-10-08</td><td class="num">15,000</td></tr>
+    <tr><td><code>tree</code></td><td class="nw">2019-10-15</td><td class="num">9,000</td></tr>
+    <tr><td><code>toy</code></td><td class="nw">2019-10-01</td><td class="num">8,500</td></tr>
+    <tr><td><code>toy</code></td><td class="nw">2019-10-08</td><td class="num">6,256</td></tr>
+    <tr><td><code>toy</code></td><td class="nw">2019-10-15</td><td class="num">8,866</td></tr>
+  </tbody>
+</table>
+
+<h4>Two options for Trie DB</h4>
+<p>How do you persist a pointer-heavy tree to disk? The book gives two clean options:</p>
+<ul>
+  <li><b>Option 1 · Document store (e.g., MongoDB):</b> serialize the entire weekly trie snapshot into a document/blob and store it. Simple to snapshot and restore into memory as a whole. (In practice, an object store like S3 works even better for multi-gigabyte binary snapshots, since document stores impose per-document size limits—MongoDB caps a single BSON document at 16 MB.)</li>
+  <li><b>Option 2 · Key-value store (flattened hash table):</b> flatten the trie so <b>every prefix is a key</b> and <b>that node's cached top-<i>k</i> list is the value</b> (Figure 13-10). Lookups become a single <code>GET(prefix)</code> with no tree traversal at all—and it maps straight onto a distributed key-value store like the one in <a href="#/ch/ch06">Chapter 6</a>.</li>
+</ul>
+
+<diagram type="tree" caption="Figure 13-10 (part 1) · Trie nodes before flattening into a key-value table">
+"root"
+  "b" note="[best:35, bee:20, be:15, beer:10]"
+    "be: 15" word note="[best:35, bee:20, be:15, beer:10]"
+      "bee: 20" word note="[bee:20, beer:10]"
+        "beer: 10" word
+      "bes" note="[best:35]"
+        "best: 35" word
+</diagram>
+
+<table>
+  <thead><tr><th colspan="2">Figure 13-10 (part 2) · Equivalent hash-table / key-value representation</th></tr><tr><th>Key (prefix)</th><th>Value (cached top-<i>k</i> list)</th></tr></thead>
+  <tbody>
+    <tr><td><code>b</code></td><td><code>[best: 35, bee: 20, be: 15, beer: 10]</code></td></tr>
+    <tr><td><code>be</code></td><td><code>[best: 35, bee: 20, be: 15, beer: 10]</code></td></tr>
+    <tr><td><code>bee</code></td><td><code>[bee: 20, beer: 10]</code></td></tr>
+    <tr><td><code>bes</code></td><td><code>[best: 35]</code></td></tr>
+    <tr><td><code>beer</code></td><td><code>[beer: 10]</code></td></tr>
+    <tr><td><code>best</code></td><td><code>[best: 35]</code></td></tr>
+  </tbody>
+</table>
+
+<div class="callout"><span class="ctitle">Why the key-value flattening is so popular in production</span>Once every node already caches its own top-5 list, you never actually need parent/child pointers on the read path! Storing <code>prefix → top_5_list</code> in Redis or DynamoDB/RocksDB turns every autocomplete call into a single key-value <code>GET</code>—easy to shard, easy to replicate, and zero custom tree-server code.</div>
+
+@topic ch13-query | must | Query service and lightning-fast client optimisations | nav=Query service
+<div class="callout tip"><span class="ctitle">In one sentence</span>Keep the hot read path razor-thin—Load Balancer → API servers → in-memory Trie Cache (falling back to Trie DB only on a miss)—and push work out of the backend with AJAX, browser caching, and log sampling.</div>
+
+<diagram caption="Figure 13-11 · Query service architecture">
+client usr "User\n~Web / Mobile" @0,0
+lb lb1 "Load balancer" @1.6,0
+servers api "API servers" @3.2,0
+cache tc "Trie Cache" @3.2,1.3 accent
+db tdb "Trie DB" @5,1.3
+usr -> lb1 "1"
+lb1 -> api "2"
+api -> tc "3 · fetch top 5"
+tc -> tdb "4 · cache miss" dashed
+</diagram>
+
+<ol class="flow">
+  <li>A client sends the typed prefix to the <b>load balancer</b>.</li>
+  <li>The load balancer routes the request to stateless <b>API servers</b>.</li>
+  <li>API servers fetch the cached top-5 suggestions from <b>Trie Cache</b> and return them to the client.</li>
+  <li>If a prefix is missing from Trie Cache (for instance, after a cache node restarts or runs out of memory), the service replenishes it from <b>Trie DB</b> so subsequent lookups hit RAM.</li>
+</ol>
+
+<h4>Three optimisations for lightning-fast speed</h4>
+<ul>
+  <li><b>AJAX requests:</b> Web apps fetch autocomplete suggestions asynchronously via AJAX (today, <code>fetch()</code> / <code>XMLHttpRequest</code>) so the browser updates only the dropdown instead of reloading the entire page. <i>In practice, pair this with client-side debouncing (wait ~50–100 ms between keystrokes) and aborting stale in-flight requests so an earlier, slower response never overwrites a newer one.</i></li>
+  <li><b>Browser caching:</b> Popular suggestions barely change over an hour. Returning an HTTP <code>Cache-Control</code> header lets the user's browser serve repeated prefixes (like backspacing from <code>dinner</code> to <code>din</code>) directly from local cache in 0 ms—without ever hitting your servers. Figure 13-12 recreates the response headers from Google's autocomplete endpoint:</li>
+</ul>
+
+<pre><code>GET /complete/search?q=system+design+interview HTTP/2
+HTTP/2 200 OK
+cache-control: private, max-age=3600
+content-type: application/json; charset=UTF-8
+content-encoding: br</code></pre>
+
+<p>Two flags in that header matter (defined in RFC 9111):</p>
+<ul>
+  <li><code>private</code>: the response is intended for a single user's browser and <b>must not</b> be stored by a shared cache (like a corporate proxy or CDN)—essential if suggestions include any personalisation or login context.</li>
+  <li><code>max-age=3600</code>: the browser may reuse this cached response for 3,600 seconds (1 hour).</li>
+</ul>
+
+<ul>
+  <li><b>Data sampling:</b> At billions of searches per day, logging every single query wastes CPU, network bandwidth, and disk. Log only <b>1 out of every <i>N</i> requests</b> (e.g., 1 in 10 or 1 in 100). Because autocomplete only cares about the <i>most frequent</i> queries, statistical sampling preserves the top-5 rankings with high accuracy at a fraction of the ingestion cost.</li>
+</ul>
+
+@topic ch13-ops | good | Trie operations: create, update, and delete (filtering) | nav=Trie operations
+<div class="callout tip"><span class="ctitle">In one sentence</span>Build and swap the trie offline every week instead of mutating nodes in place, and block harmful suggestions immediately with a filter layer in front of Trie Cache while deleting them asynchronously from the DB.</div>
+
+<h4>Create</h4>
+<p>Workers read the aggregated frequency data (originating from Analytics Logs/DB), construct the full trie with top-5 lists precomputed on every node, and write the snapshot to Trie DB.</p>
+
+<h4>Update: two options</h4>
+<ul>
+  <li><b>Option 1 · Rebuild and replace weekly (recommended at scale):</b> Workers build a brand-new trie from the latest weekly aggregates and swap it in to replace the old one. Clean, lock-free on the read path, and predictable.</li>
+  <li><b>Option 2 · Update a single trie node directly (avoid unless the trie is small):</b> Why is updating one node so expensive? Because every ancestor up to the root caches the top queries of its subtree. Changing <code>beer</code> from <code>10</code> to <code>30</code> forces you to walk all the way up—updating <code>beer</code>, <code>bee</code>, <code>be</code>, and <code>b</code>—and re-sort each ancestor's cached top-<i>k</i> list (Figure 13-13).</li>
+</ul>
+
+<diagram type="tree" caption="Figure 13-13 (before) · Direct node update: beer starts at frequency 10">
+"root"
+  "b" note="[best:35, bee:20, be:15, beer:10]"
+    "be: 15" word note="[best:35, bee:20, be:15, beer:10]"
+      "bee: 20" word note="[bee:20, beer:10]"
+        "beer: 10" word
+      "bes" note="[best:35]"
+        "best: 35" word
+</diagram>
+
+<diagram type="tree" caption="Figure 13-13 (after) · Updating beer to 30 forces rewrites on every ancestor up to root">
+"root"
+  "b" hl note="[best:35, beer:30, bee:20, be:15]"
+    "be: 15" word hl note="[best:35, beer:30, bee:20, be:15]"
+      "bee: 20" word hl note="[beer:30, bee:20]"
+        "beer: 30" word ok
+      "bes" note="[best:35]"
+        "best: 35" word
+</diagram>
+
+<h4>Delete (content safety and filtering)</h4>
+<p>Real autocomplete systems must remove hateful, violent, sexually explicit, or dangerous suggestions—and you cannot wait 6 days for the next weekly rebuild to make an offensive suggestion disappear.</p>
+
+<diagram caption="Figure 13-14 · Filter layer between Trie Cache and API servers">
+servers api "API servers" @0,0
+gateway flt "Filter Layer\n~policy rules" @1.8,0 warn
+cache tc "Trie Cache" @3.6,0 accent
+tc -> flt "raw top k"
+flt -> api "filtered suggestions" ok
+</diagram>
+
+<p>The book solves this in two stages:</p>
+<ol class="flow">
+  <li><b>Immediate suppression:</b> place a <b>Filter Layer</b> in front of Trie Cache. It strips out blocked suggestions on the fly based on configurable filter rules (blocklists, regexes, policy classifiers).</li>
+  <li><b>Permanent removal:</b> delete the offending queries physically from Trie DB (and aggregated data) <b>asynchronously</b> so the next weekly rebuild never includes them in the first place.</li>
+</ol>
+
+<div class="callout warn"><span class="ctitle">Watch out for short dropdowns</span>If a node caches exactly 5 suggestions and the Filter Layer strips 3 of them, the user only sees 2 results. In production, cache a small buffer—say the top 10 or 15 per node—so the filter layer can drop unsafe items and still hand back 5 clean suggestions.</div>
+
+@topic ch13-sharding | must | Scaling storage: sharding the trie without hot spots | nav=Sharding
+<div class="callout tip"><span class="ctitle">In one sentence</span>Don't split the trie into equal alphabetical slices like <code>a–m</code> and <code>n–z</code>—English letters are wildly uneven; instead, analyse historical query distribution and route prefixes with a <b>Shard Map Manager</b>.</div>
+
+<p>Eventually, one server's RAM can't hold the entire trie (especially once every node caches top-5 lists, or when you expand to multiple languages). You have to shard it across servers.</p>
+
+<h4>The naive way: alphabetical range sharding</h4>
+<p>Since we scoped to English lowercase letters, the first instinct is splitting by the first character (<b>first-level sharding</b>):</p>
+<ul>
+  <li><b>2 servers:</b> <code>a–m</code> on server 1, <code>n–z</code> on server 2.</li>
+  <li><b>3 servers:</b> <code>a–i</code>, <code>j–r</code>, <code>s–z</code>.</li>
+  <li><b>Up to 26 servers:</b> one letter per server.</li>
+  <li><b>Beyond 26 servers (second/third-level sharding):</b> split dense letters further, e.g., <code>a</code> across 4 servers: <code>aa–ag</code>, <code>ah–an</code>, <code>ao–au</code>, <code>av–az</code>.</li>
+</ul>
+
+<p><b>The catch: data imbalance.</b> Far more English queries start with <code>c</code> or <code>s</code> than with <code>x</code> or <code>z</code>. Equal alphabetical slices leave some shards bursting at the seams while others sit nearly empty.</p>
+
+<h4>The smarter way: historical-distribution sharding + Shard Map Manager</h4>
+<p>Instead of guessing equal letter ranges, analyse historical query counts and draw shard boundaries so each shard holds roughly the same amount of data. For example, if queries starting with <code>s</code> alone match the combined volume of <code>u, v, w, x, y, z</code>, put <code>s</code> on its own shard and group <code>u–z</code> onto another.</p>
+
+<diagram caption="Figure 13-15 · Shard Map Manager routing prefix lookups to balanced shards">
+servers web "Web / API servers" @0,0.8
+db smm "Shard map manager\n~prefix → shard lookup" @2.2,0 accent
+db s1 "Shard 1\n~e.g. s" @2.2,1.6
+db s2 "Shard 2\n~e.g. u–z" @3.6,1.6
+db s3 "Shard ..." @5,1.6
+web -> smm "1 · What shard is it?"
+web -> s1 "2 · Retrieve data from shard"
+group "Databases / Trie Cache shards" s1 s2 s3
+</diagram>
+
+<ol class="flow">
+  <li>The server consults the <b>Shard Map Manager</b> (which maintains a lookup table mapping prefix ranges to shard IDs—in practice, this tiny map is cached in memory on every API server so Step 1 doesn't add an extra network hop!).</li>
+  <li>The server queries the designated shard directly for the prefix's top-5 suggestions.</li>
+</ol>
+
+<div class="callout warn"><span class="ctitle">Storage balance ≠ traffic balance</span>Balancing shard <i>size</i> fixes memory skew, but a single hot prefix like <code>how</code> or <code>weather</code> can still draw 100× more reads than <code>xylophone</code>. Handle read skew by replicating hot shards and caching shallow 1–2 character prefixes right in API-server memory or at the CDN edge.</div>
+
+@topic ch13-whatif | must | What if the interviewer said otherwise? | whatif | nav=What if…?
+<p>Step 1 closed six big doors. Interviewers love reopening one of them at minute 30 (“Great—now what if users make typos?”). Here is how the architecture shifts for each road not taken.</p>
+
+<whatif title="What if… we had to match in the middle of a query (infix matching)?" taken="Prefix matching only (beginning of query)." other="Match substrings anywhere in the query (e.g. typing “design” suggests “system design interview”).">
+<h5>How the design changes</h5>
+<ul>
+  <li><b>A plain trie can't do this directly.</b> A trie only indexes from character 0.</li>
+  <li><b>Word-level suffix / token indexing:</b> split every query into words and index each word (and trailing phrase) in the trie—so <code>system design interview</code> is inserted under <code>system design interview</code>, <code>design interview</code>, and <code>interview</code>, each pointing back to the canonical query. That handles “start of any word” cleanly and covers 90% of real infix needs.</li>
+  <li><b>True arbitrary substring matching:</b> use an <b>n-gram inverted index</b> (e.g., Elasticsearch/Lucene edge-ngrams or trigrams) or a suffix tree/FST, intersecting posting lists and scoring by popularity.</li>
+</ul>
+<h5>What it costs you</h5>
+<p>Index size multiplies by the average number of words (3–4×) or n-grams (5–10×), and you need deduplication so the same canonical query isn't returned twice.</p>
+<h5>Choose it or avoid it?</h5>
+<p>Essential for e-commerce (users type <code>airpods</code> to find <code>apple airpods pro</code>) and code/contact search. Avoid for general web search where prefix matching is faster and cleaner.</p>
+</whatif>
+
+<whatif title="What if… we needed spell check / typo-tolerant autocomplete?" taken="No spell check or autocorrect." other="Return suggestions even when the user mistypes (e.g. “twiter” → “twitter”).">
+<h5>How the design changes</h5>
+<ul>
+  <li><b>Edit-distance traversal (Levenshtein automaton):</b> instead of walking one exact path down the trie, walk all paths within edit distance 1 or 2 of the typed prefix (insertions, deletions, substitutions, transpositions). Libraries like Lucene's Finite State Transducers (FSTs) do this fast.</li>
+  <li><b>Offline typo dictionary / query-rewrite table:</b> mine search logs for rapid user corrections (user typed <code>twiter</code>, then 2 seconds later typed <code>twitter</code>) and map common typos directly to the canonical prefix before hitting the trie.</li>
+  <li><b>Two-stage fallback:</b> run exact prefix lookup first; only invoke fuzzy matching if exact lookup returns fewer than 5 results (keeps the 95% fast path at <code>O(1)</code>).</li>
+</ul>
+<h5>What it costs you</h5>
+<p>Higher CPU per miss, harder caching (many typo variants per query), and risk of “correcting” a valid rare brand name into a common word.</p>
+<h5>Choose it or avoid it?</h5>
+<p>Almost mandatory on mobile keyboards where fat-finger typos are constant. Start with exact-first + offline typo map before paying for live edit-distance search.</p>
+</whatif>
+
+<whatif title="What if… suggestions were personalised or ML-ranked instead of global popularity?" taken="Global popularity by historical frequency." other="Personalised per user (past searches, location, device, ML ranking model).">
+<h5>How the design changes</h5>
+<ul>
+  <li><b>You can no longer serve one static top-5 list straight from a trie node.</b> The trie becomes a <b>candidate generator</b> that returns the top 50–100 candidates (not 5) for the prefix.</li>
+  <li><b>Add a second-stage ranker:</b> merge global candidates with a small <b>per-user history trie/cache</b> (the user's own past queries), then score the merged set with a lightweight ML model using features like location, time of day, and click-through rate.</li>
+  <li><b>Browser &amp; CDN caching shrink:</b> personalised responses can't be shared in a CDN (they must stay <code>Cache-Control: private</code>), and per-user history changes on every search.</li>
+</ul>
+<h5>What it costs you</h5>
+<p>Extra 15–40 ms in the serving path for feature lookup and model inference, plus a feature store and training pipeline.</p>
+<h5>Choose it or avoid it?</h5>
+<p>Worth it for mature search engines, maps, and shopping sites where location and history dramatically boost click-through rate. Overkill for a documentation site or small catalog.</p>
+</whatif>
+
+<whatif title="What if… we had to support multiple languages and countries from day one?" taken="English only, lowercase a–z." other="Global users typing Arabic, CJK, accented Latin, and region-specific queries.">
+<h5>How the design changes</h5>
+<ul>
+  <li><b>Unicode nodes:</b> trie nodes store UTF-8 bytes or Unicode code points instead of a 26-slot array. Fixed-size child arrays explode in memory for CJK (tens of thousands of characters), so nodes use compact hash maps, sorted arrays, or byte-level tries (UTF-8 tries branch on bytes 0–255).</li>
+  <li><b>IME &amp; transliteration:</b> Chinese (Pinyin) and Japanese (Romaji) users type Latin letters that map to CJK characters, requiring phonetic/transliteration indexing.</li>
+  <li><b>Per-country / per-locale tries:</b> top queries for <code>football</code> mean very different things in the US vs. the UK. Build separate tries per country/language and deploy them to regional edges or CDNs close to users.</li>
+</ul>
+<h5>Choose it or avoid it?</h5>
+<p>Any consumer product outside a single country needs Unicode normalization (e.g., NFC/NFKC) and locale partitioning early—retrofitting a 26-letter ASCII array later is painful.</p>
+</whatif>
+
+<whatif title="What if… breaking news and trending queries had to appear within minutes?" taken="Weekly batch rebuild of the trie." other="Real-time trending autocomplete (e.g. Twitter/X, live sports, breaking news).">
+<h5>How the design changes</h5>
+<ul>
+  <li><b>Keep the weekly trie, add a fast lane (Lambda/hybrid architecture):</b> don't rebuild a 50-million-query trie every minute. Instead, stream incoming queries through <b>Kafka → Flink / Spark Structured Streaming</b> into a small, in-memory <b>trending trie</b> covering only the last 1–24 hours.</li>
+  <li><b>Time-decayed scoring:</b> weight recent searches far higher than last week's (e.g., exponential decay or sliding-window velocity: current rate ÷ historical baseline) so a sudden spike beats evergreen queries.</li>
+  <li><b>Merge at query time:</b> API servers query both the static trie and the small trending trie in parallel and blend the top 5.</li>
+</ul>
+<h5>What it costs you</h5>
+<p>Streaming infrastructure, state management, and higher risk of spam/bot manipulation gaming the trending lane (requiring stricter anomaly detection and filtering).</p>
+<h5>Choose it or avoid it?</h5>
+<p>Pick it for news, social media, and live events. Skip it for evergreen catalogs (recipes, docs, encyclopaedias) where weekly batch builds are 10× simpler.</p>
+</whatif>
+
+<whatif title="What if… capitalisation, numbers, and special characters were allowed?" taken="Lowercase alphabetic characters only." other="Mixed case, digits, hyphens, apostrophes (e.g. “C++”, “iPhone 16”, “O'Reilly”).">
+<h5>How the design changes</h5>
+<ul>
+  <li><b>Add a canonicalisation (normalisation) step on both write and read paths:</b> lowercase for lookup (<code>iPhone</code> → <code>iphone</code>), collapse extra whitespace, strip or normalise punctuation depending on domain rules, while keeping a separate <code>display_text</code> field for how the suggestion is rendered.</li>
+  <li><b>Expand the node alphabet:</b> instead of a 26-entry array, use a map or sorted array of edges per node so digits and symbols (<code>+</code>, <code>#</code>, <code>-</code>, space) don't bloat every node.</li>
+</ul>
+<h5>Choose it or avoid it?</h5>
+<p>Almost every real system normalises on ingest and query—just be careful not to blindly strip characters that carry meaning in your domain (stripping <code>+</code> turns <code>c++</code> into <code>c</code>).</p>
+</whatif>
+
+@topic ch13-wrap | good | Step 4: wrap-up talking points | wrap | nav=Wrap-up
+<p>If time remains after the deep dive, the book highlights three natural interviewer follow-ups. Each one maps directly to real production extensions.</p>
+
+<h4>1. How do you extend the design to support multiple languages?</h4>
+<p>Store <b>Unicode</b> characters in trie nodes instead of 26 ASCII letters. Unicode is the encoding standard covering all characters for all writing systems of the world, modern and ancient. Because the branching factor is no longer 26, switch node child pointers from fixed arrays to hash maps, sorted arrays, or UTF-8 byte-level tries.</p>
+
+<h4>2. What if top search queries in one country differ from others?</h4>
+<p>Build <b>separate tries per country</b> (or per language-country locale), since popularity is heavily regional. To keep latency well under 100 ms globally, distribute those regional tries to <b>CDNs</b> or edge POPs close to users.</p>
+
+<h4>3. How can we support trending (real-time) search queries?</h4>
+<p>When breaking news hits, a new query spikes in minutes. Our baseline design misses it for two reasons: offline workers only run weekly, and even if triggered early, rebuilding the entire trie from scratch takes too long. Three complementary ideas bridge the gap:</p>
+<ul>
+  <li><b>Reduce the working data set by sharding</b> so smaller shards rebuild faster.</li>
+  <li><b>Change the ranking model</b> to give much higher weight to recent queries (time decay) rather than raw all-time frequency.</li>
+  <li><b>Switch to stream processing</b> for the hot window: search events arrive continuously, so ingest them via a distributed event log like <b>Apache Kafka</b> and aggregate them with a real-time stream processor such as <b>Apache Flink</b>, <b>Spark Structured Streaming</b>, or <b>Apache Storm</b> (leaving batch frameworks like Hadoop MapReduce for the offline weekly rebuild).</li>
+</ul>
+{{errata:ch13-e-mapreduce}}
+
+<div class="callout say"><span class="ctitle">🎙 The 30-second summary</span>“Two paths: an online query path hitting an in-memory Trie Cache where every node caches its top 5 queries and prefix length is capped at 50—giving <code>O(1)</code> lookups inside our 100 ms budget—plus AJAX, <code>Cache-Control: private, max-age=3600</code> browser caching, and log sampling. Offline, append-only Analytics Logs feed Aggregators and Workers that rebuild and swap the trie weekly in Trie DB (document snapshot or flattened prefix→top-5 KV store). A Filter Layer blocks unsafe suggestions immediately while async deletes clean the DB, and a Shard Map Manager balances shards using historical letter distribution.”</div>
+
+@compare Autocomplete storage and serving approaches at a glance
+Approach | Lookup time | Memory footprint | Update cost | Reach for it when
+<b>SQL table (<code>LIKE 'prefix%'</code>)</b> | Slow for short prefixes (range scan + sort) | Low (disk-backed) | Cheap row updates, but locks on hot keys | Tiny datasets (&lt; 100k items), prototypes, internal admin tools
+<b>Basic trie (no node cache)</b> | <code>O(p) + O(s) + O(m log m)</code> | Moderate (nodes + frequencies) | Fast single-node increment | Small dictionaries where subtrees are tiny
+<b>Cached top-<i>k</i> trie (in RAM)</b> | <b><code>O(1)</code></b> (with capped <code>p</code>) | High (top-<i>k</i> list duplicated per node) | Slow in-place (updates all ancestors); fast via offline rebuild &amp; swap | High-QPS, &lt; 100 ms prefix autocomplete (this chapter's core design)
+<b>Flattened KV store (<code>prefix → top_k</code>)</b> | <b><code>O(1)</code></b> (single hash lookup) | High (one entry per prefix) | Batch overwrite per prefix; easy to shard | When you want standard Redis/KV infrastructure with no custom trie servers
+
+@drill ch13-d1 | Recompute QPS, peak QPS, and daily new storage from scratch
+<p>Your product has <b>10 million DAU</b>. Each user runs <b>10 searches/day</b>. Average query length is <b>20 ASCII characters</b> (4 words × 5 chars), and the client fires one autocomplete request per character typed. Assume peak traffic is <b>2×</b> average and <b>20%</b> of daily queries are new. Compute average QPS, peak QPS, and daily new storage.</p>
+@step
+<p><b>Total autocomplete requests per day.</b> 10,000,000 users × 10 searches × 20 requests/search = <b>2,000,000,000 requests/day</b> (2 billion).</p>
+@step
+<p><b>Average QPS.</b> Divide by seconds in a day (86,400): <code>2,000,000,000 ÷ 86,400 = 23,148 QPS</code>. (In an interview, rounding 86,400 to ~85,000–100,000 gives ~20,000–24,000 QPS; the book rounds up to <b>~24,000 QPS</b>.)</p>
+@step
+<p><b>Peak QPS.</b> Multiply by 2: <code>23,148 × 2 = 46,296 QPS</code> (book: <b>~48,000 QPS</b>).</p>
+@step
+<p><b>Daily new storage.</b> Only full queries are stored, not every prefix request: <code>10,000,000 × 10 queries × 20 bytes × 0.20 = 400,000,000 bytes = 0.4 GB/day</code>.</p>
+@answer
+<p><b>~23,150 avg QPS (~24k rounded), ~46,300 peak QPS (~48k rounded), and 0.4 GB/day of new query strings.</b> Notice the key trap: QPS multiplies by <i>20 characters per query</i> (one HTTP call per keystroke), while storage multiplies by <i>20 bytes per query</i> only once (we log the finished query, not 20 separate rows).</p>
+
+@drill ch13-d2 | How much RAM does a cached top-5 trie actually need?
+<p>The book notes that caching top-5 queries at every node “requires a lot of space” but doesn't put a number on it. Let's size it. Suppose after pruning 1-off typos, your trie holds <b>50 million unique queries</b>, producing roughly <b>150 million trie nodes</b> (many prefixes are shared). Each node caches <b>5</b> suggestions; each suggestion stores a <b>20-byte</b> query string plus a <b>4-byte</b> frequency, and each node has <b>40 bytes</b> of structural overhead (character, pointers/map metadata). How much RAM do you need—and how much do you save if nodes store 8-byte query IDs instead of raw 20-byte strings?</p>
+@step
+<p><b>Per-node size (storing strings directly).</b> 5 suggestions × (20 + 4) bytes = 120 bytes for the cache, plus 40 bytes overhead = <b>160 bytes/node</b>.</p>
+@step
+<p><b>Total RAM (raw strings).</b> 150,000,000 nodes × 160 bytes = <b>24 GB</b>. That fits comfortably on a single high-memory server (or 3–4 modest shards with replication).</p>
+@step
+<p><b>Now with 8-byte query IDs + string table.</b> Each node stores 5 × (8 + 4) = 60 bytes + 40 bytes overhead = <b>100 bytes/node</b> → 150M × 100 = <b>15 GB</b>, plus the string table (50M queries × 20 bytes = <b>1 GB</b>) = <b>16 GB total</b>—a 33% RAM reduction.</p>
+@answer
+<p><b>~24 GB storing strings directly, or ~16 GB using query IDs.</b> Either way, this is completely tractable in RAM across a small cluster—proving quantitatively why trading space for <code>O(1)</code> time is a slam dunk.</p>
+<calc title="Cached top-k trie memory estimator">{"inputs":[{"id":"nodes","label":"Trie nodes","value":150000000},{"id":"k","label":"Cached suggestions per node (k)","value":5},{"id":"qbytes","label":"Bytes per query string","value":20},{"id":"fbytes","label":"Bytes per frequency int","value":4},{"id":"over","label":"Node overhead (bytes)","value":40},{"id":"uniq","label":"Unique queries (for ID table)","value":50000000}],"outputs":[{"label":"RAM (strings in every node)","expr":"nodes*(k*(qbytes+fbytes)+over)","fmt":"bytes","show":"nodes × (k × (qbytes + fbytes) + overhead)"},{"label":"RAM (8-byte IDs + string table)","expr":"nodes*(k*(8+fbytes)+over)+uniq*qbytes","fmt":"bytes","show":"nodes × (k × 12 + overhead) + unique × qbytes"}],"note":"Real JVM/Python objects add extra heap overhead; C++/Rust or flattened Redis hashes stay closer to these numbers."}</calc>
+
+@drill ch13-d3 | Trace a direct in-place trie update vs. weekly swap
+<p>Using Figure 13-13's trie (where <code>b</code> and <code>be</code> cache <code>[best: 35, bee: 20, be: 15, beer: 10]</code> and <code>bee</code> caches <code>[bee: 20, beer: 10]</code>), suppose <code>beer</code> jumps from <b>10</b> to <b>30</b>. How many nodes must be updated in place? Now scale that to a 20-character query receiving 1,000 updates/second.</p>
+@step
+<p><b>Walk from leaf to root for <code>beer</code>.</b> Update <code>beer</code> (10 → 30), then <code>bee</code> (<code>[beer: 30, bee: 20]</code>), then <code>be</code> (<code>[best: 35, beer: 30, bee: 20, be: 15]</code>), then <code>b</code> (<code>[best: 35, beer: 30, bee: 20, be: 15]</code>). That's <b>4 nodes</b> rewritten and re-sorted for a 4-letter word (5 if the root also caches global top-5).</p>
+@step
+<p><b>Scale it up.</b> A 20-character query touches <b>20 ancestor nodes</b> per update. At 1,000 query-frequency updates per second, that is <b>20,000 node mutations/second</b>—and every single one contends on the hottest shallow nodes near the root (<code>a</code>, <code>b</code>, <code>t</code>, <code>s</code>).</p>
+@answer
+<p><b>4 nodes for “beer”, and <i>p</i> nodes for any query of length <i>p</i>—all funneling write locks onto the top of the trie.</b> That write amplification at the root is exactly why the book recommends building a fresh trie offline and swapping it atomically instead of mutating live nodes.</p>
+
+@card ch13-c1 | A user types “system design” quickly—13 characters in 2 seconds. How do you stop the client from hammering the backend and showing out-of-order suggestions? | client & latency
+<p>Three client-side techniques cut backend QPS dramatically and prevent UI flicker:</p>
+<ol>
+  <li><b>Debouncing:</b> wait a short pause (typically 50–150 ms) after each keystroke before firing a request. Fast typists send 3–4 requests instead of 13, cutting QPS by 50–70% without hurting perceived speed.</li>
+  <li><b>Request cancellation &amp; sequence numbers:</b> network responses can arrive out of order (<code>q=sys</code> takes 90 ms while <code>q=syst</code> takes 20 ms). Cancel previous in-flight requests with <code>AbortController</code>, and tag each request with a monotonically increasing ID so the UI ignores any response older than the latest rendered state.</li>
+  <li><b>Local prefix caching:</b> cache responses in memory or via <code>Cache-Control: private, max-age=3600</code>. If a user backspaces, or if the client already knows <code>q=syste</code> returned only 2 results, it can filter them locally for <code>q=system</code> without even calling the server.</li>
+</ol>
+<p>Together these protect both the 100 ms user experience and your peak QPS bill.</p>
+
+@card ch13-c2 | It's Sunday at 2 AM and your workers finish building the new weekly trie. How do you roll it out to Trie Cache without downtime or stale partial states? | zero-downtime deploy
+<p>Never overwrite the live cache keys in place—if the job fails halfway through, half your prefixes reflect last week and half reflect this week. Use an <b>atomic pointer / blue-green swap</b>:</p>
+<ul>
+  <li><b>For custom in-memory trie servers:</b> workers write the serialized snapshot to object storage (S3/GCS). Servers load the new trie into a standby process or double-buffered memory slot (or spin up a new fleet of servers behind the load balancer), run a quick smoke test on top prefixes, and atomically flip traffic from blue to green.</li>
+  <li><b>For a flattened Redis/KV store:</b> namespace every key with a version prefix—e.g. <code>v42:be</code> → top 5. Workers populate all <code>v43:*</code> keys in the background while API servers keep reading <code>v42:*</code>. Once <code>v43</code> passes validation, flip a single config/version pointer in ZooKeeper/etcd so API servers read <code>v43:*</code>, then expire <code>v42:*</code>.</li>
+</ul>
+<p>Bonus: if a bad build ships (say, a broken filter rule), rollback is a 1-second version flip back to <code>v42</code>.</p>
+
+@card ch13-c3 | Breaking news hits and a new search term spikes 100× in five minutes. How do you surface it in autocomplete without rebuilding the whole trie? | trending / hybrid
+<p>Use a <b>dual-path (hybrid) serving architecture</b> that keeps the heavy weekly trie untouched and layers a tiny real-time lane beside it:</p>
+<ol>
+  <li><b>Streaming hot lane:</b> pipe sampled search queries into Kafka, then use a stream processor (Apache Flink or Spark Structured Streaming) with a sliding window (e.g., last 15–60 minutes) and an approximate heavy-hitter sketch (Count-Min Sketch or Space-Saving) to track only queries whose velocity just spiked above baseline.</li>
+  <li><b>Small trending trie:</b> those few thousand surging queries fit in a tiny in-memory trie (a few megabytes) that can be rebuilt and pushed to API servers every 1–2 minutes.</li>
+  <li><b>Query-time merge:</b> on each request, the API server looks up the prefix in both the weekly static trie and the small trending trie, combines the lists using a time-decayed score (boosting fresh spikes), deduplicates, runs the Filter Layer, and returns the top 5.</li>
+</ol>
+<p>This gives you sub-minute freshness for breaking news while keeping 99% of your corpus on a rock-solid batch pipeline.</p>
+
+@card ch13-c4 | Your Shard Map Manager balanced storage evenly, yet Shard 1 (“s”) is at 95% CPU while Shard 8 (“u–z”) is at 5%. Why, and how do you fix it? | hot spots
+<p>The Shard Map Manager in Figure 13-15 balances <b>storage volume</b> (number of stored queries), not <b>read QPS</b>—and autocomplete traffic follows a steep power law. Single-letter prefixes (<code>a</code>, <code>s</code>, <code>t</code>) and viral prefixes (<code>weather</code>, <code>wordle</code>) receive orders of magnitude more reads than long or rare prefixes.</p>
+<p>Three fixes, layered from cheapest to deepest:</p>
+<ul>
+  <li><b>Local in-process cache on API servers (or CDN edge):</b> there are only 26 one-letter prefixes and 676 two-letter prefixes—less than 1 MB of data, yet they absorb a huge slice of all keystrokes! Cache the top 1–2 character prefixes (or the hottest 100k prefixes) directly inside every API server's RAM. That absorbs the hottest reads before they ever touch a shard.</li>
+  <li><b>Read replicas for hot shards:</b> since Trie Cache is read-only between weekly swaps, adding read replicas behind a load balancer for hot shards is trivial—no write-consistency headaches.</li>
+  <li><b>Traffic-weighted sharding:</b> feed read QPS (not just query count) into the Shard Map Manager when computing shard boundaries for the next weekly build.</li>
+</ul>
+
+@card ch13-c5 | Your Filter Layer strips 3 abusive suggestions from a prefix's cached top 5, leaving only 2 results. How do you prevent sparse or empty dropdowns? | content safety
+<p>Two complementary mechanisms keep dropdowns full without leaking unsafe terms:</p>
+<ul>
+  <li><b>Over-provisioning (buffer slots):</b> instead of caching strictly 5 suggestions per trie node, cache <b>top 10 or 15</b> (<code>k + buffer</code>). The extra memory is modest, and when the Filter Layer removes 1–3 items on the fly, it still has plenty of ranked candidates left to return a full list of 5.</li>
+  <li><b>Filter at build time too:</b> the Filter Layer is your <i>emergency</i> real-time shield for newly discovered abusive queries. Feed the same blocklist and safety classifier into the offline Aggregators/Workers so known bad queries are stripped <i>before</i> the top-5 lists are computed during the weekly build.</li>
+</ul>
+<p>Also log every time a prefix falls below 5 results after filtering—that alert tells you when a prefix needs an early rebuild or manual review.</p>
+
+@card ch13-c6 | How do you measure whether your autocomplete system is actually good in production? | metrics & eval
+<p>Split monitoring into <b>system health</b> and <b>suggestion quality</b>:</p>
+<ul>
+  <li><b>Latency (p50, p95, p99):</b> p99 must stay under the 100 ms budget end-to-end (measure both server latency and client-perceived keystroke-to-render time).</li>
+  <li><b>Cache hit ratio:</b> browser cache hit rate, CDN/edge hit rate, and Trie Cache hit rate (a sudden drop means a bad deploy or memory eviction).</li>
+  <li><b>Suggestion acceptance rate (CTR):</b> what percentage of searches end with the user clicking an autocomplete suggestion instead of finishing typing?</li>
+  <li><b>Keystrokes saved &amp; Mean Reciprocal Rank (MRR):</b> how early in the word did the right suggestion appear, and was it at position 1 vs. position 5?</li>
+  <li><b>Zero-result rate &amp; safety filter triggers:</b> spikes in empty dropdowns or filtered hits signal a data pipeline regression or a coordinated spam attack.</li>
+</ul>
+
+@q ch13-q1 | calc | at=ch13-scope
+An autocomplete system has 10 million DAU. Each user performs 10 searches/day, and each search averages 20 characters (sending 1 request per character). Roughly what is the average QPS and peak QPS (at 2× average)?
+- ~1,150 avg QPS, ~2,300 peak QPS :: You forgot to multiply by 20 requests per search (one per character typed).
+* ~23,150 avg QPS (~24,000 rounded), ~46,300 peak QPS (~48,000 rounded) :: 10M × 10 × 20 = 2 billion requests/day ÷ 86,400 s = 23,148 QPS; 2× peak ≈ 46,296 QPS (the book rounds to ~24k and ~48k).
+- ~115,700 avg QPS, ~231,400 peak QPS :: That's 5× too high—check that you multiplied by 10 searches/day and 20 chars, not 100.
+- ~2,000,000 avg QPS, ~4,000,000 peak QPS :: That's 2 billion divided by 1,000 instead of 86,400 seconds per day.
+
+@q ch13-q2 | concept | at=ch13-hld
+Why does <code>SELECT * FROM frequency_table WHERE query LIKE 'prefix%' ORDER BY frequency DESC LIMIT 5</code> become a bottleneck on a large dataset?
+- SQL databases cannot use a B-tree index for prefix <code>LIKE 'prefix%'</code> queries. :: Actually, a B-tree index <i>can</i> narrow a leading-prefix <code>LIKE 'prefix%'</code> range (it's <code>'%suffix'</code> that breaks B-tree lookup). The bottleneck is sorting all matching rows by frequency.
+* For short prefixes (like <code>'a%'</code>), millions of rows match and must be scanned and sorted by frequency on every keystroke, while concurrent updates contend on hot rows. :: Even with a prefix index, sorting millions of matching rows by a separate column (<code>frequency</code>) on disk blows past the 100 ms budget.
+- SQL does not support <code>LIMIT 5</code> combined with <code>ORDER BY</code>. :: Standard SQL supports <code>ORDER BY ... LIMIT</code>; it's the runtime cost at 48,000 peak QPS that fails.
+- Relational databases cannot store ASCII strings longer than 20 bytes. :: Relational databases easily store long strings; string length is not the bottleneck.
+
+@q ch13-q3 | factcheck | at=ch13-trie-basics
+In the unoptimised trie top-<i>k</i> algorithm, the book writes the traversal step as <code>O(c)</code> where <code>c</code> is defined as “number of children of a given node”. What is wrong with that definition?
+- Nothing—a node has at most 26 children, so traversing the subtree is always <code>O(26) = O(1)</code>. :: If it only checked direct children, you'd never find words deeper in the trie like <code>tree</code> from prefix <code>t</code>.
+* Step 2 traverses <i>all descendants in the subtree</i> under the prefix node (up to <code>O(n)</code> nodes in the worst case), not just the node's direct children. :: Direct children are bounded by the alphabet size (26); the actual cost scales with the entire subtree size <code>s</code> (which can approach total trie nodes <code>n</code>).
+- Step 2 only visits leaf nodes, so it is always <code>O(log n)</code>. :: A trie is not balanced by query count, and valid queries can live at internal nodes too (like <code>be</code> above <code>beer</code>).
+- Finding the prefix takes <code>O(n)</code>, not <code>O(p)</code>. :: Walking the prefix takes one hop per character, so <code>O(p)</code> is accurate.
+
+@q ch13-q4 | concept | at=ch13-trie-opt
+Which two optimisations reduce the trie top-<i>k</i> lookup time complexity to <code>O(1)</code>?
+- Sharding by first letter and using AJAX requests. :: Sharding scales storage and AJAX avoids page reloads, but neither changes the asymptotic lookup complexity inside the trie.
+- Storing frequencies in a relational DB and using browser caching. :: Browser caching skips the server on repeat requests, not on a cache miss; relational DB lookup is slower, not <code>O(1)</code>.
+* Capping the maximum prefix length (e.g., 50 chars) and caching the top <i>k</i> queries at every trie node. :: Capping <code>p</code> makes prefix lookup <code>O(1)</code>, and pre-caching top <i>k</i> at every node eliminates the subtree traversal and sort.
+- Compressing strings with gzip and sampling 1 in <i>N</i> logs. :: Compression saves bytes and sampling saves logging cost, but neither eliminates subtree traversal.
+
+@q ch13-q5 | tradeoff | at=ch13-gathering
+Why does the redesigned data gathering service aggregate analytics logs offline (e.g., weekly) instead of updating the trie on every search query?
+- Tries are immutable data structures that can never be updated in place. :: You <i>can</i> update a trie node in place (Figure 13-13 shows how), it's just slow because every ancestor up to the root must be re-sorted.
+* Updating on every query would slow down the read-heavy query service under billions of daily queries, and top suggestions for most queries don't change rapidly. :: Separating offline aggregation from online serving keeps reads lock-free and fast, at the cost of weekly freshness.
+- Analytics logs are stored in RAM and must be flushed weekly. :: Analytics logs are append-only files on disk/object storage, not RAM.
+- Workers can only run on Sundays due to database licensing. :: Weekly is a product freshness choice; real-time apps like Twitter use much shorter windows.
+
+@q ch13-q6 | concept | at=ch13-query
+Google's autocomplete endpoint returns <code>Cache-Control: private, max-age=3600</code>. What does <code>private</code> tell caches along the network path?
+- The response is encrypted and cannot be read by the browser. :: Caching directives don't encrypt payloads; TLS handles transport encryption.
+- The browser must never cache the response. :: <code>no-store</code> prevents browser caching; <code>private</code> specifically <i>allows</i> the user's own browser to cache it for 3,600 seconds.
+* The response is for a single user only—their browser may cache it for 1 hour, but shared caches (like proxies or CDNs) must not. :: Exact RFC 9111 semantics, protecting personalised suggestions from leaking to other users.
+- The response expires only when the user logs out. :: Freshness is governed by <code>max-age=3600</code> (1 hour), not session logout.
+
+@q ch13-q7 | scenario | at=ch13-ops
+A dangerous, hateful autocomplete suggestion is reported in production, and your trie is only rebuilt weekly. How does the book's architecture remove it immediately?
+- Trigger a full offline trie rebuild from the last 7 days of analytics logs. :: A full rebuild takes too long; the unsafe suggestion would stay live for hours.
+- Flush the entire Trie Cache so all requests hit Trie DB. :: Flushing the cache hurts latency and still returns the bad suggestion from Trie DB until it's deleted.
+* Block it immediately in the Filter Layer sitting in front of Trie Cache, and delete it asynchronously from Trie DB before the next weekly build. :: Figure 13-14: the Filter Layer gives instant rule-based suppression, while async DB deletion keeps the next rebuild clean.
+- Ask browsers to ignore it using <code>Cache-Control: public</code>. :: Browsers don't filter content based on Cache-Control, and <code>public</code> would actually widen caching.
+
+@q ch13-q8 | tradeoff | at=ch13-sharding
+Why is naive alphabetical sharding (e.g., <code>a–m</code> on Shard 1, <code>n–z</code> on Shard 2) flawed for a large English trie, and how does the book fix it?
+- Alphabetical sharding breaks prefix matching because words get split across shards. :: Prefix matching still works on alphabetical ranges (every word starting with <code>a</code> is on the same shard); the problem is skew.
+* Letter frequencies are heavily skewed (far more queries start with <code>c</code> or <code>s</code> than <code>x</code>), causing data imbalance; a Shard Map Manager uses historical distribution to assign balanced prefix ranges. :: Figure 13-15: grouping rare letters like <code>u–z</code> onto one shard while giving <code>s</code> its own shard evens out storage.
+- Alphabetical sharding cannot scale beyond 2 servers. :: First-level sharding scales to 26 servers and second-level sharding goes further—it's the uneven distribution that hurts.
+- Consistent hashing is impossible on strings. :: You can hash strings, though hashing individual prefixes loses range locality; the book's issue with naive ranges is letter skew.
+
+@q ch13-q9 | factcheck | at=ch13-wrap
+In Step 4 (trending real-time queries), the book lists “Apache Hadoop MapReduce, Apache Spark Streaming, Apache Storm, Apache Kafka” as stream processing systems. Which correction should you know for an interview?
+- Apache Kafka is a batch-only database, not for streaming. :: Kafka is a distributed event streaming platform (a durable log for streaming data).
+* Apache Hadoop MapReduce is a <b>batch</b> processing framework, not a stream processor (use Apache Flink, Spark Structured Streaming, or Storm for real-time streams). :: MapReduce reads bounded files from HDFS in batch jobs; citing it as a stream processor is a red flag in a senior interview.
+- Apache Storm only works on relational databases. :: Storm is a real-time stream processing system, not tied to relational DBs.
+- None of those tools can handle search logs. :: Kafka + Flink/Spark Structured Streaming is a standard production stack for real-time search log aggregation.
+
+@q ch13-q10 | scenario
+An e-commerce interviewer changes the requirement mid-interview: “Typing <code>pro</code> must suggest <code>apple airpods pro</code> and <code>macbook pro</code>, and typos like <code>ipone</code> must still suggest <code>iphone</code>.” What has to change?
+- Just increase the trie's cached <code>k</code> from 5 to 20. :: A prefix trie rooted at character 0 will never find <code>apple airpods pro</code> under prefix <code>pro</code>, no matter how large <code>k</code> is.
+- Increase browser <code>max-age</code> to 86400 seconds. :: Browser caching speeds up repeated exact requests; it doesn't add infix or fuzzy matching.
+* Index word-level suffixes or n-grams (e.g., inverted index / FST) for infix matching, and add an offline typo map or edit-distance (Levenshtein) fallback for typos. :: Both requirements break exact leading-prefix tries and call for token/n-gram indexing plus fuzzy lookup.
+- Switch Trie DB from MongoDB to MySQL. :: The data structure and matching semantics must change, not just the backing persistence store.
+
+@q ch13-q11 | tradeoff
+Compare the book's two Trie DB options: serialising the whole trie into a document store vs. flattening it into a key-value store (<code>prefix → top_k</code>). What is the main advantage of the key-value representation?
+- It uses less storage because prefixes are never duplicated. :: Storing every prefix as a separate key with its top-<i>k</i> list actually duplicates strings heavily; space savings is not its main win.
+* Every prefix lookup is a single <code>O(1)</code> key-value <code>GET</code> with no tree traversal, and it shards and replicates cleanly on standard KV infrastructure. :: Because each node already caches its top-<i>k</i> list, flattening removes the need for custom pointer-based trie servers on the read path.
+- It automatically supports fuzzy typo matching out of the box. :: A hash table only supports exact key lookups; typos still need a separate mechanism.
+- It updates all ancestors automatically when one leaf changes. :: Flattening doesn't remove ancestor updates—you still rebuild and swap offline.
+
+@q ch13-q12 | scenario
+Your product expands to 40 countries. Users in India, Japan, and the US have completely different top queries and complain about 250 ms latency to your US data center. What does the book recommend?
+- Build one giant global trie in the US and increase the timeout to 500 ms. :: 500 ms violates the 100 ms stuttering threshold and ignores regional relevance.
+* Build separate Unicode tries per country and deploy them to CDNs / regional edge locations close to users. :: Step 4 wrap-up: per-country tries fix regional relevance, Unicode supports non-English scripts, and CDNs cut network round-trip time.
+- Restrict autocomplete to English queries only so one shard suffices. :: That fails the multi-country product requirement.
+- Move the trie into the user's browser as a single 20 GB download. :: Clients cannot download a multi-gigabyte trie; edge/CDN serving keeps payloads tiny.
+
+@q ch13-q13 | calc
+Using the chapter's assumptions (10 million DAU, 10 searches/day, 20 bytes per query), if <b>20%</b> of daily queries are new, how much new query data is added to storage each day?
+- 0.04 GB (40 MB) :: Off by 10×: 10M × 10 = 100M queries/day, × 20 bytes = 2 GB total, × 20% = 0.4 GB.
+* 0.4 GB (400 MB) :: 10,000,000 × 10 × 20 bytes × 0.20 = 400,000,000 bytes = 0.4 GB/day.
+- 4 GB :: You multiplied by 200% or forgot the 20% new-query factor (2 GB is 100% of daily queries, not 20%).
+- 8 GB :: That's 20× too high—remember we store the finished query once, not once per keystroke.
+
+@q ch13-q14 | concept
+Why does the book advise against updating an individual trie node's frequency in place (Option 2) on a large trie?
+- Because trie nodes do not store frequency values. :: Word nodes and cached top-<i>k</i> lists both store frequencies.
+* Because every ancestor node all the way up to the root caches top queries from its subtree and must be updated and re-sorted too. :: Updating a 20-character query rewrites 20 ancestors up to the root, causing heavy write contention on shallow nodes.
+- Because in-place updates break Unicode encoding. :: Unicode has nothing to do with ancestor cache invalidation.
+- Because the Filter Layer blocks all write operations. :: The Filter Layer sits on the read path between Trie Cache and API servers.
+
+@errata ch13-e-sql-quotes | Figure 13-4 uses backticks around the LIKE string literal
+book: Figure 13-4 (p. 204) writes <code>WHERE query Like `prefix%`</code> using backticks.
+truth: In standard SQL (and MySQL/PostgreSQL), string literals must be enclosed in <b>single quotes</b>: <code>WHERE query LIKE 'prefix%'</code>. In MySQL, backticks quote <i>identifiers</i> (table or column names), so <code>`prefix%`</code> would be parsed as a column name and fail with an “Unknown column” error.
+src: MySQL 8.4 Reference Manual: String Literals :: https://dev.mysql.com/doc/refman/8.4/en/string-literals.html
+src: PostgreSQL Documentation: Lexical Structure (String Constants) :: https://www.postgresql.org/docs/current/sql-syntax-lexical.html
+
+@errata ch13-e-prefix-mismatch | Text walks prefix “tr” while Figure 13-7 highlights prefix “be”
+book: On p. 208, the text says “Let us use an example as shown in Figure 13-7… Assume k equals to 2 and a user types ‘tr’ in the search box… [true: 35] and [try: 29] are the top 2 queries with prefix ‘tr’.” On p. 209, Figure 13-7 actually draws a completely different trie (<code>b</code>/<code>w</code> instead of <code>t</code>/<code>w</code>), highlights prefix <code>be</code>, and outputs <code>Top 2: [best: 35, bet: 29]</code>.
+truth: The text still describes Figure 13-6's <code>tr</code> trie, whereas Figure 13-7 switched to the <code>be</code> trie used in Figures 13-8, 13-10, and 13-13. Both examples illustrate the same 3-step algorithm; this playbook aligns both text and Figure 13-7 on <code>be</code> so there is no contradiction.
+src: The book's own text and Figure 13-7 (pp. 208–209)
+
+@errata ch13-e-complexity | Naive trie complexity misdefines c as “children” instead of subtree descendants
+book: On p. 208, the book defines <code>c</code> as “number of children of a given node”, then states Step 2 (“Traverse the subtree from the prefix node to get all valid children”) is <code>O(c)</code> and Step 3 (“Sort the children and get top k”) is <code>O(c log c)</code>.
+truth: A trie node has at most 26 direct children (for English <code>a–z</code>)—if Step 2 only visited direct children it would be <code>O(1)</code> and would miss deeper words. What Step 2 actually traverses is the <b>entire subtree</b> of descendants below the prefix node, say <code>s</code> nodes (up to <code>O(n)</code> in the worst case—which the book itself acknowledges two paragraphs later). If <code>m</code> valid queries are found in that subtree, sorting all of them is <code>O(m log m)</code>, or <code>O(m log k)</code> using a min-heap of size <code>k</code>.
+src: The book's own text (pp. 208–209)
+
+@errata ch13-e-fig-drift | Trie frequencies and words drift across Figures 13-6, 13-7, 13-8, 13-10, and 13-13
+book: In Table 13-2, Figure 13-6, and Figure 13-7, <code>win</code> has frequency <code>50</code> and <code>wish: 25</code> is present. In Figure 13-8 (p. 210), <code>win</code> abruptly drops to <code>11</code>, <code>wish</code> disappears, and <code>be: 15</code> appears as a valid word. Later in Figures 13-10 and 13-13, <code>bet: 29</code> disappears as well.
+truth: These are minor illustrative inconsistencies between figures rather than algorithmic changes. This playbook keeps <code>win: 50</code> and <code>wish: 25</code> consistent in Figure 13-8 and introduces <code>be: 15</code> explicitly so every cached top-5 list matches the nodes below it.
+src: The book's own figures (pp. 207–210, 213, 216)
+
+@errata ch13-e-mapreduce | Hadoop MapReduce is a batch framework, not a stream processing system
+book: In Step 4 (p. 218), the book writes: “Stream processing requires a different set of systems: Apache Hadoop MapReduce [6], Apache Spark Streaming [7], Apache Storm [8], Apache Kafka [9], etc.”
+truth: <b>Apache Hadoop MapReduce</b> is a <b>batch</b> processing framework designed for bounded datasets stored on disk (HDFS), not real-time streaming. For continuous streaming data, pair an event log like <b>Apache Kafka</b> with a true stream processor such as <b>Apache Flink</b>, <b>Spark Structured Streaming</b> (which superseded legacy Spark DStreams), or <b>Apache Storm</b>.
+src: Apache Hadoop MapReduce Tutorial :: https://hadoop.apache.org/docs/stable/hadoop-mapreduce-client/hadoop-mapreduce-client-core/MapReduceTutorial.html
+src: Apache Spark Structured Streaming Programming Guide :: https://spark.apache.org/docs/latest/structured-streaming-programming-guide.html
+src: Apache Flink :: https://flink.apache.org/
+
+@remember
+- Autocomplete is read-heavy with a <b>100 ms</b> latency budget (Facebook's typeahead rule of thumb); 10 M DAU × 10 searches × 20 keystrokes ≈ <b>23.1k avg QPS</b> (~24k rounded), <b>~46.3k–48k peak QPS</b>, and <b>0.4 GB/day</b> of new query strings.
+- SQL <code>LIKE 'prefix%' ORDER BY frequency DESC LIMIT 5</code> works for small datasets but bottlenecks at scale when short prefixes match millions of rows.
+- A basic trie still takes <code>O(p) + O(s) + O(m log m)</code>; <b>capping prefix length</b> (e.g. 50) and <b>caching top <i>k</i> at every node</b> drops lookups to <b><code>O(1)</code></b> by trading RAM for speed.
+- Separate writes from reads: append-only <b>Analytics Logs → Aggregators → Aggregated Data → Workers → Trie DB → Trie Cache</b>, rebuilt and swapped offline (e.g., weekly) instead of mutating live nodes.
+- Trie DB can store serialized trie snapshots (document/object store) or a <b>flattened <code>prefix → top_k</code> hash table</b> (key-value store) for single-<code>GET</code> reads.
+- Speed up the client path with <b>AJAX</b> (plus debouncing/aborting), <b>browser caching</b> (<code>Cache-Control: private, max-age=3600</code>), and <b>1-in-<i>N</i> log sampling</b>.
+- Remove unsafe suggestions immediately with a <b>Filter Layer</b> in front of Trie Cache (plus async DB deletion), and balance shards with a <b>Shard Map Manager</b> driven by historical letter distribution rather than naive <code>a–m / n–z</code> splits.
+
+@glossary
+Autocomplete (typeahead) :: Predicting and returning the top <i>k</i> search suggestions as a user types each character into a search box.
+Trie (prefix tree) :: A tree data structure that stores strings character by character so shared prefixes share ancestor nodes; named after re<i>trie</i>val.
+Top-k caching :: Precomputing and storing the <i>k</i> highest-frequency descendant queries directly inside every trie node to achieve <code>O(1)</code> prefix lookups.
+Analytics logs :: Append-only, unindexed raw logs capturing user search queries and timestamps for offline aggregation.
+Trie Cache :: A distributed in-memory cache holding the active trie (or flattened prefix→top-<i>k</i> map) for sub-millisecond reads.
+Trie DB :: Persistent backing storage for built tries, implemented either as serialized snapshots (document/object store) or a flattened key-value table.
+AJAX :: Asynchronous browser requests (<code>fetch</code> / <code>XMLHttpRequest</code>) that update autocomplete suggestions without reloading the entire web page.
+Cache-Control: private :: An HTTP caching directive (RFC 9111) allowing a single user's browser to cache a response while forbidding shared caches (proxies, CDNs) from storing it.
+Data sampling :: Logging only 1 out of every <i>N</i> requests to cut ingestion compute and storage while preserving top-<i>k</i> frequency rankings.
+Filter layer :: A policy middleware placed between Trie Cache and API servers to immediately suppress hateful, violent, explicit, or dangerous suggestions before the next trie rebuild.
+Shard Map Manager :: A routing lookup service that maps prefix ranges to storage shards based on historical query distribution rather than equal alphabetical splits.
+Unicode :: The universal character encoding standard covering characters across all modern and ancient writing systems, required for multi-language tries.
+
+@sources
+Prefix Hash Tree: An Indexing Data Structure over Distributed Hash Tables (UC Berkeley) :: https://people.eecs.berkeley.edu/~sylvia/papers/pht.pdf
+RFC 9111: HTTP Caching (Cache-Control private and max-age) :: https://www.rfc-editor.org/rfc/rfc9111.html
+Unicode Consortium: Basic Questions FAQ :: https://www.unicode.org/faq/basic_q.html
+Apache Hadoop MapReduce Tutorial :: https://hadoop.apache.org/docs/stable/hadoop-mapreduce-client/hadoop-mapreduce-client-core/MapReduceTutorial.html
+Apache Spark Structured Streaming Programming Guide :: https://spark.apache.org/docs/latest/structured-streaming-programming-guide.html
+Apache Kafka Documentation :: https://kafka.apache.org/documentation/
+Apache Flink (Stateful Computations over Data Streams) :: https://flink.apache.org/
+MySQL 8.4 Reference Manual: String Literals :: https://dev.mysql.com/doc/refman/8.4/en/string-literals.html

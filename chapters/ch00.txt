@@ -1,0 +1,112 @@
+@chapter
+id: ch00
+num: 0
+title: How this playbook works
+nav: Start here
+pages: 1–4
+summary: Ten minutes that make the other twenty hours work: what the book promises in its foreword, how each chapter here is laid out, what the “road not taken” and “fact-check” sections are for, and a study plan you can actually finish.
+
+@topic ch00-forward | must | What the book is for (the foreword, in plain words) | nav=Foreword
+<div class="callout tip"><span class="ctitle">In one sentence</span>System design interviews are deliberately vague, open-ended conversations; the book gives you a repeatable strategy for them plus the building-block knowledge to back it up.</div>
+
+<p>Alex Xu's foreword makes four points, and they set the tone for everything that follows:</p>
+<ol>
+  <li><b>These are the hardest technical interviews.</b> You're asked to design the architecture for a whole software system (a news feed, Google search, a chat system). The questions are big, vague and intimidating, and there is no standard or “correct” answer to pattern-match against.</li>
+  <li><b>Companies use them anyway, on purpose.</b> The communication and problem-solving skills they test are the ones the daily job needs. You're evaluated on how you analyse a vague problem and solve it step by step, and also on how you explain the idea, discuss it with others, and evaluate and optimise the system.</li>
+  <li><b>The conversation can go many ways.</b> Just like real systems, there are many variations. Some interviewers want a high-level architecture that covers everything; others pick one or two areas and dig. Either way, requirements, constraints and bottlenecks have to be well understood, because they shape the direction for both of you.</li>
+  <li><b>So the book offers two things:</b> solid knowledge for building scalable systems, and a step-by-step framework for tackling any design question, illustrated with many worked examples. Constant practice does the rest.</li>
+</ol>
+<p>A small note the foreword makes itself: the book uses “she” for the candidate throughout, simply because it reads more smoothly than “he or she”.</p>
+
+<div class="callout analogy"><span class="ctitle">Think of it like this</span>A design interview is a driving test, not a geography quiz. The examiner isn't checking whether you know the one true route; they're watching how you handle the car, read the signs and react when they say “now turn left here”. This playbook spends a lot of time on those sudden left turns.</div>
+
+<h4>About the author</h4>
+<p>Alex Xu is a software engineer and entrepreneur who previously worked at Twitter, Apple, Zynga and Oracle, with an M.S. from Carnegie Mellon University. The edition this playbook follows is the second edition, with 16 chapters and an afterword.</p>
+
+@topic ch00-how | must | How each chapter is laid out, and how to study it | nav=How to study
+<p>Every chapter follows the same loop. Once you know it, you can move fast.</p>
+<ol class="flow">
+  <li><b>Read a topic card.</b> Each one starts with the idea in one sentence, usually an analogy, then how it works, a small example and what to say in the interview. Every figure in the book that carries information has been redrawn.</li>
+  <li><b>Answer the quick check</b> at the bottom of the card while the idea is fresh. Every option, right or wrong, explains itself after you answer.</li>
+  <li><b>Tick the topic</b> when it makes sense. The sidebar and home page track your progress in this browser automatically.</li>
+  <li><b>Work the drills.</b> Back-of-the-envelope exercises reveal one step at a time. Estimate first; the calculators let you change the assumptions afterwards.</li>
+  <li><b>Flip the follow-up cards.</b> Each is a question an interviewer asks once your whiteboard looks finished. Answer out loud for a minute <i>before</i> flipping, then rate yourself honestly.</li>
+  <li><b>Take the chapter quiz</b>, and later the timed mock test. Wrong answers collect under <a href="#/review">Review my mistakes</a>, and the home page ranks your weakest chapters.</li>
+</ol>
+
+<h4>The labels</h4>
+<table>
+  <thead><tr><th>Label</th><th>What it means</th></tr></thead>
+  <tbody>
+    <tr><td><span class="badge must">Must know</span></td><td>Core material. If you only have one evening per chapter, read these.</td></tr>
+    <tr><td><span class="badge good">Good to know</span></td><td>Depth that separates a pass from a strong pass.</td></tr>
+    <tr><td><span class="badge background">Background · skim</span></td><td>Context and reference. Skim once so you know it's there.</td></tr>
+    <tr><td><span class="badge whatif">Road not taken</span></td><td>The same interview, replayed with the answer the interviewer <i>didn't</i> give.</td></tr>
+    <tr><td><span class="badge fix">Fact-check</span></td><td>A place where the book is wrong, outdated or oversimplified, and what's actually true.</td></tr>
+  </tbody>
+</table>
+
+<div class="callout say"><span class="ctitle">🎙 The one habit that matters most</span>Say your answers out loud. A design interview is a spoken exam; reading silently and nodding is the least effective way to prepare for it.</div>
+
+@topic ch00-whatif | must | Why every chapter replays the interview with different answers | nav=Roads not taken
+<div class="callout tip"><span class="ctitle">In one sentence</span>The book's interviewer always narrows the problem to one path; real interviewers pick different paths, so each chapter here has a “What if the interviewer said otherwise?” section that walks the others.</div>
+
+<p>Most design chapters open with a short Candidate-vs-Interviewer dialogue. The candidate asks a clarifying question, the interviewer picks an answer, and the rest of the chapter designs for that answer only. For example:</p>
+<dialogue>
+C: Is the news feed sorted by reverse chronological order, or by a ranking score?
+I: To keep things simple, assume reverse chronological order.
+fork: Road not taken → an ML-ranked feed
+</dialogue>
+<p>That's a sensible way to write a book and a risky way to prepare. Change one answer and the architecture can change shape: a ranked feed needs a feature store and a scoring service; a chat system for 100,000-member channels can't fan out messages the way a 100-person group does; autocomplete that tolerates typos can't be a plain prefix tree.</p>
+<p>So for every fork, the what-if section answers three questions:</p>
+<ul>
+  <li><b>What would you be building instead?</b></li>
+  <li><b>How do the architecture, algorithms and trade-offs change?</b></li>
+  <li><b>When would you pick that road in a real system, and when would you avoid it?</b></li>
+</ul>
+<p>All of them are collected under <a href="#/whatif">Roads not taken</a> in the sidebar, which makes a good last-day revision list.</p>
+
+@topic ch00-facts | good | How the fact-checks were done, and how to read them | nav=Fact-checks
+<div class="callout tip"><span class="ctitle">In one sentence</span>Every technical claim in the book was checked against primary sources; where the book is wrong, the chapter text here is already corrected and an “Errata / fact-check” note shows the before and after.</div>
+
+<h4>What counts as a correction</h4>
+<ul>
+  <li><b>Plain mistakes:</b> arithmetic that doesn't add up, a figure that contradicts its own text, a wrong API path or data type.</li>
+  <li><b>Outdated statements:</b> things that were true around 2020 and aren't any more (protocol versions, product names, which database a company uses).</li>
+  <li><b>Misleading simplifications:</b> statements that are fine as a first approximation but would get you into trouble if an interviewer pushed on them.</li>
+</ul>
+<h4>What a note looks like</h4>
+<p>Each note has the same three parts: what the book says, what's actually true, and the sources it was checked against (RFCs, vendor documentation, original papers and engineering blogs). They appear right next to the corrected text, are listed again at the end of each chapter, and are all gathered in the <a href="#/errata">Errata ledger</a>.</p>
+<div class="callout warn"><span class="ctitle">Two honest caveats</span>First, typos that don't change the meaning are fixed silently unless they could confuse you. Second, where a claim could not be confirmed against a primary source, the note says so instead of guessing. A fact-check is only worth something if it tells you how sure it is.</div>
+<div class="callout"><span class="ctitle">Why this is good interview prep, not nit-picking</span>Spotting that “W + R &gt; N” doesn't by itself give you linearizability, or that the book's storage estimate is off by 10×, is exactly the kind of care interviewers look for. Several quiz questions are fact-check questions for that reason.</div>
+
+@topic ch00-plan | good | The map, and a study plan you can finish | nav=Study plan
+<h4>The book in four parts</h4>
+<table>
+  <thead><tr><th>Part</th><th>Chapters</th><th>What you get</th></tr></thead>
+  <tbody>
+    <tr><td><b>1 · Foundations</b></td><td><a href="#/ch/ch01">1 Scale from zero to millions</a> · <a href="#/ch/ch02">2 Estimation</a> · <a href="#/ch/ch03">3 The interview framework</a></td><td>The vocabulary (load balancers, caches, replication, sharding), the arithmetic, and the four-step method every later chapter uses.</td></tr>
+    <tr><td><b>2 · Building blocks</b></td><td><a href="#/ch/ch04">4 Rate limiter</a> · <a href="#/ch/ch05">5 Consistent hashing</a> · <a href="#/ch/ch06">6 Key-value store</a> · <a href="#/ch/ch07">7 Unique ID generator</a></td><td>Components that reappear inside almost every larger design.</td></tr>
+    <tr><td><b>3 · Classic designs</b></td><td><a href="#/ch/ch08">8 URL shortener</a> · <a href="#/ch/ch09">9 Web crawler</a> · <a href="#/ch/ch10">10 Notifications</a> · <a href="#/ch/ch11">11 News feed</a> · <a href="#/ch/ch12">12 Chat</a> · <a href="#/ch/ch13">13 Autocomplete</a> · <a href="#/ch/ch14">14 YouTube</a> · <a href="#/ch/ch15">15 Google Drive</a></td><td>Eight full interview questions, each worked through with the four-step method.</td></tr>
+    <tr><td><b>4 · Keep learning</b></td><td><a href="#/ch/ch16">16 The learning continues</a></td><td>Real-world architectures and engineering blogs worth reading, with links refreshed.</td></tr>
+  </tbody>
+</table>
+
+<h4>Three ways through it</h4>
+<div class="kv">
+  <div><b>The weekend</b><span>Chapters 1–3, then 4, 8 and 11. Must-know topics only, plus each chapter quiz.</span></div>
+  <div><b>Two weeks</b><span>One or two chapters a day in order. All topics, drills and cards. Mock test on days 7 and 14.</span></div>
+  <div><b>Interview is tomorrow</b><span>Chapter 3, the “Remember” lists, Roads not taken, and your weak areas from the home page.</span></div>
+</div>
+<div class="callout"><span class="ctitle">Where your progress lives</span>Ticks, quiz history and card ratings are stored in this browser only (nothing is sent anywhere). Use <b>Export progress</b> on the home page to move them to another machine or keep a backup.</div>
+
+@remember
+- There is no single right answer in a design interview; you're graded on how you reason, communicate and adapt.
+- Requirements, constraints and bottlenecks steer the whole conversation. Ask before you draw.
+- Every chapter here: read a topic, answer the quick check, tick it, drill, flip cards, take the quiz.
+- “Road not taken” sections replay the scoping questions with the other answer. Interviewers love to do the same.
+- Fact-check notes show book vs. reality with sources; the main text is already corrected.
+
+@sources
+System Design Interview: An Insider's Guide, 2nd edition (Alex Xu)
+ByteByteGo (the author's site, with updated material) :: https://bytebytego.com/

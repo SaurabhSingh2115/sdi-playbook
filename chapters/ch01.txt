@@ -1,0 +1,1251 @@
+@chapter
+id: ch01
+num: 1
+title: Scale from Zero to Millions of Users
+nav: Scale 0 → millions
+pages: 5–33
+summary: One server grows up. You'll follow a single box as it becomes a load-balanced, replicated, cached, CDN-fronted, multi-data-center, sharded system, one bottleneck at a time, and pick up the vocabulary every later chapter takes for granted. Along the way a few of the book's claims get straightened out, starting with the caching strategy it calls “read-through”, which is really cache-aside.
+
+@topic ch01-single | must | Single server setup: one box, and how a request finds it | nav=Single server
+<div class="callout tip"><span class="ctitle">In one sentence</span>Start with everything on one machine: web app, database and cache share a single server, and a request needs only two things to reach it: DNS to find the address and HTTP to talk to it.</div>
+
+<div class="callout analogy"><span class="ctitle">Think of it like this</span>A one-person food truck. The same person takes the order, cooks it and runs the till. That's the right setup for the first hundred customers. Every later step in this chapter is the same move repeated: notice which job that one person can no longer keep up with, and give that job its own specialist.</div>
+
+<p>The book opens with the idea that designing for millions of users is a journey of continuous refinement, so it builds a system for a single user and scales it up gradually. That's also how you should <i>talk</i> in an interview: start simple, then let each bottleneck justify the next box you draw. The route for the whole chapter:</p>
+<ol class="flow">
+  <li><b>One server</b> runs everything (this topic).</li>
+  <li><b>The database</b> moves to its own server. SQL or NoSQL?</li>
+  <li><b>A load balancer</b> and a second web server: no single web server can take the site down.</li>
+  <li><b>Database replication</b>: one primary for writes, replicas for reads and failover.</li>
+  <li><b>A cache</b>: stop asking the database the same question twice.</li>
+  <li><b>A CDN</b>: serve static files from a location near the user.</li>
+  <li><b>A stateless web tier</b>: move sessions out so servers can be added and removed automatically.</li>
+  <li><b>Multiple data centers</b> with geo-routing.</li>
+  <li><b>A message queue</b>: take slow work off the request path.</li>
+  <li><b>Logging, metrics, automation</b>: see what the system is doing and change it safely.</li>
+  <li><b>Sharding</b>: split the database itself.</li>
+</ol>
+
+<h4>The setup</h4>
+<diagram caption="Figure 1-1 · Single server setup: web app, database and cache all run on one machine">
+user u "User\n~web browser · mobile app" @1,0
+dns d "DNS" @3.2,0
+server web "Web server\n~web app + database + cache" @1,1.7
+u -> d "api.mysite.com" shift=-11
+d -> u "IP address" shift=-11
+u -> web "www.mysite.com\n~from the browser" shift=56
+u -> web "api.mysite.com\n~from the mobile app" shift=-56
+</diagram>
+
+<h4>The request flow</h4>
+<diagram type="seq" caption="Figure 1-2 · The request flow: one DNS lookup, then HTTP straight to the server">
+actors: DNS | User | Web server
+User -> DNS: 1. api.mysite.com?
+DNS --> User: 2. 15.125.23.214
+User -> Web server: 3. HTTP request to 15.125.23.214
+Web server --> User: 4. HTML page (or JSON)
+</diagram>
+<ol>
+  <li><b>The user asks for a domain name</b>, such as <code>api.mysite.com</code>. Names are resolved by the Domain Name System (DNS), which is usually a paid service run by a third party, not something hosted on your own servers.</li>
+  <li><b>DNS returns an IP address</b> to the browser or mobile app. In the example it is <code>15.125.23.214</code>.</li>
+  <li><b>The client sends HTTP requests</b> directly to your web server at that address.</li>
+  <li><b>The web server answers</b> with an HTML page or a JSON response for the client to render.</li>
+</ol>
+
+<h4>Where the traffic comes from</h4>
+<ul>
+  <li><b>Web application.</b> Server-side languages (Java, Python and so on) handle business logic and storage; client-side languages (HTML and JavaScript) handle presentation.</li>
+  <li><b>Mobile application.</b> The app talks to the same web server over HTTP. The usual API response format is JSON (JavaScript Object Notation), chosen for its simplicity.</li>
+</ul>
+<p>The book's sample API call is <code>GET /users/12</code>, “retrieve the user object for id = 12”, and the response looks like this:</p>
+<pre><code>{
+  "id": 12,
+  "firstName": "John",
+  "lastName": "Smith",
+  "address": {
+    "streetAddress": "21 2nd Street",
+    "city": "New York",
+    "state": "NY",
+    "postalCode": 10021
+  },
+  "phoneNumbers": ["212 555-1234", "646 555-4567"]
+}</code></pre>
+<p>(A habit worth having when you design your own API: send postal codes as strings. The sample uses a number, which would drop a leading zero and can't hold a code such as “SW1A 1AA”.)</p>
+
+<h4>What's wrong with one box</h4>
+<p>On day one, nothing. But two problems are already baked in. The server is a <b>single point of failure</b>: when it stops, everything stops. And the web app and the database <b>compete for the same CPU, memory and disk</b>, so you can't give one of them more room without squeezing the other. The next step deals with the second problem; the load balancer and replication deal with the first.</p>
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“I'll start with the simplest thing that could work, a single server, and walk the request through it: DNS lookup, HTTP request, response. Then I'll scale it step by step, and each step will be a response to a specific bottleneck or failure.” Interviewers like this because every box you add afterwards comes with a reason.</div>
+
+@topic ch01-db | must | Give the database its own server: SQL or NoSQL? | nav=Database tier
+<div class="callout tip"><span class="ctitle">In one sentence</span>Put the database on its own machine so the web tier and the data tier can grow independently, and default to a relational database unless your data or your scale gives you a concrete reason not to.</div>
+
+<p>With a growing user base one server is no longer enough. The first split is the natural one: one server for web and mobile traffic (the <b>web tier</b>) and another for the database (the <b>data tier</b>). Each tier can now be scaled on its own.</p>
+<diagram caption="Figure 1-3 · The database moves to its own server: a web tier and a data tier">
+user u "User\n~web browser · mobile app" @1,0
+dns d "DNS" @3.4,0
+server web "Web server\n~the web tier" @1,1.8 w=184
+db database "Database\n~the data tier" @3.4,1.8
+u -> d "www.mysite.com" shift=-11
+d -> u "IP address" shift=-11
+u -> web "www.mysite.com\n~from the browser" shift=56
+u -> web "api.mysite.com\n~from the mobile app" shift=-56
+web -> database "read / write / update" shift=-11
+database -> web "return data" shift=-11
+</diagram>
+
+<h4>Which database?</h4>
+<p>You choose between a traditional relational database and a non-relational one.</p>
+<table>
+  <thead><tr><th></th><th>Relational</th><th>Non-relational</th></tr></thead>
+  <tbody>
+    <tr><td><b>Also called</b></td><td>RDBMS (relational database management system), SQL database</td><td>NoSQL database</td></tr>
+    <tr><td><b>The book's examples</b></td><td>MySQL, Oracle Database, PostgreSQL</td><td>CouchDB, Neo4j, Cassandra, HBase, Amazon DynamoDB</td></tr>
+    <tr><td><b>How data is stored</b></td><td>Tables and rows</td><td>Four families: key-value stores, graph stores, column stores, document stores</td></tr>
+    <tr><td><b>Joins</b></td><td>Yes: SQL joins across tables</td><td>Generally not supported</td></tr>
+  </tbody>
+</table>
+<p>The book lists the NoSQL products and the four families separately. Matched up (the grouping is this playbook's, not the book's), they look like this:</p>
+<table>
+  <thead><tr><th>Family</th><th>The data looks like</th><th>From the book's list</th><th>Typical job</th></tr></thead>
+  <tbody>
+    <tr><td><b>Key-value</b></td><td>A giant hash map: key → opaque value</td><td>Amazon DynamoDB (which also handles documents)</td><td>Sessions, carts, user settings</td></tr>
+    <tr><td><b>Document</b></td><td>Self-contained JSON-like documents</td><td>CouchDB</td><td>Catalogs, profiles, content</td></tr>
+    <tr><td><b>Column (wide-column)</b></td><td>Rows with many sparse columns, grouped by a partition key</td><td>Cassandra, HBase</td><td>Huge write-heavy data sets: events, time series, messages</td></tr>
+    <tr><td><b>Graph</b></td><td>Nodes and the edges between them</td><td>Neo4j</td><td>Social graphs, recommendations, fraud rings</td></tr>
+  </tbody>
+</table>
+
+<h4>The book's rule of thumb</h4>
+<p>For most developers a relational database is the best option: relational databases have been around for over 40 years and have a long record of working well. Look beyond them only when they don't suit your use case. A non-relational database might be the right choice if:</p>
+<ul>
+  <li>your application needs <b>super-low latency</b>;</li>
+  <li>your data is <b>unstructured</b>, or you don't have any relational data;</li>
+  <li>you only need to <b>serialize and deserialize</b> data (JSON, XML, YAML and so on);</li>
+  <li>you need to store a <b>massive amount</b> of data.</li>
+</ul>
+<div class="callout"><span class="ctitle">The lines have blurred since the book was written</span>“NoSQL can't do joins or transactions” is not a safe one-liner any more. DynamoDB and MongoDB both offer ACID transactions, MongoDB's <code>$lookup</code> stage is a left outer join, and graph databases exist precisely to follow relationships. Going the other way, PostgreSQL stores and indexes JSON documents. Choose by <i>access pattern</i> (how you will read and write the data) and by the consistency you need, not by the label on the box.</div>
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“The data here is relational (users, orders, payments) and I want transactions and ad-hoc queries, so I'll start with a relational database. If we later have a part of the system with a simple key-based access pattern and huge volume, such as sessions or an activity feed, I'd move that part to a NoSQL store.” The book's own final design does exactly this.</div>
+
+@topic ch01-scaling | must | Vertical vs horizontal scaling | nav=Scale up vs out
+<div class="callout tip"><span class="ctitle">In one sentence</span>Scaling up (vertical) means a more powerful machine; scaling out (horizontal) means more machines sharing the work.</div>
+<div class="callout analogy"><span class="ctitle">Think of it like this</span>A courier with too many parcels can buy a bigger van or buy more vans. The bigger van is simpler: one driver, one route, nothing to coordinate. But vans only come so big, and when that one van breaks down, nothing gets delivered at all.</div>
+
+<table>
+  <thead><tr><th></th><th>Vertical scaling (“scale up”)</th><th>Horizontal scaling (“scale out”)</th></tr></thead>
+  <tbody>
+    <tr><td><b>What you do</b></td><td>Add more power (CPU, RAM and so on) to your server</td><td>Add more servers to your pool of resources</td></tr>
+    <tr><td><b>Why you'd like it</b></td><td>Simplicity. When traffic is low it is a great option.</td><td>No built-in ceiling, and the pool survives the loss of one server</td></tr>
+    <tr><td><b>Where it hurts</b></td><td>A hard limit: you can't add unlimited CPU and memory to one machine. No failover and no redundancy: if the server goes down, the site goes down with it completely.</td><td>You now need something to spread the traffic, and servers that can be swapped for one another (both are coming up)</td></tr>
+  </tbody>
+</table>
+<p>The book's verdict: because of those limits, horizontal scaling is the more desirable choice for large-scale applications.</p>
+
+<h4>The two failures that push you out</h4>
+<p>In the design so far, users connect to the web server directly. That means:</p>
+<ul>
+  <li>if the web server is <b>offline</b>, users can't reach the site at all;</li>
+  <li>if many users arrive at once and the server hits its <b>load limit</b>, they get slow responses or can't connect.</li>
+</ul>
+<p>A load balancer is the technique that addresses both, and it's the next step.</p>
+<p>This either/or shows up twice in the chapter. Here it is about web servers. It returns at the end for the database, where “scale out” turns into sharding and is much more painful, so the answer there is less one-sided (see <a href="#/ch/ch01/ch01-dbscale">Scaling the database</a>).</p>
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Scaling up is the cheapest thing in engineering time, so I'd do it first while traffic is low. It has a hard ceiling and it leaves a single point of failure, so for the web tier I'll go horizontal early: that's cheap once the servers hold no state.”</div>
+
+@topic ch01-lb | must | Load balancer: one public door, many servers behind it | nav=Load balancer
+<div class="callout tip"><span class="ctitle">In one sentence</span>A load balancer spreads incoming traffic evenly across a set of web servers, so one server can fail, or ten can be added, without users noticing.</div>
+<div class="callout analogy"><span class="ctitle">Think of it like this</span>The host at a restaurant door. Guests only ever talk to the host, who knows which tables are open and seats each party at one of them. Tables can be added or closed off during the evening, and no guest needs to know.</div>
+
+<diagram caption="Figure 1-4 · A load balancer in front of two web servers">
+dns d "DNS\n~mywebsite.com → 88.88.88.1" @0,0
+user u "User\n~web browser · mobile app" @2.4,0
+lb lb "Load balancer" @2.4,1.4
+server s1 "Server 1" @1.5,2.9
+server s2 "Server 2" @3.3,2.9
+u -> d "look up the domain"
+u -> lb "public IP: 88.88.88.1"
+lb -> s1 "private IP: 10.0.0.1"
+lb -> s2 "private IP: 10.0.0.2"
+group s1 s2
+label lw "Web servers\n~on a private network" @4.7,2.9
+</diagram>
+
+<h4>How it works</h4>
+<ul>
+  <li>Users connect to the <b>public IP of the load balancer</b>. DNS now maps the domain to that address (88.88.88.1 in the figure), not to a web server.</li>
+  <li>The web servers are <b>no longer reachable directly</b> by clients. For better security, servers talk to each other over <b>private IPs</b>: addresses that are reachable only between servers in the same network and are unreachable over the internet. The load balancer reaches the web servers through their private IPs (10.0.0.1 and 10.0.0.2). Those come from one of the three ranges reserved for private networks: 10.0.0.0/8, 172.16.0.0/12 and 192.168.0.0/16.</li>
+</ul>
+
+<h4>What the load balancer and the second server buy you</h4>
+<ul>
+  <li><b>Failover.</b> If server 1 goes offline, all traffic is routed to server 2, and the site stays up. You then add a new healthy server to the pool to balance the load again.</li>
+  <li><b>Room to grow.</b> If traffic grows quickly and two servers aren't enough, you add more servers to the pool and the load balancer automatically starts sending requests to them.</li>
+</ul>
+
+<div class="callout"><span class="ctitle">The book stops here; three details an interviewer may probe</span>
+<b>How does it know a server is offline?</b> Health checks: the load balancer keeps probing each server and only routes to the ones that answer. <b>How does it pick a server?</b> Round robin and “least loaded” are the common defaults; the choice rarely matters as long as servers are interchangeable. <b>Isn't the load balancer itself now the single point of failure?</b> Yes, unless you run more than one. Cloud load balancers do this for you (AWS places a load balancer node in every availability zone you enable), and self-hosted setups run a pair: Stack Overflow's 2013 hardware list has two HAProxy load balancers for exactly this reason.</div>
+
+<p>The web tier now looks good. The data tier doesn't: there is still exactly one database, with no failover and no redundancy. Database replication is the common technique for that.</p>
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Clients hit the load balancer's public IP; the web servers sit behind it on private addresses. That gives me failover and horizontal scaling for the web tier. The load balancer itself runs as a redundant pair, and it health-checks the servers so a dead one drops out of rotation automatically.”</div>
+
+@topic ch01-replication | must | Database replication: one primary, many replicas | nav=DB replication
+<div class="callout tip"><span class="ctitle">In one sentence</span>One database (the primary) takes every write and streams its changes to copies (replicas), which serve reads and stand ready to take over if the primary dies.</div>
+<div class="callout analogy"><span class="ctitle">Think of it like this</span>One whiteboard and several photographers. Anyone who wants to change something writes on the single whiteboard (the primary). The photographers (replicas) keep taking pictures of it and hand prints to everyone who only wants to read. Prints are cheap and plentiful, and always a moment out of date.</div>
+
+<p>The book introduces replication with Wikipedia's description: a master/slave relationship between the original (master) and the copies (slaves). Current database documentation says <b>primary</b> and <b>replica</b> (also leader/follower, or primary/standby), and so does this playbook. The mapping is one to one.</p>
+<ul>
+  <li>All data-modifying commands (insert, delete, update) must be sent to the <b>primary</b>.</li>
+  <li>A <b>replica</b> gets copies of the data from the primary and supports only read operations.</li>
+  <li>Most applications read far more than they write, so a system usually has more replicas than primaries.</li>
+</ul>
+<diagram caption="Figure 1-5 · One primary database with three replicas (the book labels them master and slave)">
+servers web "Web servers" @1.6,0
+db p "Primary DB" @0,1.9
+db r1 "Replica DB 1" @2.6,1
+db r2 "Replica DB 2" @2.6,1.9
+db r3 "Replica DB 3" @2.6,2.8
+web -> p "writes" bend=hv from=w to=n accent
+p -> r1 "DB replication"
+p -> r2 "DB replication"
+p -> r3 "DB replication"
+web -> r1 "reads" bend=hvh from=e to=e mid=1.5 lseg=3 ok
+web -> r2 "reads" bend=hvh from=e to=e mid=1.5 lseg=3 ok
+web -> r3 "reads" bend=hvh from=e to=e mid=1.5 lseg=3 ok
+</diagram>
+{{errata:ch01-e-primary}}
+
+<h4>What replication buys you</h4>
+<ul>
+  <li><b>Better performance.</b> All writes and updates happen on the primary, while reads are spread across the replicas, so more queries are processed in parallel.</li>
+  <li><b>Reliability.</b> If one database server is destroyed (the book's examples are a typhoon and an earthquake), the data still exists elsewhere, because it is replicated across multiple locations.</li>
+  <li><b>High availability.</b> With the data in several locations, the site keeps running even when one database is offline: you read the data from another server.</li>
+</ul>
+{{errata:ch01-e-backup}}
+
+<h4>What if a database goes offline?</h4>
+<table>
+  <thead><tr><th>What fails</th><th>What happens</th></tr></thead>
+  <tbody>
+    <tr><td class="nw"><b>The only replica</b></td><td>Reads are directed to the primary temporarily. As soon as the problem is found, a new replica replaces the old one.</td></tr>
+    <tr><td class="nw"><b>One of several replicas</b></td><td>Reads are redirected to the other healthy replicas. A new database server replaces the old one.</td></tr>
+    <tr><td class="nw"><b>The primary</b></td><td>A replica is <b>promoted</b> to be the new primary. All database operations run on it for the time being, and a new replica is added immediately to carry on replication.</td></tr>
+  </tbody>
+</table>
+<p>The book is honest that the last row is harder in production: the promoted replica might not be up to date, and the missing data then has to be recovered by running data recovery scripts. It names two other replication setups that could help, <b>multi-master</b> and <b>circular replication</b>, calls them more complicated and leaves them out of scope. Multi-primary gets its turn in <a href="#/ch/ch01/ch01-whatif">What if the interviewer said otherwise?</a></p>
+
+<div class="callout warn"><span class="ctitle">Watch out: replicas lag</span>Replication is normally asynchronous: the primary confirms the write first and ships it to the replicas a moment later (PostgreSQL's manual puts the usual delay at under a second). In that moment a user can save a change, reload the page, get served by a replica and see the old value. The standard fix is “read your own writes”: for a short while after a user writes, send that user's reads to the primary.</div>
+
+<h4>The design so far</h4>
+<diagram caption="Figure 1-6 · The design with a load balancer and database replication">
+user u "User\n~web browser · mobile app" @1.5,0
+dns d "DNS" @3.9,0
+lb lb "Load balancer" @1.5,1.3
+server s1 "Server 1" @0.6,2.5
+server s2 "Server 2" @2.4,2.5
+db p "Primary DB" @0.6,4.1
+db r "Replica DB" @2.4,4.1
+u -> d "www.mysite.com" shift=-11
+d -> u "IP address" shift=-11
+u -> lb "www.mysite.com · api.mysite.com"
+lb -> s1
+lb -> s2
+s1 -> p "write" accent
+s2 -> p accent
+s1 -> r ok
+s2 -> r "read" ok
+p -> r "replicate"
+group s1 s2
+group p r
+label lw "Web tier" @3.5,2.5
+label ld "Data tier" @3.5,4.1
+</diagram>
+<p>(The book's drawing has a two-headed “replicate” arrow. Changes flow one way, from the primary to the replica, so that is how it is drawn here.)</p>
+<ol class="flow">
+  <li>The user gets the IP address of the load balancer from DNS.</li>
+  <li>The user connects to the load balancer with this IP address.</li>
+  <li>The HTTP request is routed to either Server 1 or Server 2.</li>
+  <li>A web server reads user data from a replica database.</li>
+  <li>A web server routes any data-modifying operation (write, update, delete) to the primary database.</li>
+</ol>
+<p>The web and data tiers are now in decent shape. Next up is load and response time, which improve by adding a cache layer and by moving static content (JavaScript, CSS, image and video files) to a content delivery network.</p>
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Writes go to one primary; reads fan out over replicas, which also give me a hot standby. Replication is asynchronous, so I'll name two consequences up front: replicas can serve slightly stale data, and a failover can lose the last few writes unless I pay for synchronous replication.” Naming the lag before the interviewer does is what makes this a senior answer.</div>
+
+@topic ch01-cache | must | Cache tier: keep the answers you just worked out | nav=Cache tier
+<div class="callout tip"><span class="ctitle">In one sentence</span>A cache is a temporary store, held in memory, for the results of expensive or frequently repeated lookups, so the next request for the same thing never reaches the database.</div>
+<div class="callout analogy"><span class="ctitle">Think of it like this</span>A chef's prep counter. The ingredients you reach for all evening sit chopped on the counter (memory); everything else is in the walk-in fridge (the database). The counter is small, and what sits on it goes off. Those are the two problems of every cache: what to throw out when it's full, and how long an item stays good.</div>
+
+<p>Every time a web page loads, one or more database calls run to fetch its data, and calling the database over and over hurts application performance. A cache mitigates that. The <b>cache tier</b> is a temporary data store layer, much faster than the database, and giving it a tier of its own has three benefits: better system performance, less load on the database, and the ability to scale the cache tier independently.</p>
+
+<h4>How a request uses the cache</h4>
+<diagram caption="Figure 1-7 (corrected) · Cache-aside: the web server talks to the cache and to the database; the cache and the database never talk to each other" cellw="160">
+cache c "Cache" @0,0 h=84
+server web "Web server" @2.4,0 w=120 h=84
+db d "Database" @4.9,0
+web <-> c "1. get the key\n~hit: return the data, done" shift=24
+web -> c "3. store the result, with a TTL" shift=-26
+web <-> d "2. on a miss, query the database"
+</diagram>
+<ol class="flow">
+  <li>A request arrives. The web server first checks whether the cache has the response.</li>
+  <li><b>Hit:</b> the data is there. Send it back to the client; the database is never touched.</li>
+  <li><b>Miss:</b> the web server queries the database, <b>stores the response in the cache</b>, and sends it back to the client.</li>
+</ol>
+<p>This strategy is called <b>cache-aside</b> (or lazy loading): the cache sits beside the database, and the application is the one that talks to both.</p>
+{{errata:ch01-e-cacheaside}}
+
+<p>Talking to a cache server is simple, because most cache servers provide APIs for the common programming languages. The book shows typical Memcached calls:</p>
+<pre><code>SECONDS = 1
+cache.set('myKey', 'hi there', 3600 * SECONDS)   # keep the value for one hour
+cache.get('myKey')                               # read it back</code></pre>
+
+<h4>The other strategies: who talks to the database?</h4>
+<p>The book says other caching strategies are available, depending on the data type, size and access patterns, and points to a reference. Interviewers ask about them, so here they are side by side:</p>
+<table>
+  <thead><tr><th>Strategy</th><th>On a read</th><th>On a write</th><th>What to remember</th></tr></thead>
+  <tbody>
+    <tr><td><b>Cache-aside</b> (lazy loading)<br>the chapter's design</td><td>The app asks the cache; on a miss the <i>app</i> reads the database and fills the cache.</td><td>The app writes the database, then deletes (or updates) the cached key.</td><td>Survives a cache outage, because the app can still reach the database. Data may be stale until the TTL runs out or the key is deleted.</td></tr>
+    <tr><td><b>Read-through</b></td><td>The app asks the cache; on a miss the <i>cache</i> loads the data from the database.</td><td>(Paired with one of the two write strategies below.)</td><td>Simpler application code. The cache needs a loader, and its data model has to mirror the database's.</td></tr>
+    <tr><td><b>Write-through</b></td><td>(Usually paired with read-through.)</td><td>The app writes to the cache; the cache writes to the database <i>synchronously</i>.</td><td>The cache is never stale, but every write pays for two writes.</td></tr>
+    <tr><td><b>Write-behind</b> (write-back)</td><td>(Usually paired with read-through.)</td><td>The app writes to the cache, which acknowledges at once and writes to the database <i>later</i>.</td><td>Fast writes. A cache crash can lose writes the database never saw.</td></tr>
+  </tbody>
+</table>
+<diagram caption="For contrast (not a figure from the book) · Real read-through: the application only talks to the cache, and the cache loads from the database" cellw="160">
+server web "Web server" @0,0 w=120
+cache c "Cache + loader\n~a library or the cache provider" @2.2,0
+db d "Database" @4.9,0
+web <-> c "get the key"
+c <-> d "on a miss, the cache loads it"
+</diagram>
+<p>Vendors use these names loosely (the ElastiCache guide, for instance, calls it write-through when your <i>application</i> updates the cache on every database write). The question that cuts through the naming is always the same: <b>who talks to the database, the application or the cache?</b></p>
+
+<div class="callout"><span class="ctitle">Real world</span>Facebook's memcache paper, which the book cites, describes exactly cache-aside; its phrase is “demand-filled look-aside cache”. On a write, the web server updates the database and then <i>deletes</i> the key from the cache. That is deliberate: deletes are idempotent, so a repeated or reordered delete does no harm, whereas two racing “set” calls can leave the older value in the cache.</div>
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“I'll use cache-aside: read from the cache, fall back to the database on a miss, and populate the cache with a TTL. On writes I update the database and delete the key. The cache is an optimisation, so if it is down the site gets slower, not broken.”</div>
+
+@topic ch01-cache-ops | must | Five things to get right when you use a cache | nav=Cache considerations
+<p>A cache is easy to add and easy to get subtly wrong. The book lists five considerations; each one is a question an interviewer can ask the moment you draw the cache box.</p>
+
+<h4>1. Decide when to use a cache</h4>
+<p>Use it when data is <b>read frequently but modified infrequently</b>. Cached data lives in volatile memory, so a cache server is not the place for anything you can't afford to lose: if a cache server restarts, all the data in its memory is gone. Important data belongs in a persistent data store.</p>
+
+<h4>2. Expiration policy</h4>
+<p>Have one. Once cached data has expired it is removed from the cache; with no expiration policy it stays in memory permanently. Picking the time-to-live (TTL) is a balance:</p>
+<ul>
+  <li><b>Too short</b>, and the system reloads data from the database too often.</li>
+  <li><b>Too long</b>, and the data can become stale.</li>
+</ul>
+
+<h4>3. Consistency</h4>
+<p>This means keeping the data store and the cache in sync. They drift apart because a write to the data store and a write to the cache are <b>not a single transaction</b>: one can succeed while the other fails, or two updates can interleave. Scaling across multiple regions makes it harder still. For the details the book points to “Scaling Memcache at Facebook”.</p>
+
+<h4>4. Mitigating failures</h4>
+<p>A single cache server is a potential <b>single point of failure (SPOF)</b>. The book quotes Wikipedia's definition: a part of a system that, if it fails, will stop the entire system from working.</p>
+<diagram caption="Figure 1-8 · A single point of failure: every client reaches the application server through one router">
+client c1 "Desktop" @0,0
+client c2 "Desktop" @0,1
+client c3 "Laptop\n~over Wi-Fi" @0,2
+box rt "Router\n~single point of failure" @2,1 bad
+server app "Application server" @4,1
+c1 -- rt
+c2 -- rt
+c3 -- rt
+rt -- app
+</diagram>
+<ul>
+  <li>Run <b>multiple cache servers across different data centers</b>, so no single one can take the cache away.</li>
+  <li><b>Overprovision the required memory</b> by a certain percentage. That gives you a buffer as memory usage grows.</li>
+</ul>
+
+<h4>5. Eviction policy</h4>
+<p>Once the cache is full, a request to add an item may cause existing items to be removed. That is <b>cache eviction</b>.</p>
+<table>
+  <thead><tr><th>Policy</th><th>Throws out</th><th>Fits</th></tr></thead>
+  <tbody>
+    <tr><td><b>LRU</b> (least recently used)</td><td>The item nobody has touched for the longest time</td><td>The most popular policy, and the usual default: recently used data tends to be used again.</td></tr>
+    <tr><td><b>LFU</b> (least frequently used)</td><td>The item with the fewest accesses</td><td>Workloads where a stable set of items stays popular for a long time.</td></tr>
+    <tr><td><b>FIFO</b> (first in, first out)</td><td>The item that was inserted first, used or not</td><td>The simplest to build; fine when value fades with age.</td></tr>
+  </tbody>
+</table>
+<p>(The book names the three policies and says the other two “can be adopted to satisfy different use cases”; the “fits” column is this playbook's addition.)</p>
+
+<div class="callout warn"><span class="ctitle">Expiry and eviction are not the same thing</span>Expiry removes an entry because it is <i>old</i>: your TTL said so. Eviction removes an entry because the cache is <i>full</i>: your memory budget said so. A cache with TTLs but too little memory still evicts live data, and a cache with lots of memory but no TTLs serves stale data forever. You have to set both.</div>
+<div class="callout"><span class="ctitle">Beyond the book: the two classic cache accidents</span>
+<b>Stampede.</b> A hot key expires, a few hundred requests miss at the same instant, and all of them run the same expensive query. Facebook's fix was a <i>lease</i>: the first client to miss gets a token that entitles it to refill the key, and the others are told to wait briefly and retry. On a set of stampede-prone keys this cut the peak database query rate from 17,000 to 1,300 per second. Cheaper versions of the same idea: let one request rebuild while the rest wait, and add random jitter to TTLs so keys cached together don't expire together.
+<b>Cold cache.</b> A cache node dies and its share of the reads lands on the database. Facebook keeps a small spare pool (they call it Gutter, about 1% of the memcached servers in a cluster) that takes over for failed servers.</div>
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“For the cache I'll state five things: what goes in it (read-heavy, rarely changing data), the TTL, how writes invalidate it, how it fails (several nodes, spare memory), and the eviction policy, LRU unless there's a reason.” Five short sentences, and the cache box is no longer a hand-wave.</div>
+
+@topic ch01-cdn | must | Content delivery network (CDN) | nav=CDN
+<div class="callout tip"><span class="ctitle">In one sentence</span>A CDN is a network of geographically dispersed servers that cache your static content (images, videos, CSS, JavaScript files) and deliver it from a location close to each user.</div>
+<div class="callout analogy"><span class="ctitle">Think of it like this</span>Regional warehouses. The factory (your origin) is in one city. Popular items are stocked in warehouses near the customers, so a delivery takes a day and not a week. A warehouse orders from the factory only the first time somebody asks for an item, and re-orders when its stock is past its date.</div>
+
+<p>At a high level: when a user visits the site, the CDN server closest to that user delivers the static content. Distance is the whole story: the further users are from the CDN servers, the slower the site loads. If the CDN servers are in San Francisco, users in Los Angeles get content faster than users in Europe.</p>
+<diagram caption="Figure 1-9 · Why a CDN helps: the origin is 120 ms away, the nearest CDN server only 40 ms">
+client a "Client" @0,0
+client b "Client" @0,1.4
+cdn c "CDN\n~holds a copy of IMG" @2,1.4
+server o "Origin\n~has IMG" @4.3,0
+a -> o "120 ms" warn
+b -> c "40 ms" ok
+c --> o "copy fetched from the origin" muted
+</diagram>
+<div class="callout"><span class="ctitle">What about dynamic content?</span>The book sets it aside. Caching HTML pages based on the request path, query strings, cookies and request headers is, in its words, a relatively new concept and beyond its scope (its pointer for further reading is Amazon CloudFront's dynamic content page). Everything in this topic is about static content.</div>
+
+<h4>The CDN workflow</h4>
+<diagram type="seq" caption="Figure 1-10 · CDN workflow: the first request fills the CDN's cache, the second is served from it">
+actors: User A | User B | CDN | Origin server
+User A -> CDN: 1. get image.png
+CDN -> Origin server: 2. not in CDN: get image.png
+Origin server --> CDN: 3. image.png (store it in the CDN)
+CDN --> User A: 4. return image.png
+User B -> CDN: 5. get image.png
+CDN --> User B: 6. return image.png
+</diagram>
+<ol>
+  <li>User A tries to get <code>image.png</code> using an image URL. The URL's domain is provided by the CDN provider. The book's two sample URLs are <code>https://mysite.cloudfront.net/logo.jpg</code> (Amazon CloudFront) and <code>https://mysite.akamai.com/image-manager/img/logo.jpg</code> (Akamai).</li>
+  <li>If the CDN server does not have <code>image.png</code> in its cache, it requests the file from the <b>origin</b>, which can be a web server or online storage such as Amazon S3.</li>
+  <li>The origin returns <code>image.png</code> to the CDN server, together with response headers that say how long the image may be cached: its time-to-live (TTL).</li>
+  <li>The CDN caches the image and returns it to User A. The image stays cached in the CDN until the TTL expires.</li>
+  <li>User B sends a request for the same image.</li>
+  <li>The image is returned from the cache, as long as the TTL has not expired.</li>
+</ol>
+{{errata:ch01-e-ttl}}
+<p>So step 3 looks like this on the wire. Browsers may keep the file for five minutes, shared caches such as the CDN for a day:</p>
+<pre><code>HTTP/1.1 200 OK
+Content-Type: image/png
+Cache-Control: max-age=300, s-maxage=86400</code></pre>
+
+<h4>Four things to think about when you use a CDN</h4>
+<ul>
+  <li><b>Cost.</b> CDNs are run by third-party providers, and you are charged for data transferred in and out of the CDN. Caching assets that are rarely used brings no significant benefit, so consider moving them out of the CDN.</li>
+  <li><b>Setting an appropriate cache expiry.</b> For time-sensitive content the expiry time matters. Too long, and the content may no longer be fresh. Too short, and the CDN keeps reloading the content from the origin servers.</li>
+  <li><b>CDN fallback.</b> Think about how your site copes with a CDN failure. If there is a temporary CDN outage, clients should be able to detect the problem and request resources from the origin.</li>
+  <li><b>Invalidating files.</b> You can remove a file from the CDN before it expires in one of two ways: invalidate the object through the APIs the CDN vendor provides, or use <b>object versioning</b> to serve a different version of the object, for example by adding a version number to the query string: <code>image.png?v=2</code>.</li>
+</ul>
+<div class="callout"><span class="ctitle">In practice: put the version in the file name</span>Versioning beats invalidation for anything you deploy: a new URL is a new object, so nobody can be handed a stale copy. Two refinements. Put the version in the <i>file name</i> (<code>image_2.png</code>, <code>app.3f9a1c.js</code>), not in the query string. CloudFront's guide recommends exactly that, and a CDN that is set up not to forward query strings won't cache on them either, so <code>?v=1</code> and <code>?v=2</code> would be the same object. And once every version has its own name, those files can carry a very long <code>max-age</code>.</div>
+
+<h4>The design so far</h4>
+<diagram caption="Figure 1-11 · The design after adding a CDN (①) and a cache (②)" cellw="150">
+dns d "DNS" @0,0
+user u "User\n~web browser · mobile app" @2,0
+cdn c "① CDN\n~static assets" @4.3,0
+lb lb "Load balancer" @2,1.3
+server s1 "Server 1" @1.1,2.5
+server s2 "Server 2" @2.9,2.5
+db p "Primary DB" @1.1,4.1
+db r "Replica DB" @2.9,4.1
+cache ca "② Cache" @4.8,4.1
+u -> d
+u -> c
+u -> lb "www.mysite.com · api.mysite.com"
+lb -> s1
+lb -> s2
+s1 -> p "write"
+s2 -> p
+s1 --> r
+s2 --> r "read" lpos=0.72
+s1 -> ca ok
+s2 -> ca ok
+p -> r "replicate"
+group s1 s2
+group p r
+label lw "Web tier" @-0.1,2.5
+label ld "Data tier" @-0.1,4.1
+</diagram>
+<ol>
+  <li>Static assets (JS, CSS, images and so on) are no longer served by the web servers. They are fetched from the CDN for better performance.</li>
+  <li>The database load is lightened by caching data.</li>
+</ol>
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Static assets go to a CDN: the first request for a file pulls it from the origin, later ones are served from the edge until <code>Cache-Control</code> says it's stale. I'll version file names so a deploy never needs an invalidation, and the site should still work, more slowly, if the CDN is down.”</div>
+
+@topic ch01-stateless | must | Stateless web tier | nav=Stateless web tier
+<div class="callout tip"><span class="ctitle">In one sentence</span>Move session state out of the web servers into a shared data store, so any server can handle any request; that is what makes it safe to add and remove web servers automatically.</div>
+<div class="callout analogy"><span class="ctitle">Think of it like this</span>A bank where your file sits in one teller's desk drawer. You must queue for that teller, and if she is off sick, nobody can help you. Now a bank where every teller opens your file from the central system: walk up to any window. Opening or closing a window no longer strands anybody.</div>
+
+<p>To scale the web tier horizontally, state (user session data, for instance) has to leave the web tier. A good practice, in the book's words, is to store session data in persistent storage such as a relational database or NoSQL, where each web server in the cluster can access it. That arrangement is called a <b>stateless web tier</b>.</p>
+
+<h4>Stateful architecture</h4>
+<p>A <b>stateful</b> server remembers client data (state) from one request to the next. A <b>stateless</b> server keeps no state information.</p>
+<diagram caption="Figure 1-12 · Stateful architecture: each server holds the session data of “its” users" cellw="200">
+user a "User A" @0,0
+user b "User B" @1.15,0
+user c "User C" @2.3,0
+server s1 "Server 1\n~session data for User A\n~profile image for User A" @0,1.5
+server s2 "Server 2\n~session data for User B\n~profile image for User B" @1.15,1.5
+server s3 "Server 3\n~session data for User C\n~profile image for User C" @2.3,1.5
+a -> s1 "http request"
+b -> s2 "http request"
+c -> s3 "http request"
+</diagram>
+<p>User A's session data and profile image are stored on Server 1. To authenticate User A, HTTP requests <i>must</i> be routed to Server 1. If a request lands on Server 2, authentication fails, because Server 2 doesn't have User A's session data. In the same way every request from User B must go to Server 2, and every request from User C to Server 3.</p>
+<p>So the issue is that every request from the same client has to reach the same server. Most load balancers can do this with <b>sticky sessions</b>, but that adds overhead, makes adding or removing servers much more difficult, and makes server failures hard to handle.</p>
+
+<h4>Stateless architecture</h4>
+<diagram caption="Figure 1-13 · Stateless architecture: any web server can take any request, because the state lives in shared storage">
+user a "User A" @0,0
+user b "User B" @1.5,0
+user c "User C" @3,0
+servers web "Web servers" @1.5,1.5
+store s "Shared storage\n~state data" @1.5,3
+a -> web "http request"
+b -> web "http request"
+c -> web "http request"
+web -> s "fetch state"
+</diagram>
+<p>HTTP requests from users can be sent to <i>any</i> web server, which fetches the state from a shared data store. State is kept out of the web servers. The book's summary of the result: a stateless system is simpler, more robust and scalable.</p>
+<div class="callout warn"><span class="ctitle">“Stateless” doesn't mean there is no state</span>The state still exists; it has moved to one well-known place that is built to hold it. That's the whole trick, and it's worth saying out loud, because the follow-up question is always “so where did the session go, and what happens when <i>that</i> fails?”</div>
+
+<h4>The design so far</h4>
+<diagram caption="Figure 1-14 · Stateless web tier: session data moves to a shared NoSQL store, and the web tier auto-scales (①)" cellw="150">
+dns d "DNS" @0,0
+user u "User\n~web browser · mobile app" @2.3,0
+cdn c "CDN" @4.6,0
+lb lb "Load balancer" @2.3,1.3
+servers web "Server 1 … Server 4\n~① auto scale" @2.3,2.6
+db r1 "Replica DB" @0,4.2
+db p "Primary DB" @1.4,4.2
+db r2 "Replica DB" @2.8,4.2
+cache ca "Cache" @4.1,4.2
+store n "NoSQL\n~session data" @5.3,4.2
+u -> d
+u -> c
+u -> lb "www.mysite.com · api.mysite.com"
+lb -> web
+web --> r1
+web -> p
+web --> r2
+web -> ca ok
+web -> n accent
+p -> r1 "replicate"
+p -> r2 "replicate"
+group r1 p r2
+</diagram>
+<ul>
+  <li>The session data moves out of the web tier into a persistent data store. That shared store could be a relational database, Memcached/Redis, NoSQL and so on. The book picks a <b>NoSQL</b> data store because it is easy to scale.</li>
+  <li><b>Autoscaling</b> means adding or removing web servers automatically based on the traffic load. With the state out of the web servers, auto-scaling the web tier is easy: servers are added or removed as load changes (the ① in the figure).</li>
+</ul>
+<div class="callout"><span class="ctitle">Two things the figure leaves open</span>
+<b>“Persistent”?</b> The book says persistent storage and then lists Memcached, which keeps everything in memory. The property that matters is <i>shared</i>: every web server can reach it. How durable it needs to be depends on whether logging everybody out after a store failure is acceptable for your product.
+<b>The profile image.</b> Figure 1-12 also keeps User A's profile image on Server 1. The book only moves the session data, but uploaded files have the same problem: they belong in shared object storage (the S3-style origin from the CDN section), not on a web server's local disk.</div>
+<p>The site keeps growing and now attracts a significant number of users internationally. To improve availability and give a better experience across wider geographical areas, the next step is more than one data center.</p>
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“The web servers keep no session state; it lives in a shared store keyed by session ID. Any server can take any request, so the load balancer needs no stickiness, a dead server costs nobody their login, and I can auto-scale on CPU or request rate.”</div>
+
+@topic ch01-dc | must | Multiple data centers | nav=Data centers
+<div class="callout tip"><span class="ctitle">In one sentence</span>Run the full stack in two (or more) data centers, send each user to the closest one, and send everybody to the survivor when one goes dark.</div>
+<div class="callout analogy"><span class="ctitle">Think of it like this</span>Two branches of the same shop in different towns. Customers walk into whichever is nearer. If one branch floods, its customers drive to the other, which only helps if the other branch has the same stock on its shelves and enough staff for double the crowd.</div>
+
+<diagram caption="Figure 1-15 (corrected) · Two data centers: geoDNS sends each user to the closer one" cellw="150">
+dns d "geoDNS" @0.3,0
+user u "User\n~web browser · mobile app" @2.6,0
+cdn c "CDN" @4.9,0
+lb lb1 "Load balancer" @1,1.5
+lb lb2 "Load balancer" @4.2,1.5
+servers w1 "Web servers" @1,2.6
+servers w2 "Web servers" @4.2,2.6
+db d1 "Databases" @0.35,4
+cache c1 "Caches" @1.65,4
+db d2 "Databases" @3.55,4
+cache c2 "Caches" @4.85,4
+store n "NoSQL" @2.6,3.3
+u -> d "which IP for mysite.com?"
+u -> c
+u -> lb1 "geo-routed: x%"
+u -> lb2 "geo-routed: (100 − x)%"
+lb1 -> w1
+lb2 -> w2
+w1 -> d1
+w1 -> c1 ok
+w2 -> d2
+w2 -> c2 ok
+w1 -> n accent
+w2 -> n accent
+label n1 "DC1 · US-East" @1,4.8 bold
+label n2 "DC2 · US-West" @4.2,4.8 bold
+group lb1 w1 d1 c1 n1
+group lb2 w2 d2 c2 n2
+</diagram>
+<p>In normal operation users are <b>geoDNS-routed</b> (also called geo-routed) to the closest data center, with a traffic split of <i>x</i>% in US-East and (100 − <i>x</i>)% in US-West. <b>geoDNS</b> is a DNS service that resolves a domain name to an IP address based on the location of the user.</p>
+{{errata:ch01-e-geolb}}
+<p>If a data center has a significant outage, all traffic is directed to a healthy data center. Below, data center 2 (US-West) is offline and 100% of the traffic is routed to data center 1 (US-East).</p>
+<diagram caption="Figure 1-16 (corrected) · Failover: DC2 is offline, so 100% of the traffic goes to DC1" cellw="150">
+dns d "geoDNS" @0.3,0
+user u "User\n~web browser · mobile app" @2.6,0
+cdn c "CDN" @4.9,0
+lb lb1 "Load balancer" @1,1.5
+lb lb2 "Load balancer" @4.2,1.5 dim
+servers w1 "Web servers" @1,2.6
+servers w2 "Web servers" @4.2,2.6 dim
+db d1 "Databases" @0.35,4
+cache c1 "Caches" @1.65,4
+db d2 "Databases" @3.55,4 dim
+cache c2 "Caches" @4.85,4 dim
+store n "NoSQL" @2.6,3.3
+u -> d "which IP for mysite.com?"
+u -> c
+u -> lb1 "100% of traffic"
+u --> lb2 "✕ offline" bad
+lb1 -> w1
+lb2 -> w2 muted
+w1 -> d1
+w1 -> c1 ok
+w2 -> d2 muted
+w2 -> c2 muted
+w1 -> n accent
+w2 --> n muted
+label n1 "DC1 · US-East" @1,4.8 bold
+label n2 "DC2 · US-West (offline)" @4.2,4.8 dim
+group lb1 w1 d1 c1 n1
+group lb2 w2 d2 c2 n2 dim
+</diagram>
+
+<h4>Three challenges the book lists</h4>
+<ul>
+  <li><b>Traffic redirection.</b> You need effective tools to direct traffic to the correct data center. GeoDNS can direct traffic to the nearest data center depending on where a user is located.</li>
+  <li><b>Data synchronization.</b> Users from different regions could be using different local databases or caches. In a failover, traffic might be routed to a data center where the data is unavailable. A common strategy is to replicate data across multiple data centers; the book's pointer is Netflix's write-up of its asynchronous multi-data-center replication.</li>
+  <li><b>Test and deployment.</b> With a multi-data-center setup it is important to test your website or application at different locations. Automated deployment tools are vital to keep services consistent across all the data centers.</li>
+</ul>
+
+<div class="callout"><span class="ctitle">Beyond the book: what decides whether the failover in Figure 1-16 actually works</span>
+<b>Capacity.</b> If each data center normally runs at 70% and one disappears, the survivor is asked for 140%. Either run each one below half, or scale out very quickly and shed non-essential work.
+<b>DNS is cached.</b> Every DNS answer carries its own TTL, and resolvers keep handing out the old address until it runs out, so a DNS-driven failover takes effect over minutes, not instantly. Also, geoDNS usually judges location by the address of the user's DNS resolver, which is not always near the user.
+<b>The data may be behind.</b> Replication between data centers is asynchronous, so the surviving site can be missing the last writes of the failed one: the same problem as promoting a lagging replica, at continental scale.
+Netflix's 2013 post describes how they handled it: data replicated asynchronously in both directions between regions, caches replicated as well, and regular drills that take a whole region out of service.</div>
+<p>To scale further, the components of the system have to be decoupled so they can be scaled independently. A message queue is a key strategy that many real-world distributed systems use for exactly that.</p>
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Two data centers, each with a full stack and its own load balancer. GeoDNS sends users to the nearer one, and health checks pull a failed site out of DNS. The hard part is the data: I replicate across sites asynchronously, so I accept that a failover can lose or delay the last few writes, and I size each site to carry the full load.”</div>
+
+@topic ch01-mq | must | Message queue: decouple with a buffer | nav=Message queue
+<div class="callout tip"><span class="ctitle">In one sentence</span>A message queue is a buffer between services: producers drop messages in, consumers pick them up when they can, and neither side has to be up, or fast, at the same moment as the other.</div>
+<div class="callout analogy"><span class="ctitle">Think of it like this</span>The order rail in a diner kitchen. Waiters clip tickets to the rail and go straight back to the floor; cooks pull a ticket whenever a burner is free. A lunch rush makes the rail longer, not the waiters slower. And if tickets keep piling up, you put on another cook.</div>
+
+<p>The book defines a message queue as a durable component that supports asynchronous communication. It serves as a buffer and distributes asynchronous requests. The basic architecture is simple:</p>
+<ul>
+  <li>Input services, called <b>producers</b> or <b>publishers</b>, create messages and publish them to a message queue.</li>
+  <li>Other services or servers, called <b>consumers</b> or <b>subscribers</b>, connect to the queue and perform the actions defined by the messages.</li>
+</ul>
+<diagram caption="Figure 1-17 · The message queue model: producers publish, consumers subscribe and consume">
+box p "Producer" @0,0
+queue q "Message queue" @2,0
+box c "Consumer" @4,0
+p -> q "publish"
+q -> c "consume" shift=-11
+c --> q "subscribe" shift=-11
+</diagram>
+{{errata:ch01-e-mq}}
+
+<h4>Why decoupling matters</h4>
+<p>Decoupling is what makes the message queue a preferred architecture for building a scalable and reliable application:</p>
+<ul>
+  <li>The producer can post a message to the queue when the consumer is unavailable to process it.</li>
+  <li>The consumer can read messages from the queue even when the producer is unavailable.</li>
+</ul>
+
+<h4>Tiny example: photo processing</h4>
+<p>Your application supports photo customization: cropping, sharpening, blurring and so on. Those tasks take time to complete, so you don't want a web request to wait for them.</p>
+<diagram caption="Figure 1-18 · Photo processing through a queue: web servers publish jobs, workers consume them">
+servers web "Web servers\n~producer" @0,0
+queue q "Queue for photo processing" @2.1,0
+workers w "Photo processing workers\n~consumer" @4.4,0
+web -> q "publish"
+q -> w "consume"
+</diagram>
+<ol class="flow">
+  <li>Web servers publish photo processing jobs to the message queue.</li>
+  <li>Photo processing workers pick up jobs from the queue and perform the customization tasks asynchronously.</li>
+  <li>The producer and the consumer scale independently. When the queue becomes large, add more workers to reduce the processing time. If the queue is empty most of the time, reduce the number of workers.</li>
+</ol>
+
+<div class="callout"><span class="ctitle">Beyond the book: two things a queue changes for your code</span>
+<b>The user no longer gets the result in the response.</b> The web server answers “accepted”, and the client learns about completion later (by polling, or through a notification).
+<b>Messages can arrive twice.</b> Most queues promise at-least-once delivery (that's the wording for Amazon SQS standard queues), because a worker can crash after doing the work and before acknowledging it. So make the consumer idempotent: processing the same job twice must be harmless.</div>
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Anything slow that the user doesn't need in the response goes onto a queue. The web tier stays fast, the workers scale on queue depth, and if the workers are down the jobs wait instead of failing. The consumers are idempotent because delivery is at-least-once.”</div>
+
+@topic ch01-ops | good | Logging, metrics, automation | nav=Logs, metrics, automation
+<div class="callout tip"><span class="ctitle">In one sentence</span>On a few servers these tools are a nice-to-have; once the site serves a large business, you can't run it without seeing what it is doing (logs, metrics) or change it safely by hand (automation).</div>
+
+<p>The book's framing: for a small website on a few servers, logging, metrics and automation support are good practices but not a necessity. Now that the site has grown to serve a large business, investing in them is essential.</p>
+
+<h4>Logging</h4>
+<p>Monitoring error logs matters because it helps you identify errors and problems in the system. You can monitor error logs per server, or use tools to aggregate them into a centralized service for easy search and viewing. With dozens of servers, only the second option is practical.</p>
+
+<h4>Metrics</h4>
+<p>Collecting different types of metrics helps you gain business insights and understand the health of the system. The book names three levels:</p>
+<table>
+  <thead><tr><th>Level</th><th>The book's examples</th><th>The question it answers</th></tr></thead>
+  <tbody>
+    <tr><td><b>Host level</b></td><td>CPU, memory, disk I/O</td><td>Is this machine healthy?</td></tr>
+    <tr><td><b>Aggregated level</b></td><td>The performance of the entire database tier, cache tier and so on</td><td>Is this tier healthy?</td></tr>
+    <tr><td><b>Key business metrics</b></td><td>Daily active users, retention, revenue</td><td>Is the product healthy?</td></tr>
+  </tbody>
+</table>
+
+<h4>Automation</h4>
+<p>When a system gets big and complex, you need to build or adopt automation tools to improve productivity. <b>Continuous integration</b> is a good practice: each code check-in is verified through automation, so teams detect problems early. Automating the build, test and deploy process as well can improve developer productivity significantly.</p>
+
+<h4>The design so far</h4>
+<p>Because of space constraints, the book's figure shows only one data center.</p>
+<diagram caption="Figure 1-19 · The design with a message queue (①) and operational tools (②); only one data center is shown" cellw="150">
+dns d "DNS" @0,0
+user u "User\n~web browser · mobile app" @2.3,0
+cdn c "CDN" @4.6,0
+lb lb "Load balancer" @2.3,1.3
+servers web "Web servers" @1.2,2.6
+queue q "① Message queue" @3.4,2.6
+db dbs "Databases" @0.4,4.1
+cache ca "Caches" @1.9,4.1
+workers w "Workers" @3.4,4.1
+store n "NoSQL" @5.3,4.1
+note all "every component in DC1" @1.9,5
+box tools "② Tools\n~logging · metrics · monitoring · automation" @1.9,6.1
+u -> d
+u -> c
+u -> lb "www.mysite.com · api.mysite.com"
+lb -> web
+web -> q
+q -> w
+web -> dbs
+web -> ca ok
+web -> n accent
+tools -> all
+group "DC1" web q dbs ca w all
+</diagram>
+<ol>
+  <li>The design includes a <b>message queue</b>, which makes the system more loosely coupled and more resilient to failure.</li>
+  <li><b>Logging, monitoring, metrics and automation</b> tools are included.</li>
+</ol>
+<p>As the data grows every day, the database gets more and more overloaded. It is time to scale the data tier.</p>
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“I'd aggregate logs centrally, collect metrics at three levels (host, tier, business) and alert on what users feel: error rate and latency. Builds, tests and deploys are automated, so the same change reaches every server and every data center the same way.” One or two sentences is enough; interviewers mostly check that you remembered operations exist.</div>
+
+@topic ch01-dbscale | must | Scaling the database: up, or out? | nav=DB: up or out
+<div class="callout tip"><span class="ctitle">In one sentence</span>The database faces the same choice the web tier did, a bigger machine or more machines, but scaling out is far more painful for data, so you squeeze the single machine for much longer.</div>
+
+<p>There are two broad approaches to database scaling: vertical and horizontal.</p>
+
+<h4>Vertical scaling</h4>
+<p>Scaling up means adding more power (CPU, RAM, disk and so on) to an existing machine, and database servers can be very powerful indeed. The book offers two data points: you can rent a server with 24 TB of RAM, and stackoverflow.com in 2013 had over 10 million monthly unique visitors with only one primary database.</p>
+{{errata:ch01-e-rds}}
+<div class="callout"><span class="ctitle">Real world: the numbers behind the Stack Overflow sentence</span>The 2013 post the book cites is worth knowing. On one ordinary weekday the whole Stack Exchange network handled 148 million HTTP requests (36 million page loads) and 334 million SQL queries with 11 web servers and 4 SQL Servers. Each SQL Server had 384 GB of memory and 1.8 TB of SSD: the database fitted in RAM. Stripped of redundancy, the author reckoned, two SQL Servers would do: one for Stack Overflow, one for everything else. That is a 2013 snapshot, not their setup today, but the lesson holds: a well-tuned single primary goes much further than most people guess.</div>
+<p>Vertical scaling still comes with serious drawbacks:</p>
+<ul>
+  <li><b>Hardware limits.</b> You can add more CPU, RAM and so on to the database server, but only up to a point. With a large user base, a single server is not enough.</li>
+  <li><b>Greater risk of a single point of failure.</b></li>
+  <li><b>Cost.</b> The overall cost of vertical scaling is high. Powerful servers are much more expensive.</li>
+</ul>
+
+<h4>Horizontal scaling</h4>
+<p>Scaling out means adding more servers. The book's picture of the two options:</p>
+<diagram caption="Figure 1-20 · Vertical scaling (a bigger machine) vs horizontal scaling (more machines)" cellw="112" cellh="64">
+server v3 "Biggest" @0,0 w=124 h=74
+server v2 "Bigger" @0,1.45 w=92 h=52
+server v1 "Server" @0,2.6 w=66 h=36
+v1 -> v2
+v2 -> v3
+label vs "vs" @2.5,1.3 bold
+server h1 "Server" @3.9,0.8 w=66 h=36
+server h2 "Server" @4.8,0.8 w=66 h=36
+server h3 "Server" @5.7,0.8 w=66 h=36
+server h4 "Server" @6.6,0.8 w=66 h=36
+server h5 "Server" @3.9,1.9 w=66 h=36
+server h6 "Server" @4.8,1.9 w=66 h=36
+server h7 "Server" @5.7,1.9 w=66 h=36
+server h8 "Server" @6.6,1.9 w=66 h=36
+note more "add more servers →" @5.25,2.75
+group "Vertical scaling\n(increase CPU, RAM, disk …)" v1 v2 v3
+group "Horizontal scaling\n(add more servers)" h1 h2 h3 h4 h5 h6 h7 h8 more
+</diagram>
+{{errata:ch01-e-sharding}}
+
+<div class="callout"><span class="ctitle">Beyond the book: sharding is the last rung of the ladder, not the first</span>The usual order of moves when a database struggles: (1) fix slow queries and missing indexes; (2) cache; (3) add read replicas, if the pressure is reads; (4) buy a bigger machine; (5) move whole features or tables to a database of their own (GitHub's incident report calls this functional sharding, and the book's final figure does it by moving non-relational features to NoSQL); (6) only then split one table across servers. Each rung is cheaper than the next, and the last one is the hardest to climb back down.</div>
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“For the database I'd scale up and add read replicas and caching first; a single primary handles more than people expect. I'd shard only when writes or data volume outgrow one machine, because sharding costs me joins, cross-shard transactions and easy operations.”</div>
+
+@topic ch01-sharding | must | Sharding: one database becomes many | nav=Sharding
+<div class="callout tip"><span class="ctitle">In one sentence</span>Sharding separates a large database into smaller, more easily managed parts called shards: every shard has the same schema, each holds different rows, and a sharding key decides which shard a row lives in.</div>
+<div class="callout analogy"><span class="ctitle">Think of it like this</span>A library that has outgrown its building and splits its member records across four buildings. Finding one member is as fast as ever, as long as a simple rule tells you which building to walk into. Answering “which members borrowed this book?” now means visiting all four.</div>
+
+<h4>How a row finds its shard</h4>
+<p>User data is allocated to a database server based on the user ID. Any time you access data, a hash function is used to find the corresponding shard. In the book's example that function is <code>user_id % 4</code>: if the result equals 0, shard 0 is used to store and fetch the data; if it equals 1, shard 1; and the same logic applies to the other shards.</p>
+<diagram caption="Figure 1-21 · Sharded databases: user_id % 4 picks the shard" cellw="150">
+decision f "user_id % 4" @1.5,0
+db s0 "Shard 0" @0,1.7
+db s1 "Shard 1" @1,1.7
+db s2 "Shard 2" @2,1.7
+db s3 "Shard 3" @3,1.7
+f -> s0 "0" lpos=0.62
+f -> s1 "1" lpos=0.62
+f -> s2 "2" lpos=0.62
+f -> s3 "3" lpos=0.62
+</diagram>
+<p><b>Figure 1-22 · The Users table in each shard.</b> Same table, same columns, different rows:</p>
+<table>
+  <thead><tr><th></th><th>Shard 0</th><th>Shard 1</th><th>Shard 2</th><th>Shard 3</th></tr></thead>
+  <tbody>
+    <tr><td><b>Table</b></td><td>Users</td><td>Users</td><td>Users</td><td>Users</td></tr>
+    <tr><td><b>user_id values</b></td><td class="nw">0, 4, 8, 12, …</td><td class="nw">1, 5, 9, 13, …</td><td class="nw">2, 6, 10, 14, …</td><td class="nw">3, 7, 11, 15, …</td></tr>
+    <tr><td><b>user_id % 4</b></td><td class="num">0</td><td class="num">1</td><td class="num">2</td><td class="num">3</td></tr>
+  </tbody>
+</table>
+
+<h4>The sharding key</h4>
+<p>The most important factor in a sharding strategy is the choice of the <b>sharding key</b>, also known as the partition key: one or more columns that determine how the data is distributed. Here it is <code>user_id</code>. A sharding key lets you retrieve and modify data efficiently, by routing each database query to the correct database. One of the most important criteria when choosing one: pick a key that distributes the data evenly.</p>
+
+<h4>What sharding costs you</h4>
+<p>The book calls sharding a great technique that is far from a perfect solution. It brings three new problems:</p>
+<ul>
+  <li><b>Resharding data.</b> Needed when (1) a single shard can no longer hold more data because of rapid growth, or (2) certain shards are exhausted sooner than others because the data is unevenly distributed. When a shard is exhausted, you have to update the sharding function and move data around. Consistent hashing, the subject of <a href="#/ch/ch05">Chapter 5</a>, is a commonly used technique for this problem.</li>
+  <li><b>Celebrity problem</b>, also called the hotspot key problem. Excessive access to a specific shard can overload its server. Imagine the data for Katy Perry, Justin Bieber and Lady Gaga all ending up on the same shard: in a social application that shard is overwhelmed with read operations. To solve it, you may need to allocate a shard for each celebrity, and each of those shards might even need further partitioning.</li>
+  <li><b>Join and de-normalization.</b> Once a database has been sharded across multiple servers, it is hard to perform join operations across shards. A common workaround is to de-normalize the database, so that queries can be performed in a single table.</li>
+</ul>
+<div class="callout warn"><span class="ctitle">Why “% 4” makes resharding so expensive</span>The number of shards is inside the formula, so changing it changes almost every answer. Go from 4 shards to 5: a row stays put only if <code>user_id % 4</code> equals <code>user_id % 5</code>, which is true for just 4 IDs in every 20. <b>80% of all rows have to move.</b> Doubling (4 to 8) is gentler: exactly half the rows move. Consistent hashing brings the cost of adding one shard down to roughly one row in five. The first drill below works through it.</div>
+<p>The book stops at three problems. In practice the list is a little longer: transactions that span shards, unique IDs that no longer come from one auto-increment column (<a href="#/ch/ch07">Chapter 7</a>), and every backup, schema change and upgrade done once per shard.</p>
+
+<h4>The final design</h4>
+<diagram caption="Figure 1-23 · The final design: sharded databases (①) and a NoSQL store for the non-relational features (②)" cellw="150">
+dns d "DNS" @0,0
+user u "User\n~web browser · mobile app" @2.3,0
+cdn c "CDN" @4.6,0
+lb lb "Load balancer" @2.3,1.3
+servers web "Web servers" @1.2,2.6
+queue q "Message queue" @3.7,2.6
+db sh1 "Shard 1" @0,4.2
+db sh2 "Shard 2" @0.8,4.2
+db sh3 "Shard …" @1.6,4.2
+label dbl "① Databases" @0.8,4.85 bold
+cache ca "Caches" @2.75,4.2
+workers w "Workers" @3.7,4.2
+store n "② NoSQL" @5.3,4.2
+note all "every component in DC1" @2.2,5.7
+box tools "Tools\n~logging · metrics · monitoring · automation" @2.2,6.8
+u -> d
+u -> c
+u -> lb "www.mysite.com · api.mysite.com"
+lb -> web
+web -> q
+q -> w
+web -> sh1
+web -> sh2
+web -> sh3
+web -> ca ok
+web -> n accent
+tools -> all
+group sh1 sh2 sh3 dbl id=dbg solid
+group "DC1" web q dbg ca w all
+</diagram>
+<ol>
+  <li>The databases are sharded to support rapidly increasing data traffic.</li>
+  <li>Some of the non-relational functionality is moved to a NoSQL data store to reduce the database load. (The book points to a High Scalability article on what NoSQL is actually used for.)</li>
+</ol>
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“I'll shard by <code>user_id</code>, because nearly every query is for one user's data, so it routes to a single shard. I know what I'm signing up for: resharding as data grows, which I'd soften with consistent hashing or logical shards; hot keys, which may need a shard of their own; and no cross-shard joins, so I denormalize.”</div>
+
+@topic ch01-whatif | must | What if the interviewer said otherwise? | whatif | nav=What if…?
+<p>This chapter has no candidate-and-interviewer dialogue. What it has is a string of either/or decisions, each settled in a sentence: relational, scale out, stateless, cache-aside (under the wrong name), one primary, two data centers, <code>user_id % 4</code>. A real interviewer will pick at every one of them: “why not NoSQL?”, “why not a bigger box?”. Here are those decisions replayed with the other answer. Where the cards say “the book's interviewer said”, read “the chapter decided”.</p>
+
+<whatif title="What if… the main database were NoSQL?" taken="A relational database by default; NoSQL only for the parts that fit it better." other="Start on a NoSQL store.">
+<h5>What you'd be building instead</h5>
+<p>A key-value, document or wide-column store (DynamoDB, MongoDB, Cassandra) as the system of record, with tables shaped around the queries you will run, not around the entities you have.</p>
+<h5>How the design changes</h5>
+<ul>
+  <li><b>Modelling flips.</b> You list the access patterns first and design for them. Joins happen at write time: you denormalize and duplicate. DynamoDB's own guide says it has no JOIN operator and recommends denormalizing.</li>
+  <li><b>The scaling steps arrive in a different order.</b> These stores partition data by key from day one, so sharding is not a late, painful project. The choice of partition key is the same hard decision, though, and you make it up front. The celebrity problem doesn't go away.</li>
+  <li><b>Replication and consistency become settings.</b> Many of these stores replicate across nodes by default and let you trade consistency for latency (<a href="#/ch/ch06">Chapter 6</a>).</li>
+  <li><b>Transactions exist, with limits.</b> DynamoDB and MongoDB both offer ACID transactions now, so “NoSQL means no transactions” is outdated. They cost more than single-item writes and are not what these stores are tuned for.</li>
+  <li><b>Unplanned questions get harder.</b> A query nobody designed for needs a new index, a scan, or an export to an analytics system.</li>
+</ul>
+<h5>Choose it or avoid it?</h5>
+<p>Choose it when the access patterns are few and known, the volume or write rate is very large, or the data is naturally a key and a blob (sessions, carts, feeds, events). Avoid it as the main store when the data is richly relational, the queries are still changing, or multi-row invariants matter (money, inventory) and the team is small. Mixing is normal: the book's own final design keeps a relational core and moves the non-relational parts to NoSQL.</p>
+</whatif>
+
+<whatif title="What if… you scaled up and stayed in one region?" taken="Scale out at every tier: more servers, a second data center, and finally shards." other="Scale up, and stay in one region, for as long as it holds.">
+<h5>Scaling up instead of out</h5>
+<ul>
+  <li><b>Web tier:</b> two or three larger servers. You still want at least two; scaling up never removes the need for redundancy.</li>
+  <li><b>Database:</b> one big primary plus a replica for failover, and no shards. You keep joins, transactions and a single thing to back up. Hardware goes a long way: Stack Overflow's 2013 SQL Servers had 384 GB of RAM, and today's largest cloud machines have terabytes.</li>
+  <li><b>What it costs:</b> a hard ceiling, a price that climbs faster than the capacity, and a big blast radius. Restarting or failing over one huge database is an event for the whole product.</li>
+</ul>
+<h5>One region instead of two</h5>
+<ul>
+  <li>No geoDNS and no replication between data centers. You still spread servers over separate availability zones (separate buildings) inside the region, so one building can fail.</li>
+  <li>The CDN keeps static content fast for distant users. Their dynamic requests pay the long round trip.</li>
+  <li>Disaster recovery becomes backups kept in another region, a restore you have actually rehearsed, and possibly a warm standby there.</li>
+</ul>
+<h5>Choose it or avoid it?</h5>
+<p>For most products this is the right answer for years, and saying so is a strength: “at this scale one region and one primary are enough, and here is what would change my mind.” The triggers: the primary can't keep up with writes even after caching and replicas; distant users suffer on dynamic requests; the availability target can't be met from one region; or the law requires data to stay in a particular country.</p>
+</whatif>
+
+<whatif title="What if… you kept sticky sessions?" taken="Stateless web tier: session data lives in a shared store." other="Stateful servers: the load balancer pins each user to one server.">
+<h5>How it works</h5>
+<p>The load balancer binds a user's session to a specific server, usually with a cookie, so every request from that user lands on the same machine. AWS's documentation calls the feature sticky sessions, or session affinity.</p>
+<h5>How the design changes</h5>
+<ul>
+  <li><b>One box less.</b> No session store to run, and reading the session is a local memory lookup.</li>
+  <li><b>Load is no longer even.</b> The balancer now spreads <i>users</i>, not requests. A few heavy users can overload one server while its neighbours idle.</li>
+  <li><b>Losing a server loses its sessions.</b> A crash, a deploy or a scale-in logs those users out or empties their cart.</li>
+  <li><b>Auto-scaling gets clumsy.</b> A new server only receives new users, so it relieves the pressure slowly, and removing a server means draining it first.</li>
+</ul>
+<h5>A third road</h5>
+<p>Keep the state in the client: a signed cookie or token that carries the session. The servers hold nothing, at the price of bigger requests and no easy way to revoke a session before it expires.</p>
+<h5>Choose it or avoid it?</h5>
+<p>Acceptable for a small or legacy application that keeps a lot in server memory and runs on a fixed handful of machines. It is also unavoidable for long-lived connections: a WebSocket chat connection is tied to the server that holds it (<a href="#/ch/ch12">Chapter 12</a>). Avoid it for an ordinary web tier that you want to auto-scale. The shared session store is cheap insurance.</p>
+</whatif>
+
+<whatif title="What if… the cache did the loading and the writing itself?" taken="Cache-aside: the application reads the cache, falls back to the database and fills the cache." other="Read-through with write-through or write-behind: the application only talks to the cache.">
+<h5>What you'd be building instead</h5>
+<p>A cache that sits <i>in line</i> with the database: a library or managed product with a loader for misses and a writer for updates. The book's own caching reference gives Amazon's DAX, in front of DynamoDB, as an example of a read-through/write-through cache.</p>
+<h5>How the design changes</h5>
+<ul>
+  <li><b>Application code shrinks.</b> One API for reads and writes, and no hand-written miss path in every service.</li>
+  <li><b>The cache joins the critical path.</b> With cache-aside a dead cache means slow. With an in-line cache it can mean down, unless the library falls back to the database.</li>
+  <li><b>Write-through:</b> reads are never stale, provided <i>every</i> write goes through the cache. Each write now costs two writes.</li>
+  <li><b>Write-behind:</b> a write returns as soon as the cache has it, and the database is updated later, often in batches. Fast and risky: if the cache node dies first, acknowledged writes are gone.</li>
+  <li><b>Less freedom in what you cache.</b> An in-line cache stores what the database stores. With cache-aside you can cache anything, such as a page fragment built from five queries.</li>
+</ul>
+<h5>Choose it or avoid it?</h5>
+<p>Cache-aside is the default for a general web application; it is what the chapter describes and what Facebook's paper describes. Reach for read-through plus write-through when a product gives it to you and stale reads are unacceptable. Use write-behind only for data you can afford to lose a few seconds of: counters, view counts, analytics. Never for orders or payments.</p>
+</whatif>
+
+<whatif title="What if… more than one database accepted writes?" taken="One primary takes every write; replicas follow, and one is promoted if the primary fails." other="Multi-primary (multi-master) replication: several nodes accept writes.">
+<h5>Why it is tempting</h5>
+<p>No failover gap for writes, and with a primary in each region every user writes to a nearby database. The book mentions multi-master and circular replication as setups that could help with failover, and stops there.</p>
+<h5>How the design changes</h5>
+<ul>
+  <li><b>Conflicts become your problem.</b> Two primaries can accept different updates to the same row at the same moment. With asynchronous multi-primary replication the conflict is discovered afterwards and has to be resolved by rules or by people; PostgreSQL's manual describes it in just those terms. “Last write wins” is the usual rule, and it silently throws one of the writes away.</li>
+  <li><b>Invariants stop being local.</b> Unique usernames, “balance never below zero”, auto-increment IDs: none of these can be checked on one node any more. (For IDs, see <a href="#/ch/ch07">Chapter 7</a>.)</li>
+  <li><b>The synchronous variant trades conflicts for latency.</b> Every write is sent to every primary before it commits, and heavy write activity leads to locking and commit delays.</li>
+  <li><b>It does not multiply write capacity.</b> Every primary still has to apply every write. To scale writes you shard.</li>
+</ul>
+<h5>What people do instead</h5>
+<p>Most systems keep a single primary and make failover fast and automatic. The multi-region design in Facebook's memcache paper is exactly that: one region holds the primary databases, the others hold read-only replicas. Systems that truly need writes everywhere pick a database built for it: Dynamo-style stores with conflict handling designed in (<a href="#/ch/ch06">Chapter 6</a>; the Netflix active-active setup the book cites relies on Cassandra's replication in both directions), or consensus-based databases that keep one leader per piece of data and replicate synchronously to a majority.</p>
+<h5>Choose it or avoid it?</h5>
+<p>Choose multi-primary when writes must succeed in every region even while the regions can't reach each other, and the data can be merged safely: shopping carts, likes, presence, collaborative edits. Avoid it for anything with hard invariants. A rule that drops one of two conflicting writes is fine for a “like” and unacceptable for a payment.</p>
+</whatif>
+
+<whatif title="What if… the shard key were not a plain user_id % 4?" taken="Hash sharding: user_id % 4 picks one of four shards." other="Shard by range, by directory, by tenant or region, or on a different column.">
+<h5>The alternatives</h5>
+<table>
+  <thead><tr><th>Strategy</th><th>How a row finds its shard</th><th>Good at</th><th>Hurts when</th></tr></thead>
+  <tbody>
+    <tr><td><b>Hash / modulo</b> (the book)</td><td><code>hash(key) % N</code></td><td>Even spread, no lookup needed</td><td>Range scans hit every shard; changing N moves most rows</td></tr>
+    <tr><td><b>Range</b></td><td>A key range per shard: IDs 1 to 10 million, names A to I, one month per shard</td><td>Range queries; a full range can be split in two</td><td>Ranges fill unevenly, and keys that only grow (timestamps, sequential IDs) pile onto the newest shard</td></tr>
+    <tr><td><b>Directory</b></td><td>A lookup table says which shard holds each key</td><td>Moving one customer; giving a celebrity a shard of their own</td><td>The lookup table is a new critical dependency: it has to be fast, correct and always up</td></tr>
+    <tr><td><b>Geography or tenant</b></td><td>The region, country or customer account decides</td><td>Data stays near (or legally inside) its region; one tenant's rows stay together, so joins still work inside a tenant</td><td>One giant tenant or one giant country</td></tr>
+  </tbody>
+</table>
+<h5>How the design changes</h5>
+<ul>
+  <li><b>Shard on what you query by.</b> Orders keyed by <code>customer_id</code> keep a customer's orders on one shard. Keyed by <code>order_id</code> they spread perfectly, and “all orders for this customer” has to ask every shard. Whichever key you pick, the other lookup needs a secondary index or a scatter-gather query.</li>
+  <li><b>Plan for resharding on day one.</b> Use many small <i>logical</i> shards mapped onto a few physical servers, so that growing means moving whole logical shards, not re-hashing every row. Notion did this when it split its PostgreSQL monolith: data partitioned by workspace ID into 480 logical shards on 32 physical databases. Consistent hashing (<a href="#/ch/ch05">Chapter 5</a>) is the other standard answer.</li>
+</ul>
+<h5>Choose it or avoid it?</h5>
+<p>Hash for even load when lookups are by key. Range when you scan by time or by ID. Directory when individual tenants must be movable. Geography when latency or data-residency law decides where data lives. And the option this question hides: don't shard yet. Replicas, a cache and a bigger machine are all cheaper than a resharding project; see the scale-up road above.</p>
+</whatif>
+
+@topic ch01-wrap | must | Millions of users and beyond: the summary | wrap | nav=Wrap-up
+<p>Scaling a system is an iterative process. Iterating on what this chapter covers gets you far, and going beyond millions of users takes more fine-tuning and new strategies; the book's example is optimizing the system further and decoupling it into even smaller services. It closes with an eight-point summary of how the system was scaled to support millions of users. Here is each point, with where it came from and the caveat a strong candidate adds:</p>
+<table>
+  <thead><tr><th>The book's summary point</th><th>Where it was introduced</th><th>Say this with it</th></tr></thead>
+  <tbody>
+    <tr><td><b>Keep the web tier stateless</b></td><td>Stateless web tier, autoscaling</td><td>The state moved to a shared store, which now has to be fast and available.</td></tr>
+    <tr><td><b>Build redundancy at every tier</b></td><td>Load balancer, replication, several cache servers, two data centers</td><td>Redundancy only counts if failover is automatic and rehearsed. The load balancer and the queue need it too.</td></tr>
+    <tr><td><b>Cache data as much as you can</b></td><td>Cache tier</td><td>Every cache is a consistency decision: TTL, invalidation, eviction.</td></tr>
+    <tr><td><b>Support multiple data centers</b></td><td>Data centers, geoDNS</td><td>Routing traffic is the easy part. Synchronizing data is the hard part.</td></tr>
+    <tr><td><b>Host static assets in a CDN</b></td><td>CDN</td><td>Version the file names, and watch the transfer bill.</td></tr>
+    <tr><td><b>Scale your data tier by sharding</b></td><td>Database scaling, sharding</td><td>Last resort: resharding, hot keys and cross-shard joins come with it.</td></tr>
+    <tr><td><b>Split tiers into individual services</b></td><td>Message queue; “decouple the system to even smaller services”</td><td>Independent scaling in exchange for more network calls and more to operate.</td></tr>
+    <tr><td><b>Monitor your system and use automation tools</b></td><td>Logging, metrics, automation</td><td>Alert on what users feel; automate deploys so every server gets the same change.</td></tr>
+  </tbody>
+</table>
+<p>The book signs off by congratulating you on getting this far. It's earned: this chapter is the vocabulary for everything after it. Every design chapter starts from Figure 1-23 without saying so, and then spends its pages on the one part that is special to that problem.</p>
+<div class="callout say"><span class="ctitle">🎙 The 30-second summary</span>“Clients resolve the domain through DNS and reach a redundant load balancer. Behind it is a stateless, auto-scaled web tier with sessions in a shared store. Reads hit a cache first (cache-aside, with TTLs) and then database replicas; writes go to the primary. Static assets come from a CDN. Slow work goes through a message queue to workers. Two data centers sit behind geoDNS with asynchronous replication between them. When one primary can no longer carry the writes, I shard by user ID. And logs, metrics and automated deploys cover all of it.”</div>
+
+@compare The scaling building blocks at a glance
+Building block | Bottleneck it solves | What it adds or trades away | Reach for it when
+<b>Load balancer + web pool</b> | Single web server SPOF and CPU ceiling | Private network, health checks, redundant LB pair | Traffic or uptime outgrows one box (almost day one)
+<b>DB replication</b> | Read load and single-database SPOF | Replication lag (stale reads), failover complexity; still not a backup | Read-heavy workload and you need database failover
+<b>Cache tier (cache-aside)</b> | Repeated expensive database reads | Stale data risk, TTL/eviction tuning, cold-cache and stampede hazards | Read-heavy, rarely changing data; DB CPU is spent on repeat lookups
+<b>CDN</b> | Slow static delivery for distant users; origin bandwidth | Egress cost, asset versioning or invalidation, origin fallback | Serving images, video, CSS and JS to geographically spread users
+<b>Stateless web tier</b> | Sticky sessions blocking auto-scaling and clean restarts | Network hop to a shared session store that must stay fast and available | You want auto-scaling and painless deploys on the web tier
+<b>Multiple data centers</b> | Regional outage and cross-continent latency | Cross-DC data sync, spare capacity for failover, DNS TTL delay | Global user base or strict availability across region failures
+<b>Message queue + workers</b> | Slow tasks blocking requests; tight service coupling | Asynchronous UX, at-least-once delivery (consumers must be idempotent) | Photo/video processing, emails, webhooks, bursty background jobs
+<b>Database sharding</b> | Single primary write or storage ceiling | Resharding pain, celebrity hot shards, no cross-shard joins | Last resort: after indexing, caching, replicas and vertical scaling are exhausted
+
+@drill ch01-d1 | Resharding math: how many rows move when you add a shard?
+<p>You have <b>40 million</b> user rows sharded across <b>4 shards</b> with <code>user_id % 4</code> (IDs 0 to 39,999,999). Traffic grows and you add a 5th shard, changing the formula to <code>user_id % 5</code>. What percentage of rows must move, and how many rows is that? Then compare: what if you double from 4 shards to 8, or use consistent hashing?</p>
+@step
+<p><b>Find which rows stay put from 4 → 5.</b> The pair <code>(user_id % 4, user_id % 5)</code> repeats every <code>lcm(4, 5) = 20</code> IDs. A row stays on the same shard only when <code>user_id % 4 == user_id % 5</code>, which is true only for remainders 0, 1, 2 and 3 in every block of 20 (IDs 0, 1, 2, 3, 20, 21, 22, 23, …). That is 4 out of 20 = <b>20%</b> staying put.</p>
+@step
+<p><b>Compute the rows that move.</b> 100% − 20% = <b>80%</b> must move: 40 million × 0.80 = <b>32 million rows</b>. In general, going from <i>N</i> to <i>N</i> + 1 shards with modulo hashing moves <code>N / (N + 1)</code> of the data (because <code>gcd(N, N + 1) = 1</code>).</p>
+@step
+<p><b>Compare with doubling (4 → 8).</b> With <code>user_id % 8</code>, every ID with remainder 0–3 stays on its old shard (0–3), and every ID with remainder 4–7 moves to a new shard (4–7). Exactly <b>50%</b> (20 million rows) move, and each old shard splits cleanly into two.</p>
+@step
+<p><b>Compare with consistent hashing (<a href="#/ch/ch05">Chapter 5</a>).</b> Adding a 5th shard to a hash ring moves only about <code>1 / (N + 1)</code> = <b>20%</b> (8 million rows): four times less data copied than <code>% 5</code>.</p>
+@answer
+<p><b>80% (32 million rows) move for 4 → 5 with modulo hashing, vs. 50% when doubling (4 → 8) and ~20% with consistent hashing.</b> That is why plain <code>user_id % N</code> makes resharding painful, and why production teams use consistent hashing or a fixed pool of logical shards mapped onto physical databases.</p>
+<calc title="Modulo resharding: N → N + 1 shards">{"inputs":[{"id":"rows","label":"Total rows","value":40000000},{"id":"n","label":"Current shards (N)","value":4,"hint":"Adding 1 shard to make N + 1"}],"outputs":[{"id":"mod_pct","label":"Modulo % moves","expr":"100*n/(n+1)","fmt":"pct","show":"N / (N + 1)"},{"label":"Modulo rows moved","expr":"rows*n/(n+1)","fmt":"si"},{"id":"ch_pct","label":"Consistent hashing moves (~)","expr":"100/(n+1)","fmt":"pct","show":"1 / (N + 1)"},{"label":"Consistent hashing rows (~)","expr":"rows/(n+1)","fmt":"si"}],"note":"Exact for modulo hashing when adding 1 shard because N and N + 1 are always coprime. Doubling N → 2N always moves 50%."}</calc>
+
+@drill ch01-d2 | Cache hit rate and database load: why 99% vs 95% is a 5× jump
+<p>Your service handles <b>10,000 read QPS</b> in front of a cache-aside Redis cluster and PostgreSQL read replicas. Each replica can safely serve <b>1,000 read QPS</b>. How many QPS hit the database at a <b>99%</b> cache hit rate? What happens if a bad deploy or shorter TTL drops the hit rate to <b>95%</b>, or if the cache restarts cold (<b>0%</b>)?</p>
+@step
+<p><b>At 99% hit rate:</b> the miss rate is 100% − 99% = <b>1%</b>. Database read load = 10,000 × 0.01 = <b>100 QPS</b>. One replica runs comfortably at 10% of its capacity.</p>
+@step
+<p><b>At 95% hit rate:</b> the miss rate is 100% − 95% = <b>5%</b>. Database read load = 10,000 × 0.05 = <b>500 QPS</b>. A 4-percentage-point dip in hit rate multiplied database traffic by <b>5×</b>.</p>
+@step
+<p><b>At 0% hit rate (cold cache or outage):</b> all <b>10,000 QPS</b> lands on the database—<b>100×</b> normal load. You would need <b>10 replicas</b> just to avoid tipping over.</p>
+@answer
+<p><b>100 QPS → 500 QPS (5×) → 10,000 QPS (100×).</b> Always think in <i>miss rate</i>, not hit rate: going from 99% to 95% sounds small, but it quintuples the traffic reaching your database. That is why cache overprovisioning, stampede protection (leases/coalescing) and alerting on hit rate matter.</p>
+<calc title="Cache miss rate → database QPS">{"inputs":[{"id":"qps","label":"Total read QPS","value":10000},{"id":"hit","label":"Cache hit rate (%)","value":99},{"id":"cap","label":"Safe QPS per DB replica","value":1000}],"outputs":[{"id":"miss","label":"Miss rate","expr":"100-hit","fmt":"pct","show":"100% − hit rate"},{"id":"dbqps","label":"QPS reaching DB","expr":"qps*(100-hit)/100","fmt":"int","show":"read QPS × miss rate"},{"label":"DB replicas needed","expr":"ceil(dbqps/cap)","fmt":"int","show":"ceil(DB QPS / replica capacity)"}],"note":"Try changing hit rate from 99 to 95, then 80, then 0 to see the multiplier."}</calc>
+
+@drill ch01-d3 | Multi-DC failover capacity sizing
+<p>You run two active-active data centers (DC1 US-East, DC2 US-West) handling <b>60,000 QPS</b> at peak: <b>60%</b> in DC1 and <b>40%</b> in DC2. Each web server can handle <b>1,000 QPS</b> safely. How many web servers do you need if you size only for normal peak, versus if either data center must absorb 100% of global traffic immediately on failover?</p>
+@step
+<p><b>Normal peak per DC.</b> DC1 gets 60,000 × 0.60 = <b>36,000 QPS</b> (36 servers). DC2 gets 60,000 × 0.40 = <b>24,000 QPS</b> (24 servers). Fleet total = <b>60 servers</b>.</p>
+@step
+<p><b>What happens when DC1 goes offline.</b> GeoDNS shifts all 60,000 QPS to DC2. DC2 only has 24,000 QPS of capacity, so it is hit with 60,000 ÷ 24,000 = <b>250%</b> of its safe load and collapses into a full outage.</p>
+@step
+<p><b>Full-failover sizing (N + 1 data centers).</b> Each data center must carry the full 60,000 QPS on its own: <b>60 servers per DC</b>, or <b>120 servers total</b> (2× the normal-peak fleet).</p>
+@answer
+<p><b>60 servers for normal peak vs. 120 servers to survive an instant DC failover.</b> Running two data centers at 50% headroom costs 2× in compute. Teams trim that cost by adding a third region (each runs at ~67%, so losing one shifts 50% extra onto each of the two survivors → 100%), combining fast autoscaling with load shedding of non-critical features.</p>
+<calc title="Multi-DC failover fleet sizing">{"inputs":[{"id":"qps","label":"Global peak QPS","value":60000},{"id":"cap","label":"Safe QPS per server","value":1000},{"id":"dcs","label":"Active data centers (N)","value":2,"hint":"Must survive losing 1 DC"}],"outputs":[{"id":"normal","label":"Servers for normal peak","expr":"ceil(qps/cap)","fmt":"int"},{"id":"per_dc","label":"Servers per DC (survive 1 loss)","expr":"ceil(qps/(cap*(dcs-1)))","fmt":"int","show":"ceil(global QPS / (N − 1) / cap)"},{"id":"total","label":"Total fleet (N × per DC)","expr":"per_dc*dcs","fmt":"int"},{"label":"Failover overhead","expr":"100*(total-normal)/normal","fmt":"pct","show":"(total − normal) / normal"}],"note":"With 2 DCs you pay 100% headroom; with 3 DCs it drops to 50% (each DC carries 1/2 of global peak during an outage)."}</calc>
+
+@card ch01-c1 | Your cache cluster restarts and comes back completely empty during peak traffic. What happens, and how do you keep the database alive? | cache failure
+<p>Every read suddenly misses and hits the database at once—a <b>cold-cache thundering herd</b>. If your normal hit rate was 99%, database read traffic jumps by <b>100×</b>, exhausting connection pools and CPU, which slows queries further and causes a cascading outage.</p>
+<ul>
+  <li><b>Prevent the simultaneous miss:</b> use request coalescing (singleflight) or Facebook-style <i>leases</i> so only one caller per key queries the database while concurrent callers wait briefly for the refill.</li>
+  <li><b>Soften node failures:</b> spread keys across multiple cache nodes (consistent hashing, <a href="#/ch/ch05">Chapter 5</a>) so losing one node drops only 1/<i>N</i> of the cache, and keep a small warm spare pool (like Facebook's Gutter, ~1% of nodes) to absorb misses for dead nodes.</li>
+  <li><b>Protect the database:</b> enforce strict DB connection pool caps, timeouts and circuit breakers, and shed non-critical reads (recommendations, analytics) first.</li>
+  <li><b>Warm up before cutover:</b> when replacing a cluster intentionally, replay read traffic or pre-populate top keys before shifting live load.</li>
+</ul>
+<p>In short: treat the cache as an optimisation you can lose, which means engineering the miss path so a cache restart slows the site down instead of taking the database down with it.</p>
+
+@card ch01-c2 | A user updates their profile bio and immediately refreshes the page, only to see the old bio. Why did that happen, and how do you fix it? | replication lag
+<p>Two classic causes in this chapter's architecture, often acting together:</p>
+<ol>
+  <li><b>Asynchronous replication lag.</b> The <code>UPDATE</code> committed on the primary, the user refreshed 50 ms later, and the read landed on a replica that had not yet applied the write.</li>
+  <li><b>Cache invalidation race.</b> Under cache-aside, either the write didn't delete the cached profile key, or a concurrent read missed, read the old bio from a lagging replica, and wrote the stale value back into the cache right after the delete.</li>
+</ol>
+<p>How I'd fix it:</p>
+<ul>
+  <li><b>Read-your-own-writes:</b> for a short window after a user modifies their own data (or on the user's own profile page), route that user's reads to the primary—or pass the write's log sequence number (LSN) in a cookie/token and wait until a replica catches up to that LSN.</li>
+  <li><b>Delete, don't set, on write:</b> update the database and delete the cache key (idempotent). To close the stale-refill race, use versioned/leased cache fills (Facebook's lease token rejects a stale refill if a delete happened in between) and short TTLs as a safety net.</li>
+</ul>
+
+@card ch01-c3 | Your primary database dies in the middle of peak traffic. Walk me through failover—and what can go wrong. | failover
+<p>Promoting a replica sounds like one bullet point, but in production four things make it tricky:</p>
+<ol>
+  <li><b>Detection without false alarms.</b> A brief network blip shouldn't trigger a failover. Use consensus-based health checks (multiple observers agreeing the primary is unreachable) before promoting.</li>
+  <li><b>Picking the winner and data loss.</b> Under asynchronous replication, replicas lag by different amounts. Promote the replica with the most recent write-ahead log position; any transactions committed on the dead primary that never shipped are lost (non-zero RPO) unless you paid for synchronous or semi-synchronous replication.</li>
+  <li><b>Preventing split-brain.</b> If the old primary was only partitioned and comes back online thinking it is still primary, both nodes accept writes and diverge. You need <b>fencing</b> (revoking its network/storage lease or powering it off) before the new primary takes writes.</li>
+  <li><b>Re-pointing clients fast.</b> DNS updates are delayed by client TTLs, so route app servers through a database proxy (PgBouncer, ProxySQL, RDS Proxy) or a virtual IP that flips in seconds, and immediately spin up a new replica so you aren't running unprotected.</li>
+</ol>
+
+@card ch01-c4 | We have 4 shards using user_id % 4, and Shard 2 just hit 85% disk. How do you reshard without taking the site down? | resharding
+<p>First, I'd stop using physical <code>user_id % N</code> going forward: going from 4 to 5 shards forces 80% of all rows to move. Instead, I'd move to <b>logical shards</b> (say, 256 or 512 virtual shards mapped to physical hosts via a routing table, as Notion did with 480 logical shards) or consistent hashing.</p>
+<p>To migrate live with near-zero downtime:</p>
+<ol>
+  <li><b>Provision the new shard(s)</b> and deploy the new routing map in shadow mode.</li>
+  <li><b>Backfill + stream changes.</b> Copy existing rows for the moving keys while tailing the source shard's write-ahead log / binlog (change data capture) or dual-writing from the application so new writes land in both places.</li>
+  <li><b>Verify parity.</b> Run a checksum/diff job between old and new shards for the moving range and fix any drift.</li>
+  <li><b>Cut over incrementally.</b> Flip reads to the new shard first (easy to roll back), then briefly pause or drain writes for the moving logical shard, apply the final tail of CDC events, and flip writes.</li>
+  <li><b>Clean up</b> the old rows only after a soak period.</li>
+</ol>
+<p>If Shard 2 filled up because of a single giant tenant or celebrity rather than uniform growth, I'd isolate that key onto a dedicated shard rather than resharding the whole fleet.</p>
+
+@card ch01-c5 | You moved sessions to Redis so the web tier is stateless. Didn't you just move the single point of failure to Redis? | statelessness
+<p>Fair challenge: the state didn't vanish, it moved. The reason it is still a major win is <b>separation of concerns</b>. Web servers are now disposable—I can auto-scale them up and down, roll deploys every hour and lose a box without logging a single user out.</p>
+<p>Now I only have to make <i>one</i> purpose-built tier highly available:</p>
+<ul>
+  <li><b>No single Redis node:</b> run a multi-AZ replicated setup (Redis Sentinel or Redis Cluster, or a managed multi-AZ NoSQL store like DynamoDB) with automatic failover.</li>
+  <li><b>Acceptable blast radius:</b> session data is small and short-lived (keyed by session ID with a TTL). If a replica failover loses the last second of logins, those few users simply log in again—far better than losing a whole web server's active sessions on every deploy.</li>
+  <li><b>Alternative:</b> signed stateless tokens (JWTs) push session state to the client so there is no session store at all, trading away instant revocation (logging out a stolen token before expiry still needs a small denylist store).</li>
+</ul>
+
+@card ch01-c6 | You're launching a brand-new product with 500 beta users. Would you build Figure 1-23 on day one? | pragmatism
+<p>No—building Figure 1-23 for 500 users is textbook over-engineering. Every box adds operational overhead, failure modes and latency that a small team shouldn't pay for before it has a bottleneck.</p>
+<ul>
+  <li><b>Day one:</b> one cloud region across two availability zones, a managed load balancer, two stateless app servers (so deploys and crashes don't cause downtime), one managed primary relational database with a standby replica and automated point-in-time backups, a CDN for static assets, and centralized logs/metrics/CI-CD.</li>
+  <li><b>What I'd skip until data proves I need it:</b> sharding, multi-DC active-active, a separate NoSQL store, and a distributed cache (until profiling shows repeat queries saturating DB CPU).</li>
+  <li><b>What I'd keep cheap to add later:</b> stateless web servers from day one (almost free) and clean data access boundaries so I can drop a cache or queue in front of a hot path when metrics—not guesses—ask for it.</li>
+</ul>
+<p>Good architecture is knowing which boxes to leave <i>off</i> the diagram today and which metric will tell you when to draw each one.</p>
+
+@q ch01-q1 | concept | at=ch01-lb
+In Figure 1-4, why does the load balancer communicate with the web servers using private IPs instead of public IPs?
+- Private IPs are faster because they skip TCP handshakes. :: Private IPs still use TCP/IP; the difference is routability and security, not the transport protocol.
+* Clients can only reach the load balancer's public IP; the web servers stay unreachable from the public internet, improving security. :: That's the book's exact reason: private IPs are only reachable inside the same network, shrinking the attack surface.
+- Public IPv4 addresses cannot be assigned to more than one server. :: You can assign public IPs to every server; you choose not to so clients cannot bypass the load balancer.
+- Load balancers cannot forward HTTP traffic to public IPs. :: Proxies and load balancers can route to public IPs too, though private networking is the standard secure setup.
+
+@q ch01-q2 | factcheck | at=ch01-replication
+Which statement about primary-replica database replication is accurate?
+- A primary database only accepts writes, and replication eliminates the need for backups. :: Both halves are wrong: a primary can serve reads too, and replication copies accidental deletes or corruptions straight to every replica.
+- Replicas accept both reads and writes, and sync to the primary asynchronously. :: In single-primary replication, replicas are read-only; writes go to the primary.
+* A primary serves both writes and reads (while replicas are read-only), and you still need point-in-time backups because replication does not protect against accidental deletes or async failover loss. :: Exactly right: primaries handle reads when needed (e.g. read-your-own-writes or replica outage), and replication is for availability and read scaling, not backup.
+- Asynchronous replication guarantees zero data loss if the primary is destroyed. :: Because writes are acknowledged before reaching replicas, the last few committed writes can be lost if the primary dies abruptly.
+
+@q ch01-q3 | factcheck | at=ch01-cache
+In Figure 1-7, the web server checks the cache; on a miss, the web server queries the database and writes the result into the cache. What is this pattern actually called?
+- Read-through cache :: The book calls it read-through, but in true read-through the cache itself loads from the database—the application only talks to the cache.
+* Cache-aside (lazy loading) :: Because the application talks to both the cache and the database and fills the cache on demand, this is cache-aside.
+- Write-behind (write-back) cache :: Write-behind buffers writes in the cache and flushes them to the database asynchronously later.
+- Write-through cache :: Write-through writes synchronously to the cache and database on every update; Figure 1-7 is a read path where the app populates the cache on a miss.
+
+@q ch01-q4 | tradeoff | at=ch01-cache-ops
+How do cache expiration (TTL) and cache eviction (LRU, LFU, FIFO) differ?
+- They are two names for the same mechanism. :: They solve different problems: freshness vs. memory capacity.
+* Expiration removes an item because it is too old (its TTL ran out); eviction removes an item because the cache is full and needs space. :: A cache with TTLs but too little memory still evicts hot keys; a cache with plenty of memory and no TTLs serves stale data forever.
+- Expiration only applies to CDNs; eviction only applies to Redis and Memcached. :: Both in-memory caches and CDNs expire stale entries and evict when full.
+- Eviction deletes the item from the database too; expiration only deletes it from the cache. :: Neither touches the database; both only remove entries from the cache.
+
+@q ch01-q5 | factcheck | at=ch01-cdn
+When an origin server returns an image to a CDN, how does it tell the CDN how long to cache it?
+- With an optional HTTP header named <code>Time-to-Live</code> (or <code>TTL</code>). :: The book calls it an “optional HTTP header Time-to-Live (TTL)”, but no such HTTP header exists.
+* With <code>Cache-Control</code> (such as <code>max-age</code> or <code>s-maxage</code>) or <code>Expires</code>, as defined in RFC 9111. :: <code>Cache-Control: s-maxage</code> specifically targets shared caches like CDNs; <code>max-age</code> applies to browsers and caches alike.
+- By appending <code>?ttl=86400</code> to the image URL. :: Query parameters are part of the request URL, not a standard HTTP caching directive from the origin.
+- CDNs ignore origin headers and always cache static files for 24 hours. :: CDNs respect origin caching headers (unless overridden by explicit CDN rules).
+
+@q ch01-q6 | concept | at=ch01-stateless
+Why do sticky sessions make it harder to scale and operate a web tier?
+- Sticky sessions prevent the load balancer from using HTTPS. :: TLS termination works fine with sticky sessions; the problem is state pinned to individual servers.
+- Sticky sessions double the size of every database query. :: Sticky sessions keep state on the web server, not in the database.
+* Each user is pinned to one server, so adding servers doesn't relieve existing load, removing or losing a server drops those users' sessions, and heavy users create uneven load. :: Moving session state to a shared store makes every web server interchangeable, enabling clean auto-scaling and failover.
+- Most load balancers do not support sticky sessions. :: The book notes that most load balancers do support them; they are avoided for operational reasons, not lack of support.
+
+@q ch01-q7 | calc | at=ch01-sharding
+You shard 20 million users across 4 databases using <code>user_id % 4</code>. You add a 5th shard and switch to <code>user_id % 5</code>. Roughly what percentage of rows must move to a different shard?
+- 20% :: 20% is the share that stays put (remainders 0–3 out of every 20 IDs), and roughly what consistent hashing would move—not modulo hashing.
+- 50% :: 50% is what moves when you <i>double</i> from 4 shards to 8, not when you go from 4 to 5.
+* 80% :: Only 4 out of every 20 IDs satisfy <code>id % 4 == id % 5</code>, so 16 out of 20 (80%, or 16 million rows) must move.
+- 100% :: IDs 0, 1, 2, 3, 20, 21, 22, 23, … map to the same shard number under both formulas, so 20% stay put.
+
+@q ch01-q8 | scenario
+Users upload high-resolution photos that need cropping, resizing and watermarking—work that takes 8 seconds per image. Traffic spikes 10× every Friday evening. What should sit between the web servers and the image-processing workers?
+- A CDN, so the edge servers can run the watermarking code. :: Static CDNs cache finished files; they aren't a durable job buffer for heavy backend processing.
+* A message queue, so web servers publish jobs and return immediately while workers consume and scale independently on queue depth. :: Decoupling with a queue keeps web requests fast, absorbs Friday bursts in the buffer, and lets you scale workers up and down independently.
+- A read replica of the primary database, so workers can poll it every millisecond. :: Polling a database as a queue creates heavy contention and couples web and worker load to the database.
+- Sticky sessions on the load balancer, so each user waits on the same web server. :: That ties up web server threads for 8 seconds per upload and crashes the web tier during spikes.
+
+@q ch01-q9 | factcheck
+The book writes: “A message queue is a durable component, stored in memory, that supports asynchronous communication.” What is misleading about that sentence?
+- Message queues only support synchronous communication. :: Asynchronous communication is the whole point of a message queue.
+* “Durable” and “stored in memory” contradict each other: volatile RAM is lost on a crash, so durable queues persist messages to disk and replicate them across nodes. :: Production brokers (Kafka, SQS, RabbitMQ persistent queues) write to disk and replicate for durability, using RAM/page cache for speed.
+- Message queues cannot buffer traffic when consumers are offline. :: Buffering while consumers are unavailable is one of the defining benefits of a queue.
+- Producers and consumers must be written in the same programming language. :: Decoupling lets producers and consumers use completely different languages and deploy schedules.
+
+@q ch01-q10 | scenario
+Your e-commerce site's single PostgreSQL primary is at 95% CPU. Profiling shows 92% of the load is repeated <code>SELECT</code> queries for product pages; writes are light and data size is 80 GB. What is the best <i>next</i> move?
+- Shard the database across 8 servers by <code>product_id % 8</code>. :: Sharding is the most painful rung on the ladder and isn't needed for 80 GB of data with light writes.
+* Add a cache-aside layer for hot product pages and/or read replicas (after checking indexes). :: Caching and read replicas directly target read-heavy load without giving up joins, transactions or simple operations.
+- Switch immediately to a multi-primary setup across three data centers. :: Multi-primary doesn't multiply write capacity, adds conflict resolution, and doesn't solve repeated product reads.
+- Move the entire relational catalog to a message queue. :: A message queue decouples async jobs; it doesn't serve synchronous product-page reads.
+
+@q ch01-q11 | tradeoff
+You run two active-active data centers (DC1 and DC2) behind geoDNS. DC2 suffers a full outage and health checks remove it from geoDNS. Why do some users still fail to connect for a minute or two?
+- GeoDNS can only route traffic in one direction at a time. :: GeoDNS can return DC1's IP to everyone immediately once updated; the delay is downstream.
+* DNS resolvers and clients cache the old IP address until the DNS record's TTL expires. :: DNS-based failover is never truly instantaneous because cached records continue serving the dead IP until their TTL runs out.
+- The load balancer in DC1 refuses traffic from users outside its region. :: DC1's load balancer accepts any request routed to it (assuming DC1 has the capacity).
+- Static assets on the CDN block dynamic API requests during failover. :: The CDN serves static files independently; it doesn't block dynamic requests to DC1.
+
+@q ch01-q12 | scenario
+Your social app shards its database by <code>user_id</code>. Whenever three major pop stars post, Shard 7 pegs at 100% CPU while the other 15 shards sit below 20%. What is this problem called, and how do you mitigate it?
+- Resharding exhaustion; fix it by switching to FIFO cache eviction. :: Eviction policy doesn't fix a hot database shard, and the skew here is traffic on a few specific keys, not uniform growth.
+* The celebrity (hotspot key) problem; isolate those accounts onto dedicated shards (or further partition them) and cache their read-heavy content aggressively. :: Even hash sharding can't spread traffic when a single key gets millions of reads; dedicated shards plus caching absorb the hot keys.
+- Split-brain replication; fix it by adding a second load balancer. :: Split-brain is two primaries accepting writes at once, unrelated to hot shard keys.
+- Stateful web tier; fix it by enabling sticky sessions. :: The bottleneck is in the sharded data tier, not web server sessions.
+
+@q ch01-q13 | tradeoff
+In Facebook's memcache architecture (cited in the chapter), why does a web server <i>delete</i> the cache key after updating the database instead of calling <code>cache.set</code> with the new value?
+- Memcached does not support a <code>set</code> command. :: Memcached supports <code>set</code> (the chapter even shows it); deleting is a deliberate consistency choice.
+* Deletes are idempotent, so two concurrent writes can't race and leave the older value stuck in the cache; the next read lazily reloads the fresh value. :: With two racing <code>set</code> calls, the slower write can overwrite the newer one in the cache; deleting avoids that race and avoids caching data nobody reads.
+- Deleting a key automatically updates all database replicas synchronously. :: Cache operations never touch database replication.
+- Setting a value always triggers a full cache eviction. :: <code>set</code> only evicts when the cache is out of memory.
+
+@q ch01-q14 | calc
+Your site serves 20,000 read QPS with a 98% cache hit rate. A bad config change drops the hit rate to 90%. By what factor does the read QPS hitting your database increase?
+- 1.09× (about 9% more) :: Comparing hit rates (98 ÷ 90) misses the point; the database only sees the <i>misses</i>.
+- 2× :: A 2× jump would be 98% → 96% (2% → 4% misses).
+* 5× (from 400 QPS to 2,000 QPS) :: Miss rate jumped from 2% (400 QPS) to 10% (2,000 QPS): a 5× spike in database read load from an 8-point dip in hit rate.
+- 8× :: 8 is the difference in percentage points (98 − 90), not the ratio of miss rates (10 ÷ 2 = 5).
+
+@q ch01-q15 | factcheck
+Which pair of corrections to Chapter 1's database-scaling section is accurate?
+- RDS offers 48 TB RAM instances, and sharding is only possible in NoSQL databases. :: Relational databases can be sharded too, and RDS does not offer 48 TB RAM instances.
+* The 24 TB RAM server the book cites is an EC2 High Memory instance (not RDS), and sharding is only one form of horizontal scaling (not a synonym for it). :: The book's own reference [12] links to EC2 High Memory instances, and adding web servers or read replicas is also horizontal scaling without sharding.
+- Vertical scaling has no hardware limit in the cloud, and Stack Overflow still runs on one 2013 server. :: Every machine still has a ceiling (and steep cost curve), and the Stack Overflow numbers are a 2013 snapshot.
+- Horizontal scaling always requires consistent hashing, and vertical scaling requires zero downtime. :: Simple horizontal scaling (like stateless web servers or read replicas) doesn't need consistent hashing, and resizing a single DB usually requires a failover or restart.
+
+@errata ch01-e-primary | A primary database serves reads too (and prefer primary/replica)
+book: “A master database generally only supports write operations. A slave database gets copies of the data from the master database and only supports read operations.” (p. 12)
+truth: A primary database supports <b>both reads and writes</b>—it is the <i>replicas</i> that are read-only. In fact, on the very next page the book routes reads to the primary when the only replica goes down, and production systems also send “read-your-own-writes” or strongly consistent reads to the primary. Modern documentation (PostgreSQL, MySQL, AWS) also uses <b>primary/replica</b> (or leader/follower) rather than master/slave.
+src: The book's own text (pp. 12–13)
+src: PostgreSQL Documentation: High Availability, Load Balancing, and Replication :: https://www.postgresql.org/docs/current/high-availability.html
+
+@errata ch01-e-backup | Replication is not a backup, and async failover can lose recent writes
+book: Under Reliability: “If one of your database servers is destroyed by a natural disaster, such as a typhoon or an earthquake, data is still preserved. You do not need to worry about data loss because data is replicated across multiple locations.” (p. 12)
+truth: <b>Replication is not a backup.</b> An accidental <code>DROP TABLE</code>, bad migration or buggy <code>UPDATE</code> replicates to every replica within milliseconds, destroying all copies together—only point-in-time backups protect against human and application error. Furthermore, because replication is normally asynchronous, if the primary is destroyed before shipping its last committed transactions, those recent writes are lost on failover unless you pay the latency cost of synchronous replication.
+src: PostgreSQL Documentation: High Availability, Load Balancing, and Replication :: https://www.postgresql.org/docs/current/high-availability.html
+
+@errata ch01-e-cacheaside | Figure 1-7 is cache-aside, not “read-through”
+book: “After receiving a request, a web server first checks if the cache has the available response. If it has, it sends data back to the client. If not, it queries the database, stores the response in cache, and sends it back to the client. This caching strategy is called a read-through cache.” (p. 15, Figure 1-7)
+truth: That flow—where the <i>application</i> checks the cache, queries the database on a miss and populates the cache—is <b>cache-aside</b> (also called lazy loading). In a true <b>read-through</b> cache, the application talks only to the cache, and the cache itself (a library or managed provider) loads missing entries from the database.
+src: Microsoft Azure Architecture Center: Cache-Aside pattern :: https://learn.microsoft.com/en-us/azure/architecture/patterns/cache-aside
+src: AWS ElastiCache: Caching strategies :: https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/Strategies.html
+
+@errata ch01-e-ttl | There is no HTTP “Time-to-Live (TTL)” header
+book: CDN workflow step 3: “The origin returns image.png to the CDN server, which includes optional HTTP header Time-to-Live (TTL) which describes how long the image is cached.” (p. 17)
+truth: There is no HTTP header named <code>Time-to-Live</code> or <code>TTL</code>. HTTP freshness is controlled by <code>Cache-Control</code> (<code>max-age</code> for browsers and caches, <code>s-maxage</code> specifically for shared caches such as CDNs) or the older <code>Expires</code> header.
+src: RFC 9111: HTTP Caching :: https://www.rfc-editor.org/rfc/rfc9111.html
+
+@errata ch01-e-geolb | Figures 1-15 and 1-16 draw one load balancer outside both data centers
+book: The text explains that users are geoDNS-routed to the closest data center, where geoDNS resolves the domain to an IP address based on user location—yet Figures 1-15 and 1-16 draw a single “Load balancer” box sitting outside both data centers doing the geo-routing into DC1 and DC2 (pp. 23–24).
+truth: With geoDNS, DNS itself resolves the domain to the public IP of the nearest healthy data center's load balancer, and <b>each data center has its own load balancer</b>. A single load balancer in front of both data centers would become a single point of failure (and add a cross-continent hop), defeating multi-DC redundancy. Figures 1-15 and 1-16 in this playbook are redrawn with one load balancer per data center.
+src: The book's own text (pp. 23–24)
+src: AWS Route 53: Geolocation routing :: https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/routing-policy-geo.html
+
+@errata ch01-e-mq | “Durable” and “stored in memory” contradict each other
+book: “A message queue is a durable component, stored in memory, that supports asynchronous communication.” (p. 25)
+truth: Volatile memory is lost when a machine crashes or loses power, so something stored only in memory is not durable. Production message queues (Amazon SQS, Apache Kafka, RabbitMQ persistent queues) achieve durability by writing messages to <b>disk</b> and <b>replicating</b> them across brokers or availability zones, using memory (or the OS page cache) for speed.
+src: Amazon SQS Developer Guide :: https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/welcome.html
+
+@errata ch01-e-rds | The 24 TB RAM machine is EC2 High Memory, not Amazon RDS
+book: “According to Amazon Relational Database Service (RDS) [12], you can get a database server with 24 TB of RAM.” (p. 28)
+truth: The book's own reference [12] points to <b>Amazon EC2 High Memory instances</b> (such as <code>u-24tb1</code>, bare-metal EC2 instances built for large in-memory databases like SAP HANA), not Amazon RDS. RDS instance classes have far smaller RAM ceilings. The underlying lesson—vertical scaling can go remarkably far—still holds, just on EC2 rather than RDS.
+src: Amazon EC2 High Memory Instances :: https://aws.amazon.com/ec2/instance-types/high-memory/
+
+@errata ch01-e-sharding | Sharding is one form of horizontal scaling, not a synonym for it
+book: “Horizontal scaling, also known as sharding, is the practice of adding more servers.” (p. 28)
+truth: Horizontal scaling is the general practice of adding more machines to a tier. Adding stateless web servers behind a load balancer and adding read replicas to a database are both horizontal scaling without sharding. <b>Sharding</b> is the specific database technique of partitioning a dataset into disjoint subsets across multiple servers.
+src: The book's own text (pp. 9, 28)
+
+@remember
+- Start with one box and let each <b>specific bottleneck or failure</b> justify the next component you draw.
+- Default to a <b>relational database</b>; reach for NoSQL when access patterns are simple key/document lookups, data is unstructured, or scale demands it (and remember DynamoDB/MongoDB support ACID transactions now).
+- Put a <b>load balancer</b> on a public IP and web servers on <b>private IPs</b>; keep the web tier <b>stateless</b> (sessions in a shared store) so it can auto-scale cleanly.
+- <b>Primary/replica replication</b> scales reads and adds failover, but replicas lag (stale reads), async failover can lose recent writes, and replication is <b>not a backup</b>.
+- Figure 1-7 is <b>cache-aside</b> (app talks to both cache and DB), not read-through. Always specify TTL, invalidation, eviction (LRU/LFU/FIFO) and cold-cache protection.
+- Serve static assets from a <b>CDN</b> using <code>Cache-Control</code> (<code>max-age</code> / <code>s-maxage</code>) and versioned file names, with origin fallback.
+- Use <b>geoDNS</b> with a load balancer in each data center for multi-DC failover (remembering DNS TTLs, cross-DC data sync and failover headroom), and a <b>message queue</b> to take slow work off the request path.
+- Treat <b>sharding</b> as the last rung on the database ladder: it buys write and storage scale at the cost of resharding pain, celebrity hot shards and cross-shard joins.
+
+@glossary
+DNS (Domain Name System) :: The distributed directory that translates human-readable domain names (like <code>api.mysite.com</code>) into IP addresses.
+Load balancer :: A reverse proxy that sits on a public IP and distributes incoming traffic across a pool of backend servers on private IPs, routing around failed ones.
+Private IP :: An IP address (from 10.0.0.0/8, 172.16.0.0/12 or 192.168.0.0/16) reachable only inside a private network, not from the public internet.
+Database replication :: Copying data from a primary database (which takes writes and can serve reads) to one or more read-only replicas for read scaling and failover.
+Replication lag :: The delay between a write committing on the primary database and appearing on a replica under asynchronous replication.
+Cache-aside (lazy loading) :: Caching pattern where the application checks the cache first, queries the database on a miss, and writes the result into the cache.
+Read-through / write-through / write-behind :: In-line caching patterns where the application talks only to the cache, and the cache itself loads from or writes to the database (synchronously for write-through, asynchronously for write-behind).
+TTL (Time-to-Live) :: How long a cached entry or DNS record stays valid before it expires and must be refreshed.
+Cache eviction :: Removing existing entries (using policies like LRU, LFU or FIFO) when a cache reaches its memory limit to make room for new ones.
+Single point of failure (SPOF) :: Any component whose failure stops the entire system from working.
+CDN (Content Delivery Network) :: A geographically distributed network of edge servers that cache static assets (images, video, CSS, JS) close to users.
+Stateless web tier :: Web servers that keep no client session state locally, storing it in a shared data store so any server can handle any request and the tier can auto-scale.
+Sticky sessions :: Load-balancer routing (session affinity) that pins every request from a given client to the same backend server.
+geoDNS :: A DNS service that resolves a domain name to different IP addresses depending on the geographic location of the requester.
+Message queue :: A durable, replicated buffer between producers and consumers that enables asynchronous processing and independent scaling.
+Sharding :: Partitioning a large database horizontally into smaller servers (shards) that share the same schema but hold disjoint subsets of rows, routed by a sharding (partition) key.
+
+@sources
+Scaling Memcache at Facebook (NSDI '13) :: https://www.usenix.org/conference/nsdi13/technical-sessions/presentation/nishtala
+Microsoft Azure Architecture Center: Cache-Aside pattern :: https://learn.microsoft.com/en-us/azure/architecture/patterns/cache-aside
+AWS ElastiCache: Caching strategies :: https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/Strategies.html
+RFC 9111: HTTP Caching :: https://www.rfc-editor.org/rfc/rfc9111.html
+PostgreSQL Documentation: High Availability, Load Balancing, and Replication :: https://www.postgresql.org/docs/current/high-availability.html
+AWS Route 53: Geolocation routing :: https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/routing-policy-geo.html
+Netflix TechBlog: Active-Active for Multi-Regional Resiliency :: https://netflixtechblog.com/active-active-for-multi-regional-resiliency-c47719f6685b
+Amazon SQS Developer Guide :: https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/welcome.html
+Amazon EC2 High Memory Instances :: https://aws.amazon.com/ec2/instance-types/high-memory/
+Nick Craver: What it takes to run Stack Overflow (2013) :: https://nickcraver.com/blog/2013/11/22/what-it-takes-to-run-stack-overflow/
+Notion Engineering: Sharding Postgres at Notion :: https://www.notion.com/blog/sharding-postgres-at-notion

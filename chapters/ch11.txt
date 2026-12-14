@@ -1,0 +1,704 @@
+@chapter
+id: ch11
+num: 11
+title: Design a News Feed System
+nav: News feed
+pages: 166–177
+summary: One of the most popular questions in system design interviews: Facebook News Feed, Instagram feed, or Twitter timeline. You'll split the problem into two flows (publishing and retrieval), weigh push vs. pull vs. hybrid fanout, see why feed caches store IDs instead of whole posts, and map out the five-layer cache architecture. Along the way we'll tighten up the book's API security, its hotkey claim about consistent hashing, and how real social graphs are stored at scale.
+
+@topic ch11-what | must | What a news feed is, and why it's an interview classic | nav=What is a news feed
+<div class="callout tip"><span class="ctitle">In one sentence</span>A news feed is a continuously updating stream of stories from the people, pages and groups a user follows—built by balancing fast writes against even faster reads.</div>
+
+<div class="callout analogy"><span class="ctitle">Think of it like this</span>A personalised newspaper printed for every reader. If you print everyone's edition the moment a friend files a story (push), readers open their paper instantly—but one celebrity filing a story forces you to reprint millions of copies. If you wait until a reader asks for their paper and assemble it on the spot (pull), celebrities are cheap, but every reader waits at the door.</div>
+
+<p>The book borrows Facebook's definition: a news feed is the constantly updating list of stories in the middle of your home page—status updates, photos, videos, links, app activity and likes from people, pages and groups you follow. In interviews, the same core design shows up under three names: <b>Facebook News Feed</b>, <b>Instagram feed</b>, and <b>Twitter/X timeline</b>.</p>
+
+<p>Figure 11-1 in the book illustrates a typical mobile feed: a vertical stack of cards, each showing an author's avatar and name, text copy, and optional media such as a photo or playable video. Behind that simple screen sits the central tension of the chapter:</p>
+<ul>
+  <li><b>Reads massively outnumber writes.</b> Users refresh their feed many times more often than they publish posts.</li>
+  <li><b>One write can fan out to many readers.</b> A single post has to appear in the feeds of hundreds, thousands, or—for celebrities—millions of other users.</li>
+</ul>
+
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“A news feed has two distinct flows: <b>feed publishing</b> (write path) and <b>news feed retrieval</b> (read path). The core architectural decision is <i>when</i> we assemble a user's feed—at write time (push), at read time (pull), or a hybrid of both.”</div>
+
+@topic ch11-scope | must | Step 1: scope it with the interviewer | scope | nav=Scope
+<p>“Design a news feed” could mean a reverse-chronological friends feed or an ML-ranked global recommendation engine. The book's candidate asks six crisp questions to narrow the problem down. The dashed notes mark the branches the interviewer closed; every one of them is replayed with the <i>other</i> answer in <a href="#/ch/ch11/ch11-whatif">What if the interviewer said otherwise?</a></p>
+
+<dialogue>
+C: Is this a mobile app, a web app, or both?
+I: Both.
+fork: Road not taken → web-only or mobile-only
+C: What are the most important features?
+I: A user can publish a post and see her friends' posts on the news feed page.
+C: Is the feed sorted in reverse chronological order, or by a score such as close-friend affinity or topic relevance?
+I: To keep things simple, assume reverse chronological order.
+fork: Road not taken → ML-ranked / relevance-sorted feed
+C: How many friends can a user have?
+I: Up to 5,000.
+fork: Road not taken → asymmetric follower model with millions of followers
+C: What is the traffic volume?
+I: 10 million DAU.
+fork: Road not taken → 500M+ DAU global scale
+C: Can a feed contain images and videos, or just text?
+I: It can contain media files, including both images and videos.
+fork: Road not taken → text-only feed
+</dialogue>
+
+<h4>What falls out of that conversation</h4>
+<table>
+  <thead><tr><th>Requirement</th><th>What it means for the design</th></tr></thead>
+  <tbody>
+    <tr><td><b>Web + mobile clients</b></td><td>Expose a clean, versioned HTTP/JSON API behind a load balancer; serve heavy media via CDN.</td></tr>
+    <tr><td><b>Publish + view feed</b></td><td>Split the architecture into two independent flows: feed publishing and feed retrieval.</td></tr>
+    <tr><td><b>Reverse chronological</b></td><td>No ML ranking pipeline needed; posts can be ordered directly by timestamp or time-ordered ID (like Snowflake from <a href="#/ch/ch07">Chapter 7</a>).</td></tr>
+    <tr><td><b>Max 5,000 friends</b></td><td>Fanout per post is bounded for regular users, though we still plan for high-fanout / celebrity accounts.</td></tr>
+    <tr><td><b>10 million DAU</b></td><td>Big enough to require caching, async fanout workers and sharded storage; small enough that an ID-only feed cache fits comfortably in a modest Redis cluster.</td></tr>
+    <tr><td><b>Images and videos</b></td><td>Keep binary media out of the post database and feed cache; store media in object storage and deliver through a CDN.</td></tr>
+  </tbody>
+</table>
+
+<h4>Quick back-of-the-envelope numbers</h4>
+<p>The book stops at “10 million DAU” and “5,000 max friends” without working out QPS or memory. In a real interview, spend 60 seconds turning those two numbers into rough load estimates (assuming 2 posts/day, 10 feed refreshes/day, 300 average friends, and 500 cached post IDs per user):</p>
+<div class="kv">
+  <div><b>~230 / s</b><span>Avg post writes (20M/day)</span></div>
+  <div><b>~70K / s</b><span>Avg fanout writes (× 300 friends)</span></div>
+  <div><b>~1,160 / s</b><span>Avg feed reads (100M/day)</span></div>
+  <div><b>40 GB</b><span>Raw RAM for 500 IDs × 10M DAU</span></div>
+</div>
+<p>Notice what pops out immediately: 230 posts/second looks tiny, until you multiply by 300 friends and get <b>~70,000 cache writes/second</b> (and ~140K–210K/second at peak). That single multiplication explains why fanout has to be asynchronous and why the News Feed Cache only stores 8-byte IDs.</p>
+
+@topic ch11-apis | must | Step 2: news feed APIs | nav=APIs
+<div class="callout tip"><span class="ctitle">In one sentence</span>Clients talk to the backend over HTTP using two primary endpoints: <code>POST /v1/me/feed</code> to publish a post and <code>GET /v1/me/feed</code> to fetch the news feed.</div>
+
+<p>The book highlights the two core endpoints (a full product also has endpoints for adding friends, liking, commenting and uploading media). Below are the two contracts written the way you should present them in an interview—with the authentication token in the <code>Authorization</code> header and the post payload in the JSON body:</p>
+
+<h4>1. Feed publishing API</h4>
+<pre><code>POST /v1/me/feed
+Authorization: Bearer &lt;auth_token&gt;
+Content-Type: application/json
+
+{
+  "content": "Hello",
+  "media_ids": ["m_98213"]
+}</code></pre>
+<ul>
+  <li><b><code>Authorization</code> header:</b> carries the bearer token to authenticate the user.</li>
+  <li><b><code>content</code>:</b> the text body of the post.</li>
+  <li><b><code>media_ids</code> (in practice):</b> pointers to images or videos already uploaded to object storage (e.g., via pre-signed URLs), so large binary uploads don't tie up the post-publishing API servers.</li>
+</ul>
+
+<h4>2. News feed retrieval API</h4>
+<pre><code>GET /v1/me/feed?limit=20&amp;cursor=981234567890
+Authorization: Bearer &lt;auth_token&gt;</code></pre>
+<ul>
+  <li><b><code>Authorization</code> header:</b> identifies whose feed to return.</li>
+  <li><b><code>limit</code> &amp; <code>cursor</code> (in practice):</b> cursor-based pagination (e.g., “give me the next 20 posts older than this post ID”). The book omits pagination parameters, but mentioning cursor pagination in an interview prevents duplicate or skipped posts when new stories arrive at the top.</li>
+</ul>
+{{errata:ch11-e-token}}
+
+@topic ch11-hld | must | Step 2: high-level design (publishing and building) | nav=High-level design
+<div class="callout tip"><span class="ctitle">In one sentence</span>Split the architecture into two flows: publishing writes the post to storage and fans it out to friends' caches, while retrieval reads a user's pre-built feed from cache.</div>
+
+<h4>Flow 1: Feed publishing</h4>
+<p>When a user publishes a post, the data is persisted in the post cache and database, pushed into friends' news feeds, and optionally triggers push notifications.</p>
+
+<diagram caption="Figure 11-2 (corrected) · High-level design of the feed publishing flow" cellw="156" cellh="72">
+dns dns "DNS" @0,0
+client user "User\n~Web browser / Mobile app" @1.8,0
+lb lb "Load balancer" @1.8,1.0
+servers web "Web servers" @1.8,2.0
+service post "Post Service" @0.4,3.0
+service fanout "Fanout Service" @1.8,3.0 accent
+service notif "Notification\nService" @3.2,3.0
+cache pcache "Post Cache" @0.4,4.0
+db pdb "Post DB" @0.4,5.0
+cache nfcache "News Feed\nCache" @1.8,4.0 accent
+
+user -> dns
+user -> lb "POST /v1/me/feed"
+lb -> web
+web -> post
+web -> fanout
+web -> notif
+post -> pcache
+pcache -> pdb
+fanout -> nfcache
+</diagram>
+
+<ul>
+  <li><b>User:</b> views feeds or publishes a post (such as “Hello”) from a web browser or mobile app via <code>POST /v1/me/feed</code>.</li>
+  <li><b>Load balancer:</b> distributes incoming traffic evenly across the stateless web servers.</li>
+  <li><b>Web servers:</b> route requests to the appropriate internal services.</li>
+  <li><b>Post service:</b> persists the post in the Post DB and writes it to the Post Cache.</li>
+  <li><b>Fanout service:</b> pushes the new post into friends' news feeds (stored in the News Feed Cache for fast retrieval).</li>
+  <li><b>Notification service:</b> informs friends that new content is available and dispatches push notifications (the full design of this box is <a href="#/ch/ch10">Chapter 10</a>).</li>
+</ul>
+
+<h4>Flow 2: Newsfeed building (retrieval)</h4>
+<p>At high level, reading a feed is a straight shot to the cache because the heavy lifting was already done during fanout.</p>
+
+<diagram caption="Figure 11-3 · High-level design of newsfeed building (retrieval)" cellw="156" cellh="72">
+dns dns "DNS" @0,0
+client user "User\n~Web browser / Mobile app" @1.8,0
+lb lb "Load balancer" @1.8,1.0
+servers web "Web servers" @1.8,2.0
+service nfs "News Feed Service" @1.8,3.0 accent
+cache nfcache "News Feed Cache" @1.8,4.0 accent
+
+user -> dns
+user -> lb "GET /v1/me/feed"
+lb -> web
+web -> nfs
+nfs -> nfcache
+</diagram>
+
+<ul>
+  <li><b>User:</b> sends <code>GET /v1/me/feed</code> to load the home feed.</li>
+  <li><b>Load balancer:</b> routes the request to a web server.</li>
+  <li><b>Web servers:</b> forward the request to the News Feed Service.</li>
+  <li><b>News Feed Service:</b> fetches the user's news feed IDs from the News Feed Cache.</li>
+  <li><b>News Feed Cache:</b> holds the ordered list of post IDs needed to render the user's feed.</li>
+</ul>
+
+<div class="callout warn"><span class="ctitle">Spot the missing step in the high-level sketch</span>In Figure 11-2, the web server calls Post Service, Fanout Service and Notification Service. In practice, make sure the post is durably written by the Post Service <i>first</i> (so you have a real <code>post_id</code>), and then trigger Fanout and Notification asynchronously via a message queue—otherwise a fanout failure could fail the user's publish request, or a friend could get a notification for a post that hasn't been saved yet.</div>
+
+@topic ch11-pub | must | Step 3: feed publishing deep dive and fanout models | nav=Fanout models
+<div class="callout tip"><span class="ctitle">In one sentence</span>Web servers guard the door with authentication and rate limiting; the fanout service uses a hybrid of push (for regular users) and pull (for celebrities) to balance write cost against read speed.</div>
+
+<p>Now we zoom into the feed publishing flow. Figure 11-4 expands two areas from the high-level design: the <b>web servers</b> (adding authentication and rate limiting) and the <b>fanout service</b> (adding the social graph, user cache, message queue and fanout workers).</p>
+
+<diagram caption="Figure 11-4 (corrected) · Detailed design for feed publishing" cellw="154" cellh="72">
+dns dns "DNS" @0,0
+client user "User\n~Web / Mobile" @1.7,0
+lb lb "Load balancer" @1.7,1.0
+servers web "Web servers\n~Auth &amp; Rate Limiting" @1.7,2.0
+service post "Post Service" @0,2.0
+service notif "Notification\nService" @3.5,2.0
+cache pcache "Post Cache" @0,3.1
+db pdb "Post DB" @0,4.2
+service fanout "Fanout Service" @1.7,3.1 accent
+db graph "Graph DB" @3.5,3.1
+queue mq "Message Queue" @1.7,4.2
+cache ucache "User Cache" @3.5,4.2
+db udb "User DB" @4.8,4.2
+workers fw "Fanout Workers" @1.7,5.2
+cache nfcache "News Feed Cache" @1.7,6.2 accent
+
+user -> dns
+user -> lb "POST /v1/me/feed"
+lb -> web
+web -> post
+web -> notif
+web -> fanout
+post -> pcache
+pcache -> pdb
+fanout -> graph "1. friend IDs"
+fanout -> ucache "2. friends data" lpos=0.45
+ucache -> udb
+fanout -> mq "3"
+mq -> fw "4"
+fw -> nfcache "5"
+</diagram>
+
+<h4>Web servers: authentication and rate limiting</h4>
+<p>Beyond routing traffic, web servers enforce two gates on every publish request:</p>
+<ul>
+  <li><b>Authentication:</b> only users signed in with a valid bearer token may publish posts.</li>
+  <li><b>Rate limiting:</b> caps how many posts a user can publish in a given window (for example, using a token bucket as in <a href="#/ch/ch04">Chapter 4</a>). This is essential to stop spam bots and abusive flooding before they ever reach the fanout queue.</li>
+</ul>
+
+<h4>Fanout service: push vs. pull vs. hybrid</h4>
+<p><b>Fanout</b> is the process of delivering a post to all of a user's friends. There are two classic models, and a third hybrid model that real social networks adopt.</p>
+
+<h4>1. Fanout on write (push model)</h4>
+<p>The news feed is pre-computed at <b>write time</b>. As soon as Alice publishes a post, workers push its <code>post_id</code> directly into every friend's News Feed Cache.</p>
+<proscons>
++ Feeds are updated in near real time and ready immediately.
++ Fetching a feed is very fast: one cache read, because the list is already assembled.
+- Hotkey (celebrity) problem: if a user has millions of friends or followers, fetching the list and pushing to all of them is slow and clogs the fanout pipeline.
+- Wasted compute and memory on inactive users who rarely or never log in.
+</proscons>
+
+<h4>2. Fanout on read (pull model)</h4>
+<p>The news feed is computed on demand at <b>read time</b>. When Bob opens the app, the service looks up Bob's friends, pulls their recent posts, and merges them in reverse chronological order.</p>
+<proscons>
++ Zero wasted work on inactive users: if Bob never logs in, his feed is never computed.
++ No celebrity write-amplification hotkey problem, because nothing is pushed on write.
+- Slow feed reads: every refresh has to fan out across friends' timelines and merge them on the fly.
+</proscons>
+
+<h4>3. The hybrid approach (the book's recommendation)</h4>
+<p>Fast feed retrieval is crucial, so we combine both models:</p>
+<ul>
+  <li><b>Regular users (the vast majority):</b> use <b>fanout on write (push)</b>. With a few hundred friends, pre-computing their feeds is cheap and makes reads instant.</li>
+  <li><b>Celebrities / high-fanout users:</b> use <b>fanout on read (pull)</b>. Their posts are written to their own post cache, and followers pull and merge those posts when they open their feed.</li>
+</ul>
+
+<p>One important caveat on hotkeys: the book mentions that consistent hashing helps mitigate the hotkey problem by distributing data evenly. In reality, consistent hashing spreads <i>distinct keys</i> evenly across shards, so it prevents partition imbalance—but it does <b>not</b> stop a single celebrity's key from hammering the one shard that owns it. Solving a true single-key hotkey takes hybrid fanout (skipping push for celebrities), replicating hot keys into local/hot caches, or splitting a hot key across multiple salted sub-keys.</p>
+{{errata:ch11-e-hotkey}}
+
+<calc title="Fanout write load estimator">{"inputs":[{"id":"dau","label":"Daily active users (DAU)","value":10000000},{"id":"posts","label":"Avg posts per user per day","value":2},{"id":"friends","label":"Avg friends per user","value":300},{"id":"peak","label":"Peak-to-average multiplier","value":3},{"id":"celeb","label":"Celebrity followers (for 1 post)","value":10000000}],"outputs":[{"id":"wps","label":"Avg post write QPS","expr":"dau*posts/86400","fmt":"num","show":"DAU × posts/day ÷ 86,400"},{"id":"fwps","label":"Avg fanout cache writes/sec","expr":"wps*friends","fmt":"int","show":"post QPS × avg friends"},{"label":"Peak fanout cache writes/sec","expr":"fwps*peak","fmt":"int","show":"avg fanout × peak multiplier"},{"label":"Equivalent seconds of normal fanout for 1 celebrity post","expr":"celeb/fwps","fmt":"dur","show":"celebrity followers ÷ avg fanout/sec"}],"note":"Try raising 'Avg friends' to 5,000 or 'DAU' to 100,000,000 to see why async workers and hybrid fanout are non-negotiable."}</calc>
+
+<div class="callout"><span class="ctitle">Real world</span>Twitter famously documented this exact hybrid architecture in Raffi Krikorian's QCon talk (“Timelines at Scale”): normal tweets fanned out on write into followers' Redis timeline caches (~800 tweet IDs per active user), while high-follower accounts (celebrities like Lady Gaga or Barack Obama) were excluded from push fanout and merged at read time—and users inactive for more than ~30 days were dropped from the fanout cache so no work was wasted on them.</div>
+
+@topic ch11-fanout-flow | must | Inside the fanout service and the news feed cache | nav=Fanout workflow
+<div class="callout tip"><span class="ctitle">In one sentence</span>The fanout service fetches friend IDs, filters them by privacy and mute settings, enqueues the job, and lets workers append bare <code>&lt;post_id, user_id&gt;</code> entries to a size-capped News Feed Cache.</div>
+
+<p>Zooming into the fanout subsystem from Figure 11-4 gives us the five-step pipeline in Figure 11-5:</p>
+
+<diagram caption="Figure 11-5 · Close-up of the fanout service (steps 1–5)" cellw="160" cellh="86">
+service fanout "Fanout Service" @0,0 accent
+db graph "Graph DB" @1.9,0
+queue mq "Message Queue" @0,1.2
+cache ucache "User Cache" @1.9,1.2
+db udb "User DB" @3.3,1.2
+workers fw "Fanout Workers" @0,2.4
+cache nfcache "News Feed Cache" @0,3.6 accent
+
+fanout -> graph "1. get friend IDs"
+fanout -> ucache "2. get friends data" lpos=0.45
+ucache -> udb
+fanout -> mq "3"
+mq -> fw "4"
+fw -> nfcache "5"
+</diagram>
+
+<ol class="flow">
+  <li><b>Fetch friend IDs from the social graph store.</b> The book uses a Graph DB here, noting that graph databases fit friend relationships and friend-of-friend recommendations. At massive scale, however, simple 1-hop “get friend IDs” lookups are usually served by a graph API layered over sharded relational/KV storage plus distributed caching (like Facebook's TAO) rather than a standalone graph database.</li>
+  <li><b>Get friends' info from the User Cache and filter.</b> Not every friend should receive the post. You filter out users who muted the author, and respect post-level privacy settings (e.g., “share only with close friends” or “hide from specific people”). In production, you also skip users who haven't logged in for weeks.</li>
+  <li><b>Send the filtered friend list and new <code>post_id</code> to the Message Queue.</b> Putting a queue (such as Kafka or RabbitMQ) between the Fanout Service and Fanout Workers decouples publishing latency from fanout work and absorbs traffic spikes.</li>
+  <li><b>Fanout workers consume from the queue</b> and write entries into the News Feed Cache in parallel.</li>
+  <li><b>Store <code>&lt;post_id, user_id&gt;</code> in the News Feed Cache.</b> Only IDs are stored—never the full user or post objects—and each user's cached list has a configurable cap (say, the latest 500–800 posts).</li>
+</ol>
+{{errata:ch11-e-graphdb}}
+
+<h4>What the News Feed Cache actually holds (Figure 11-6)</h4>
+<p>The book illustrates the News Feed Cache conceptually as a two-column <code>&lt;post_id, user_id&gt;</code> mapping table (Figure 11-6). Storing full post text, images and author profiles inside every friend's feed would blow up RAM by 100× or more; storing only IDs keeps memory tight, and because most users only scroll through their latest posts, capping the list keeps the cache miss rate low.</p>
+
+<table>
+  <caption>Figure 11-6 (illustrated) · Conceptual <code>&lt;post_id, user_id&gt;</code> mapping in the News Feed Cache</caption>
+  <thead><tr><th>post_id</th><th>user_id (feed owner)</th><th>How it is stored in Redis</th></tr></thead>
+  <tbody>
+    <tr><td><code>post_90421</code></td><td><code>user_101</code></td><td rowspan="4">Keyed by recipient: <code>feed:user_101</code> → Redis Sorted Set (<code>ZADD</code> with timestamp or Snowflake ID as score), trimmed with <code>ZREMRANGEBYRANK</code> to keep the newest N posts.</td></tr>
+    <tr><td><code>post_90418</code></td><td><code>user_101</code></td></tr>
+    <tr><td><code>post_90405</code></td><td><code>user_101</code></td></tr>
+    <tr><td><code>post_90399</code></td><td><code>user_101</code></td></tr>
+    <tr><td><code>post_90421</code></td><td><code>user_204</code></td><td rowspan="2">Keyed by recipient: <code>feed:user_204</code> → same <code>post_90421</code> ID appears in Alice's other friends' sorted sets without duplicating the post body.</td></tr>
+    <tr><td><code>post_90412</code></td><td><code>user_204</code></td></tr>
+  </tbody>
+</table>
+
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Storing only <code>post_id</code>s in the News Feed Cache does two things at once: it cuts memory by ~100×, and it means editing or deleting a post only touches the Post Cache in one place instead of rewriting 5,000 friends' feeds.”</div>
+
+@topic ch11-retrieval | must | Step 3: news feed retrieval deep dive | nav=Feed retrieval
+<div class="callout tip"><span class="ctitle">In one sentence</span>Feed retrieval fetches a list of <code>post_id</code>s from the News Feed Cache, hydrates them with full user and post objects from separate caches, returns JSON to the client, and lets the client pull images and videos directly from the CDN.</div>
+
+<p>A list of bare integers isn't a news feed. Figure 11-7 shows how the News Feed Service turns cached IDs into the rich feed cards the user actually sees.</p>
+
+<diagram caption="Figure 11-7 · Detailed design for news feed retrieval" cellw="156" cellh="84">
+dns dns "DNS" @0,0
+client user "User\n~Web / Mobile" @1.7,0
+cdn cdn "CDN\n~images, videos" @3.6,0
+lb lb "Load balancer" @1.7,1.1
+servers web "Web servers\n~Auth &amp; Rate Limiting" @1.7,2.2
+service nfs "News Feed Service" @1.7,3.3 accent
+cache nfcache "News Feed Cache" @1.7,4.5 accent
+cache ucache "User Cache" @3.4,3.1
+db udb "User DB" @4.7,3.1
+cache pcache "Post Cache" @3.4,4.2
+db pdb "Post DB" @4.7,4.2
+
+user -> dns
+user -> cdn "fetch media"
+user -> lb "1. GET /v1/me/feed"
+lb -> web "2"
+web -> nfs "3"
+nfs -> nfcache "4. post IDs"
+nfs -> ucache "5. user objects" lpos=0.45
+ucache -> udb
+nfs -> pcache "5. post objects" lpos=0.45
+pcache -> pdb
+web -> user "6. hydrated JSON" ok from=e to=s curve=95 lpos=0.5 loff=48,0
+</diagram>
+
+<ol class="flow">
+  <li>The user sends <code>GET /v1/me/feed</code> (with <code>Authorization: Bearer …</code>) from a browser or mobile app.</li>
+  <li>The load balancer routes the request to a stateless web server (which checks auth and rate limits).</li>
+  <li>The web server calls the <b>News Feed Service</b>.</li>
+  <li>The News Feed Service fetches the user's latest <code>post_id</code>s from the <b>News Feed Cache</b>. (In the hybrid model, it also pulls recent <code>post_id</code>s from any celebrities the user follows and merges the two lists by timestamp.)</li>
+  <li><b>Hydration:</b> because a feed card needs username, profile picture, post text, media URLs, like counts and whether the viewer liked it, the News Feed Service batch-fetches the full user and post objects from the <b>User Cache</b> and <b>Post Cache</b> (falling back to User DB / Post DB on a cache miss).</li>
+  <li>The fully hydrated news feed is returned to the client as <b>JSON</b>. The client renders the text immediately and fetches any embedded images or videos straight from the <b>CDN</b> using the URLs in the JSON.</li>
+</ol>
+
+<div class="callout"><span class="ctitle">Why media skips the News Feed Service</span>Never proxy images or videos through your API or News Feed Service. Returning signed or public CDN URLs inside a lightweight JSON payload lets the client download megabytes of media from the nearest edge PoP in parallel, while your feed servers stay CPU-light and sub-100 ms.</div>
+
+@topic ch11-cache | must | The five-layer cache architecture | nav=5-layer cache
+<div class="callout tip"><span class="ctitle">In one sentence</span>Because a news feed is read-heavy and touches five very different kinds of data, the book splits the cache tier into five purpose-built layers so each can scale and expire independently.</div>
+
+<p>Lumping post bodies, friend lists, like flags and counters into one generic cache makes capacity planning and eviction a nightmare: a burst of viral video metadata would evict everyone's social graph. Figure 11-8 divides the cache tier into five dedicated layers:</p>
+
+<div class="layers">
+  <div><b>News Feed</b><span><span class="cell">news feed</span> Stores the ordered list of post IDs for each user's feed.</span></div>
+  <div><b>Content</b><span><span class="cell">hot cache</span> <span class="cell">normal</span> Stores full post data. Viral or popular posts are isolated in the <b>hot cache</b> (often replicated across more nodes) so one mega-post doesn't overload a single shard.</span></div>
+  <div><b>Social Graph</b><span><span class="cell">follower</span> <span class="cell">following</span> Stores user relationship data—who follows whom and who is friends with whom—so fanout and hybrid pull don't pound the graph database.</span></div>
+  <div><b>Action</b><span><span class="cell">liked</span> <span class="cell">replied</span> <span class="cell">others</span> Stores per-user interaction state (did <i>this</i> user like or reply to <i>this</i> post?) so the UI can highlight active buttons during hydration.</span></div>
+  <div><b>Counters</b><span><span class="cell">like counter</span> <span class="cell">reply counter</span> <span class="cell">other counters</span> Stores aggregate counts (likes, replies, followers, following) that change far too rapidly to hit the primary database on every tap.</span></div>
+</div>
+<p><i>Figure 11-8 · The five-layer cache architecture for a news feed system.</i></p>
+
+<h4>Why separating these five layers pays off</h4>
+<ul>
+  <li><b>Different read/write ratios:</b> <code>Counters</code> take huge write bursts (thousands of likes per second on a viral post) and tolerate slight eventual consistency; <code>Social Graph</code> changes rarely and is read constantly during fanout.</li>
+  <li><b>Hot-content isolation:</b> splitting <code>Content</code> into <b>hot cache</b> and <b>normal</b> lets you replicate popular posts across many cache nodes or keep them in local L1 caches on the News Feed Service without duplicating the entire post corpus.</li>
+  <li><b>Independent eviction:</b> evicting an old post from <code>normal</code> Content cache won't accidentally evict a user's <code>News Feed</code> ID list or their <code>Action</code> state.</li>
+</ul>
+
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“I wouldn't put everything in one Redis cluster. I'd separate the cache into five logical layers—News Feed IDs, Content (with a hot tier for viral posts), Social Graph, per-user Actions, and Counters—because each has a different access pattern, TTL and hot-key profile.”</div>
+
+@topic ch11-whatif | must | What if the interviewer said otherwise? | whatif | nav=What if…?
+<p>In Step 1, the interviewer kept the problem crisp: reverse-chronological, 5,000 friends max, 10M DAU, text + media, pull-on-refresh. Good interviewers love flipping one of those answers in the last 10 minutes. Here are the six most common forks and how the design changes for each.</p>
+
+<whatif title="What if… the feed must be ranked by ML relevance instead of reverse chronological?" taken="Feed is sorted in reverse chronological order." other="Feed is ranked by ML (close friends, engagement probability, freshness, diversity).">
+<h5>How the design changes</h5>
+<ul>
+  <li><b>Pure pre-computed push is no longer enough.</b> Reverse-chronological order is the same for every viewer of the same post, so pushing into a sorted set at write time works. An ML score depends on <i>who is viewing</i>, <i>what time it is</i>, and <i>how the post is performing right now</i>—none of which you know at write time.</li>
+  <li><b>Read path becomes a multi-stage funnel:</b>
+    <ol>
+      <li><b>Candidate generation:</b> pull a few hundred to a few thousand candidate <code>post_id</code>s from the user's push cache (friends), celebrity timelines, and out-of-network recommendation indexes.</li>
+      <li><b>Feature hydration:</b> fetch user features, author affinity, and post engagement stats from a low-latency <b>feature store</b>.</li>
+      <li><b>Scoring &amp; ranking:</b> pass candidates through an ML ranking service (often a lightweight first-pass model to trim 1,000 → 100, then a heavier neural model to rank the top 100).</li>
+      <li><b>Re-ranking &amp; filtering:</b> apply business rules—deduplicate, enforce author diversity (don't show 5 posts from the same friend in a row), filter seen posts, inject ads.</li>
+    </ol>
+  </li>
+  <li><b>Caching shifts:</b> you can still cache the ranked result briefly per user (e.g., for pagination across pages 1–3 of a session) and pre-compute candidate pools asynchronously.</li>
+</ul>
+<h5>Choose it or avoid it?</h5>
+<p>Every major consumer feed (Facebook, Instagram, TikTok, X's “For You”) runs an ML ranking funnel because engagement jumps dramatically. Avoid it for small team feeds, activity logs, or chronological “Following” tabs where predictability matters more than engagement.</p>
+</whatif>
+
+<whatif title="What if… it's an asymmetric follower model with celebrities (50M+ followers) and no 5,000-friend cap?" taken="Symmetric friends, capped at 5,000 per user." other="Asymmetric followers (Twitter/Instagram style), celebrities have 50M+ followers.">
+<h5>How the design changes</h5>
+<ul>
+  <li><b>Pure fanout-on-write collapses.</b> One post from a 50M-follower account would generate 50 million cache writes—enough to saturate the entire fanout worker pool for minutes and delay regular users' posts.</li>
+  <li><b>Hybrid fanout becomes mandatory.</b> Set a follower threshold (say, 10,000–100,000 followers). Authors below the threshold fan out on write; authors above it are flagged as <b>high-fanout / celebrity</b> and skip push fanout entirely.</li>
+  <li><b>Read-time merge:</b> each user's News Feed Service keeps track of which celebrities the user follows (cached in the Social Graph layer), pulls their recent posts from the Content/Celebrity Post Cache, and k-way merges them with the user's pre-computed push feed.</li>
+  <li><b>Queue isolation:</b> even below the celebrity cutoff, route medium-fanout accounts (say, 5K–50K followers) to a separate fanout queue so one busy account cannot head-of-line block ordinary users with 200 friends.</li>
+</ul>
+<h5>Choose it or avoid it?</h5>
+<p>Mandatory as soon as your graph has a power-law follower distribution. If your product genuinely enforces a low symmetric cap (like Facebook's classic 5,000-friend limit for personal profiles), pure push is far simpler—until you add public Pages or creators.</p>
+</whatif>
+
+<whatif title="What if… posts are text-only (no images or videos)?" taken="Feed supports text, images and videos." other="Text-only posts (e.g., short status updates).">
+<h5>How the design changes</h5>
+<ul>
+  <li><b>The entire media pipeline disappears.</b> No object storage (S3/GCS) upload flow, no pre-signed URLs, no async image resizing or video transcoding pipeline (<a href="#/ch/ch14">Chapter 14</a>), and no media CDN edge caching.</li>
+  <li><b>Storage and bandwidth shrink by orders of magnitude.</b> A 500-byte text post is ~1,000× smaller than a 500 KB image and ~20,000× smaller than a 10 MB video clip.</li>
+  <li><b>Content cache holds far more posts per GB.</b> With 1 KB per post, 100 GB of RAM caches 100 million full posts—meaning your Post Cache hit rate can approach 99.9%.</li>
+</ul>
+<h5>Choose it or avoid it?</h5>
+<p>If the interviewer says “text-only”, explicitly drop the CDN and media storage boxes so you don't look like you're reciting a memorised diagram. You can still mention how you'd add media later via an external object store + CDN URL field.</p>
+</whatif>
+
+<whatif title="What if… we scale 50× to 500 million DAU worldwide?" taken="10 million DAU." other="500 million DAU across multiple continents.">
+<h5>How the design changes</h5>
+<ul>
+  <li><b>Multi-region active-active deployment.</b> A single data centre adds 150–300 ms of round-trip latency for users on other continents. Deploy web tiers, News Feed Services, and all five cache layers in multiple regions, routing users to the nearest region via GeoDNS/Anycast.</li>
+  <li><b>Cross-region fanout:</b> when Alice in Europe posts and has friends in North America and Asia, replicate the post to regional Post DBs/Caches and enqueue regional fanout jobs asynchronously. Accept a few seconds of eventual consistency across continents.</li>
+  <li><b>Sharding everything:</b> at 500M DAU × 500 post IDs × 8 bytes = <b>2 TB raw</b> (~4–8 TB with Redis overhead) just for the News Feed Cache, plus ~3.5M fanout writes/sec on average (~10M/sec peak). Partition the News Feed Cache by <code>user_id</code> across hundreds of shards, and partition the fanout message queue by author or target shard.</li>
+  <li><b>Aggressive inactive-user pruning:</b> only maintain warm push feeds for users active in the last 14–30 days; rebuild on demand when a dormant user returns.</li>
+</ul>
+<h5>Choose it or avoid it?</h5>
+<p>Overkill at 10M DAU (where one region + CDN for media is plenty), essential once global latency and multi-terabyte cache footprints dominate.</p>
+</whatif>
+
+<whatif title="What if… the feed must update in real time without manual refresh?" taken="Pull on refresh via GET /v1/me/feed." other="Live updates pushed to open screens as friends post.">
+<h5>How the design changes</h5>
+<ul>
+  <li><b>Persistent connections for online users.</b> Add a real-time gateway (WebSockets or Server-Sent Events—see <a href="#/ch/ch12">Chapter 12</a>) that tracks which users currently have the feed open.</li>
+  <li><b>Lightweight push signal, not full payload.</b> When a fanout worker writes to <code>feed:user_101</code> and sees <code>user_101</code> is online, push a tiny “new posts available” ping (or the new <code>post_id</code>) rather than auto-scrolling their screen and ruining their reading position. The UI shows a “3 new posts” pill; tapping it fetches the hydrated items via <code>GET /v1/me/feed?since_id=…</code>.</li>
+  <li><b>Fallback to polling:</b> for mobile apps on flaky networks, a 30–60 second conditional poll (<code>If-None-Match</code> / <code>since_id</code>) gives a nearly identical feel without holding millions of idle WebSockets open.</li>
+</ul>
+<h5>Choose it or avoid it?</h5>
+<p>Worth it for live-event feeds (sports, breaking news, stock tickers). For everyday social feeds, a “new posts” pill triggered by lightweight polling or SSE beats pushing raw posts directly into the DOM.</p>
+</whatif>
+
+<whatif title="What if… a user deletes a post, edits it, or blocks/unfollows a friend?" taken="Happy-path publish and read only." other="Edits, deletes, unfollows and blocks must take effect cleanly.">
+<h5>How the design changes</h5>
+<ul>
+  <li><b>Edits and deletes are cheap because feeds store IDs only.</b> Updating a post writes to Post DB + Post Cache once; every friend sees the new text on their next hydration. Deleting a post marks it deleted (tombstone) in Post DB and removes/tombstones it in Post Cache—during hydration, the News Feed Service simply skips any missing or tombstoned IDs. No need to hunt down and scrub 5,000 friend feeds synchronously.</li>
+  <li><b>Unfollow or block:</b> record the unfollow/block in the Social Graph and User Cache immediately. During hydration, filter out any post whose <code>author_id</code> is in the viewer's block/mute set (so a blocked user vanishes <i>instantly</i>), and optionally run an async background job to prune their old IDs from the viewer's News Feed Cache.</li>
+</ul>
+<h5>Choose it or avoid it?</h5>
+<p>Always design for this from day one—especially blocks and deletes, which are safety and legal requirements. The ID-only News Feed Cache is what makes it practical.</p>
+</whatif>
+
+@topic ch11-wrap | good | Step 4: wrap-up talking points | wrap | nav=Wrap-up
+<p>You've designed both flows—feed publishing and news feed retrieval—plus hybrid fanout, hydration and the five-layer cache. If a few minutes remain, the book lists two groups of scalability talking points to bring up (and tie back to <a href="#/ch/ch01">Chapter 1</a> and <a href="#/ch/ch06">Chapter 6</a>).</p>
+
+<h4>1. Scaling the database</h4>
+<ul>
+  <li><b>Vertical vs. horizontal scaling:</b> start with vertical scaling while it's cheap, then scale out horizontally once writes, storage or connections outgrow a single node.</li>
+  <li><b>SQL vs. NoSQL:</b> relational databases (sharded MySQL/PostgreSQL) work well for users, posts and structured relationships; wide-column or key-value NoSQL stores shine for append-heavy timelines and high-throughput counters.</li>
+  <li><b>Primary-replica replication and read replicas:</b> feeds are overwhelmingly read-heavy; offload reads (cache-miss fallbacks, profile lookups) to read replicas while writes go to the primary.</li>
+  <li><b>Consistency models:</b> strong consistency is rarely needed for a news feed. If a friend sees your post 2 seconds after you publish it—or sees 41 likes instead of 42—nobody notices. Eventual consistency buys huge availability and lower latency.</li>
+  <li><b>Database sharding:</b> shard posts by <code>post_id</code> (even write distribution) or by <code>user_id</code> (fast “get all posts by user X” for profile pages and celebrity pull-fanout, at the cost of celebrity shard hotspots).</li>
+</ul>
+
+<h4>2. Other talking points</h4>
+<ul>
+  <li><b>Keep the web tier stateless</b> so you can auto-scale web servers horizontally behind the load balancer.</li>
+  <li><b>Cache data as much as you can</b> across the five cache layers (News Feed, Content, Social Graph, Action, Counters) and push static/media assets to the CDN.</li>
+  <li><b>Support multiple data centers</b> to cut latency for global users and survive regional outages.</li>
+  <li><b>Loosely couple components with message queues</b> (for example, between the Fanout Service and Fanout Workers, and between Post Service and Notification Service) so spikes buffer gracefully.</li>
+  <li><b>Monitor key metrics:</b> QPS during peak hours, p95/p99 feed-refresh latency, fanout lag (time from post publish to cache write), and cache hit rates across all five layers.</li>
+</ul>
+
+<div class="callout say"><span class="ctitle">🎙 The 30-second summary</span>“Two flows: publishing and retrieval. Publish authenticates and rate-limits at stateless web servers, persists to Post DB/Cache, and triggers async fanout through a message queue. We use a hybrid fanout model—push for regular users, pull-and-merge at read time for celebrities—writing only capped lists of <code>post_id</code>s into the News Feed Cache. Retrieval reads those IDs, merges any celebrity posts, hydrates user/post details from a five-layer cache, returns JSON, and serves images and videos from a CDN.”</div>
+
+@compare Fanout models at a glance
+Model | When feed is built | Read latency | Write amplification | Celebrity / hotkey impact | Inactive users | Reach for it when
+<b>Fanout on write (Push)</b> | At publish time | Very fast (single cache read) | High: 1 post → N cache writes | Severe: one celebrity post stalls workers | Wastes compute &amp; RAM unless pruned | Regular users with bounded friend counts (e.g., &le; 5,000)
+<b>Fanout on read (Pull)</b> | When user loads feed | Slower (fan-in + merge on every read) | Minimal (1 write to author's store) | None on write; hot reads handled by Content hot cache | Zero wasted work | Celebrities / high-follower accounts, or tiny early-stage apps
+<b>Hybrid (Push + Pull)</b> | Push for normal users; pull &amp; merge for celebrities | Fast (1 cache read + small celebrity merge) | Bounded (high-fanout users excluded from push) | Mitigated: celebrities never flood fanout workers | Prune dormant users from push cache | Production social feeds (Twitter/X, Instagram, Facebook)
+
+@drill ch11-d1 | Fanout write load and the celebrity shockwave
+<p>Your news feed has <b>10 million DAU</b>. Each active user publishes an average of <b>2 posts per day</b> and has an average of <b>300 friends</b>. Under pure fanout-on-write, how many News Feed Cache writes per second do you average, and what is the peak at 3×? Then suppose one celebrity with <b>10 million followers</b> posts once: how many seconds of the entire platform's average fanout budget does that single post consume?</p>
+@step
+<p><b>Post write QPS.</b> 10,000,000 DAU × 2 posts/day = 20,000,000 posts/day. Divide by 86,400 seconds/day: 20,000,000 ÷ 86,400 ≈ <b>231.5 posts/second</b>.</p>
+@step
+<p><b>Average fanout cache writes/sec.</b> Each post fans out to 300 friends: 231.5 × 300 ≈ <b>69,444 writes/second</b> (~70K/s).</p>
+@step
+<p><b>Peak fanout cache writes/sec.</b> At 3× peak: 69,444 × 3 ≈ <b>208,333 writes/second</b> (~210K/s).</p>
+@step
+<p><b>One celebrity post.</b> Pushing to 10,000,000 followers requires 10,000,000 cache writes. Divide by the platform's average rate: 10,000,000 ÷ 69,444 ≈ <b>144 seconds</b> (nearly 2.5 minutes of total platform fanout capacity, from a single click!).</p>
+@answer
+<p><b>~70K writes/sec average (~210K/sec peak), and one 10M-follower celebrity post equals ~2.4 minutes of the whole platform's normal fanout traffic.</b> That is why real systems switch celebrities to fanout-on-read (hybrid) and isolate fanout behind message queues.</p>
+
+@drill ch11-d2 | Sizing the News Feed Cache: IDs vs. full post objects
+<p>You want to cache the latest <b>500 posts</b> for each of your <b>10 million DAU</b>. Compare the raw RAM required if you store only <b>8-byte</b> 64-bit <code>post_id</code>s versus storing full <b>1 KB</b> post + author objects directly inside every friend's feed.</p>
+@step
+<p><b>Total feed entries.</b> 10,000,000 users × 500 posts/user = <b>5 billion entries</b>.</p>
+@step
+<p><b>ID-only cache.</b> 5,000,000,000 × 8 bytes = 40,000,000,000 bytes = <b>40 GB</b> raw. Even with 2–3× Redis sorted-set overhead (~80–120 GB), that fits easily on a small cluster of memory-optimised nodes.</p>
+@step
+<p><b>Full-object cache.</b> 5,000,000,000 × 1,000 bytes = 5,000,000,000,000 bytes = <b>5 TB</b> raw (and 10+ TB with overhead)—<b>125× more RAM</b>, plus every edit or delete would have to update up to 5,000 duplicated copies.</p>
+@answer
+<p><b>40 GB raw (IDs only) vs. 5 TB raw (full objects): a 125× savings.</b> Store only IDs in the News Feed Cache, keep one shared copy of each post in the Content Cache, and hydrate on read.</p>
+<calc title="News Feed Cache memory">{"inputs":[{"id":"dau","label":"Active users cached","value":10000000},{"id":"cap","label":"Cached posts per user","value":500},{"id":"idb","label":"Bytes per post_id","value":8,"hint":"64-bit ID"},{"id":"objb","label":"Bytes per full post object","value":1000}],"outputs":[{"id":"entries","label":"Total cached entries","expr":"dau*cap","fmt":"si"},{"label":"ID-only cache (raw)","expr":"entries*idb","fmt":"bytes","show":"entries × bytes per ID"},{"label":"Full-object cache (raw)","expr":"entries*objb","fmt":"bytes","show":"entries × bytes per object"},{"label":"Memory multiplier","expr":"objb/idb","fmt":"num","unit":"×"}],"note":"Real Redis sorted sets add ~2–3× overhead for scores and pointers, which scales both options proportionally."}</calc>
+
+@drill ch11-d3 | Feed retrieval QPS and hydration fan-in
+<p>Suppose each of your <b>10 million DAU</b> refreshes their news feed <b>10 times per day</b>, and each page displays <b>20 posts</b>. Estimate average and peak (3×) feed retrieval QPS, and how many post-object lookups per second the Post Cache must serve at peak during hydration.</p>
+@step
+<p><b>Total daily feed reads.</b> 10,000,000 DAU × 10 refreshes/day = <b>100 million feed reads/day</b>.</p>
+@step
+<p><b>Average and peak retrieval QPS.</b> 100,000,000 ÷ 86,400 ≈ <b>1,157 QPS</b>. At 3× peak: 1,157 × 3 ≈ <b>3,472 QPS</b> (~3,500 QPS).</p>
+@step
+<p><b>Hydration fan-in at peak.</b> Each feed read hydrates 20 posts: 3,472 × 20 ≈ <b>69,444 post lookups/second</b> (and up to ~70K author-profile lookups/second, though many posts share authors and deduplicate within a batch).</p>
+@answer
+<p><b>~1,160 QPS average (~3,500 QPS peak) for feed reads, fanning into ~70,000 post-object lookups/sec at peak.</b> This is why hydration must use batched cache fetches (<code>MGET</code> / pipelining) and why the Content and User caches sit in front of the databases.</p>
+
+@card ch11-c1 | A celebrity with 20 million followers posts, and your fanout workers fall 15 minutes behind for everyone. What happened and how do you fix it? | fanout &amp; isolation
+<p>Two things went wrong: a 20M-follower account was routed through push fanout, and all authors shared a single un-isolated queue, causing classic <b>head-of-line blocking</b>.</p>
+<ul>
+  <li><b>Immediate mitigation:</b> move accounts above a follower threshold (e.g., 10K–50K followers) to <b>fanout on read (pull)</b>. Their posts write only to the Post DB/Cache and are merged at read time for followers.</li>
+  <li><b>Queue isolation (bulkheading):</b> split fanout queues by fanout size (small: &lt;500 friends, medium: 500–10K) with separate worker pools so a burst of larger fanouts can never starve ordinary users.</li>
+  <li><b>Chunked jobs:</b> instead of one message with 10,000 friend IDs, split fanout into batches of ~500 IDs so multiple workers process one post in parallel and a retry doesn't redo all 10,000.</li>
+  <li><b>Skip dormant users:</b> don't push to followers who haven't been active in the last 14–30 days; rebuild their feed on read if they return.</li>
+</ul>
+<p>Monitor <b>fanout lag</b> (time from publish to last cache write) per tier and alert when p99 crosses a few seconds.</p>
+
+@card ch11-c2 | What happens when a user scrolls past the 500 cached post IDs, or logs in after six months away and their cache entry was evicted? | cache miss &amp; cold start
+<p>The News Feed Cache is a bounded working set, not the system of record. Both cases are a cache miss and follow the same fallback path:</p>
+<ol>
+  <li><b>Scroll past the cap (deep pagination):</b> the News Feed Service sees the requested cursor is older than the oldest ID in <code>feed:&lt;user_id&gt;</code>. It falls back to <b>fanout on read</b> for that page: fetch the user's friend IDs from the Social Graph Cache, query the Post DB (indexed by <code>(user_id, created_at DESC)</code>) for posts older than the cursor, merge the top 20, and return them. It's slower (a few hundred ms), which is fine because very few users scroll past 500 posts.</li>
+  <li><b>Returning dormant user (empty cache):</b> run the same pull-based backfill to reconstruct the latest ~100–500 <code>post_id</code>s, write them into <code>feed:&lt;user_id&gt;</code>, and mark the user active again so future posts resume push fanout.</li>
+</ol>
+<p>To prevent a thundering herd if a whole Redis shard restarts, coalesce concurrent backfill requests for the same user (single-flight) and rate-limit DB fallback queries.</p>
+
+@card ch11-c3 | How do you handle pagination cleanly when new posts are constantly arriving at the top of the feed? | pagination
+<p>Never use SQL-style <code>OFFSET / LIMIT</code> on a live feed. If a user loads page 1 (items 1–20), and 5 new posts arrive before they scroll to page 2 (items 21–40), items 16–20 shift down and appear again as duplicates—and deep offsets force linear scans.</p>
+<ul>
+  <li><b>Use cursor-based (keyset) pagination:</b> pass an opaque cursor encoding the last seen <code>(created_at, post_id)</code>—or simply the last <code>post_id</code> if IDs are time-ordered (like Snowflake IDs).</li>
+  <li><b>In Redis Sorted Sets:</b> <code>ZREVRANGEBYSCORE feed:user_101 (cursor_score -inf LIMIT 0 20</code> fetches the next 20 older posts in <code>O(log N + 20)</code> time regardless of how many new posts arrived at the top.</li>
+  <li><b>Pull-to-refresh:</b> uses the opposite direction—pass <code>since_id</code> (the newest ID the client already has) to fetch only newer posts above the fold.</li>
+</ul>
+<p>If the feed later switches to ML ranking (where order isn't monotonic by time), store a short-lived snapshot of the ranked ID list in cache keyed by <code>session_id</code> and paginate through that snapshot.</p>
+
+@card ch11-c4 | A user deletes a post—or blocks a friend. How fast does it disappear from everyone's news feed? | deletes &amp; privacy
+<p>Because the News Feed Cache stores only <code>post_id</code>s, both cases can take effect <b>immediately</b> without synchronous fanout deletes:</p>
+<ul>
+  <li><b>Post delete:</b> mark the post deleted (tombstone) in the Post DB and immediately delete or tombstone it in the Post Cache. On the very next feed read, hydration sees the tombstone and drops that ID before returning JSON. An async cleanup job can optionally remove the dead ID from caches later, or let it age out naturally.</li>
+  <li><b>Block or mute:</b> update the Social Graph and the viewer's User/Action Cache synchronously. During hydration, the News Feed Service checks each post's <code>author_id</code> against the viewer's cached block/mute set and strips matching posts on the fly—guaranteeing zero leakage the instant the user hits Block.</li>
+  <li><b>CDN media:</b> for a deleted post containing a photo or video, delete the object from origin storage and issue a CDN purge/invalidation request (or use short-lived signed URLs so old links expire quickly).</li>
+</ul>
+
+@card ch11-c5 | Your News Feed Cache Redis cluster loses a shard. What does the user experience, and how do you recover? | failure modes
+<p>Losing a cache shard should cause a brief latency bump for the affected slice of users, never a full outage:</p>
+<ul>
+  <li><b>High availability first:</b> every Redis shard runs with at least one replica in another availability zone and automatic failover (Redis Sentinel or Cluster). Failover promotes the replica in seconds; only a tiny window of in-flight fanout writes might be missed.</li>
+  <li><b>Cold-shard fallback:</b> if both primary and replica are lost, the News Feed Service detects the cache miss for users hashed to that shard and falls back to <b>on-demand pull</b> (Social Graph + Post Cache/DB) to rebuild each user's feed as they arrive.</li>
+  <li><b>Protect the database:</b> a cold shard can trigger a thundering herd against Post DB. Put a per-shard circuit breaker / rate limit on backfills, serve a smaller initial page (e.g., 10 posts instead of 500), and warm the cache lazily as users request their feeds.</li>
+</ul>
+
+@card ch11-c6 | Product wants to add an ML-ranked feed next quarter. What parts of your design survive, and what has to change? | evolution
+<p>Most of the infrastructure survives—you don't throw away the architecture, you insert a ranking stage into the read path:</p>
+<ul>
+  <li><b>What stays:</b> the APIs, stateless web tier, Post DB/Cache, Media CDN, Social Graph, Action and Counter caches, and even the push fanout pipeline (which now acts as a fast <b>in-network candidate generator</b>).</li>
+  <li><b>What changes:</b>
+    <ol>
+      <li>Instead of returning the top 20 IDs from <code>feed:&lt;user_id&gt;</code> straight to hydration, pull a wider candidate pool (say, 200–500 recent IDs from friends, celebrities, and out-of-network recommendations).</li>
+      <li>Add a <b>Feature Store</b> and <b>Ranking Service</b> between candidate retrieval and hydration to score each candidate for the specific viewer.</li>
+      <li>Add a <b>seen-posts filter</b> (e.g., a per-user Bloom filter or short-TTL set) so high-scoring posts don't stay glued to the top forever.</li>
+      <li>Cache the ranked page list briefly per session so pagination stays consistent as the user scrolls.</li>
+    </ol>
+  </li>
+</ul>
+<p>Latency budget tightens because ranking adds 30–100 ms, so set strict timeouts with a fallback to reverse-chronological order if the Ranking Service is degraded.</p>
+
+@q ch11-q1 | factcheck | at=ch11-apis
+The book shows the feed publishing request as <code>/v1/me/feed?content=Hello&amp;auth_token={auth_token}</code>. What is wrong with passing <code>auth_token</code> in the URL query string?
+- HTTP GET and POST requests do not support query parameters. :: Both GET and POST support query parameters; the issue is security, not HTTP syntax.
+* Access tokens in URLs leak into server logs, proxy logs, browser history and <code>Referer</code> headers; RFC 9700 forbids them in query parameters. :: Pass bearer tokens in the <code>Authorization: Bearer &lt;token&gt;</code> header instead, and send POST payloads like <code>content</code> in the JSON request body.
+- Query parameters are limited to 16 characters, which is too short for a token. :: URLs can be thousands of characters long; length is not the reason tokens don't belong there.
+- Load balancers strip all query parameters before forwarding traffic to web servers. :: Load balancers preserve query parameters by default; in fact, they often log them, which is part of why tokens leak.
+
+@q ch11-q2 | concept | at=ch11-hld
+Which two core flows make up the book's high-level news feed architecture?
+- Authentication and video transcoding :: Those are supporting concerns, not the two primary flows of the feed system.
+* Feed publishing (write path) and news feed building/retrieval (read path) :: Every component in the chapter belongs to either pushing new posts into feeds or reading and hydrating a user's feed.
+- Search indexing and friend recommendations :: Neither is in the chapter's core scope.
+- Sharding and replication :: Those are database scaling techniques discussed in the wrap-up, not the application's two flows.
+
+@q ch11-q3 | tradeoff | at=ch11-pub
+Which pair of drawbacks belongs specifically to <b>fanout on write (push model)</b>?
+- Slow feed retrieval and high read-time CPU usage :: Those are the drawbacks of fanout on read (pull), not fanout on write.
+* The celebrity hotkey problem (slow fanout for users with many friends) and wasted work for inactive users :: Pushing to millions of followers stalls fanout workers, and pre-computing feeds for users who never log in wastes compute and cache memory.
+- Inability to support media files and inability to sort reverse-chronologically :: Push fanout handles both media URLs and reverse-chronological ordering cleanly.
+- Duplicate posts during pagination and inability to delete posts :: Neither is caused by push fanout; pagination depends on cursors, and deletes are cheap when feeds store IDs only.
+
+@q ch11-q4 | factcheck | at=ch11-pub
+The book says consistent hashing helps mitigate the celebrity hotkey problem by distributing requests/data more evenly. How accurate is that?
+- Completely accurate: consistent hashing splits a single celebrity's traffic evenly across all shards. :: A single key hashes to one point on the ring, so all traffic for that key still hits the same shard.
+* Misleading: consistent hashing balances <i>distinct keys</i> across shards, but all traffic for one hot key still lands on one shard. :: True single-key hotkeys require hybrid fanout (pull for celebrities), hot-key replication/caching, or key salting.
+- False: consistent hashing cannot be used with caches at all. :: Consistent hashing is widely used to shard distributed caches; it just doesn't split a single hot key by itself.
+- Accurate only when the number of friends is under 5,000. :: The single-key hashing property has nothing to do with the 5,000-friend cap.
+
+@q ch11-q5 | concept | at=ch11-fanout-flow
+Why does the News Feed Cache store only <code>&lt;post_id, user_id&gt;</code> (lists of post IDs) rather than full post and user objects?
+- Redis cannot store strings longer than 64 bytes. :: Redis values can be up to 512 MB; size limits are not the reason.
+* Storing full objects in every friend's feed would consume vastly more memory (100×+) and force updates/deletes across thousands of copies. :: Storing only 8-byte IDs with a per-user cap keeps RAM small and lets edits or deletes touch the Post Cache in one place.
+- Storing full objects would prevent reverse-chronological sorting. :: You could still sort by timestamp; the issue is memory amplification and write duplication.
+- Clients only render post IDs and never display usernames or text. :: Clients need full post and user data, which the News Feed Service hydrates from User Cache and Post Cache on read.
+
+@q ch11-q6 | concept | at=ch11-retrieval
+In the news feed retrieval flow (Figure 11-7), what does <b>hydration</b> do, and how are images and videos delivered?
+- Hydration compresses the JSON response; images are base64-encoded inside the JSON. :: Base64-encoding images inside JSON bloats payloads and defeats edge caching.
+* The News Feed Service fetches full user and post objects from User Cache and Post Cache to enrich the post IDs, returns JSON, and clients fetch media directly from the CDN. :: Keeping heavy binary media on the CDN keeps the News Feed Service fast and lightweight.
+- The client queries the Post DB and User DB directly for each post ID. :: Clients never query internal databases directly; the News Feed Service hydrates on the backend.
+- Fanout workers copy images into every friend's News Feed Cache at write time. :: News Feed Cache holds only IDs; media lives in object storage and is served via CDN.
+
+@q ch11-q7 | concept | at=ch11-cache
+In the five-layer cache architecture (Figure 11-8), why is the <b>Content</b> layer split into <code>hot cache</code> and <code>normal</code>?
+- So text posts go in <code>normal</code> and video files go in <code>hot cache</code>. :: Video binaries live in object storage and the CDN, not in the Content cache.
+* So viral/popular posts can be isolated and replicated aggressively without crowding out or overloading the cache for ordinary posts. :: Popular posts receive orders of magnitude more reads than normal posts; separating them protects normal cache shards and hit rates.
+- Because <code>normal</code> is stored on disk while <code>hot cache</code> is in RAM. :: Both are cache tiers in memory; the split is by access heat, not disk vs. RAM.
+- Because <code>hot cache</code> stores likes and replies while <code>normal</code> stores friend lists. :: Likes/replies live in the Action and Counters layers; friend lists live in the Social Graph layer.
+
+@q ch11-q8 | scenario
+You are designing a feed for an Instagram-like app: 99.9% of accounts have fewer than 1,000 followers, while 0.1% are celebrities with 1M–50M followers. Feed reads must stay under 100 ms. Which fanout strategy should you choose?
+- Pure fanout on write (push) for everyone :: One post from a 50M-follower celebrity will saturate fanout workers and cause minutes of lag.
+- Pure fanout on read (pull) for everyone :: Every feed refresh has to fan out across hundreds of followed accounts and merge on the fly, hurting read latency.
+* Hybrid fanout: push for regular accounts, pull-and-merge at read time for celebrities above a follower threshold :: Gives sub-100 ms reads for almost all content while keeping celebrity posts from flooding the fanout queue.
+- Store the entire feed in a single SQL table and run a JOIN on every refresh :: Joining social graph and posts on disk on every read won't meet sub-100 ms latency at scale.
+
+@q ch11-q9 | scenario
+Alice publishes a post to her 4,000 friends, then notices a typo two minutes later and edits it. With the book's ID-only News Feed Cache design, what needs to be updated?
+- All 4,000 friends' entries in the News Feed Cache, plus Post DB :: The News Feed Cache only holds <code>post_id</code>, which didn't change.
+* The post record in Post DB and its single entry in Post Cache (Content layer) :: Because every friend's feed references the same <code>post_id</code>, updating the Post Cache once makes the edit visible on the next hydration.
+- The Graph DB and all 4,000 entries in User Cache :: Neither friend relationships nor user profiles changed.
+- Nothing: edited posts must be deleted and re-fanned out under a new ID :: Editing in place is one of the biggest advantages of storing only IDs in the News Feed Cache.
+
+@q ch11-q10 | calc
+A feed system has 10 million DAU. Users publish an average of 2 posts per day and have an average of 300 friends. Roughly how many News Feed Cache writes per second does pure fanout-on-write generate on average?
+- ~230 writes/sec :: 231/s is the raw post publish rate, before multiplying by 300 friends.
+- ~7,000 writes/sec :: That's off by a factor of 10 (only 30 friends per user).
+* ~70,000 writes/sec :: 10M × 2 ÷ 86,400 ≈ 231.5 posts/s; × 300 friends ≈ 69,444 writes/s.
+- ~700,000 writes/sec :: That would require 3,000 average friends per user or 10× the DAU.
+
+@q ch11-q11 | calc
+You cache the latest 500 <code>post_id</code>s (8 bytes each) for 10 million active users. Ignoring data-structure overhead, how much raw RAM does the News Feed Cache need?
+- 4 GB :: Off by a factor of 10 (that's 50 posts per user, not 500).
+* 40 GB :: 10,000,000 × 500 × 8 bytes = 40,000,000,000 bytes = 40 GB raw (roughly 80–120 GB with Redis overhead).
+- 400 GB :: That would be 80 bytes per entry, not 8 bytes.
+- 5 TB :: 5 TB is what you'd need if you stored 1 KB full post objects instead of 8-byte IDs.
+
+@q ch11-q12 | tradeoff
+Why is cursor-based pagination preferred over <code>OFFSET / LIMIT</code> for a live news feed?
+- <code>OFFSET / LIMIT</code> cannot be used with HTTP GET requests. :: HTTP GET can carry any query parameter; the problem is semantic and performance-related.
+* New posts arriving at the top shift offsets, causing duplicate or skipped posts across pages, and large offsets scan linearly. :: A cursor anchored on the last seen <code>post_id</code>/timestamp stays stable as new posts arrive and indexes directly into the sorted list.
+- Cursor-based pagination eliminates the need for a News Feed Cache. :: You still use the News Feed Cache; cursor pagination just reads slices of it cleanly (e.g., <code>ZREVRANGEBYSCORE</code>).
+- Cursor-based pagination works without authentication. :: Authentication is completely independent of pagination style.
+
+@q ch11-q13 | factcheck
+The book recommends a graph database for fetching friend IDs during fanout. How does Facebook's TAO actually handle social graph reads at massive scale?
+- It runs a single giant Neo4j instance in memory. :: A single graph DB instance cannot handle billions of reads per second.
+* It exposes a graph API (objects and associations) backed by a two-tier distributed cache over sharded MySQL. :: Dedicated graph DBs excel at complex multi-hop traversals, but simple 1-hop “get friend IDs” lookups at scale are often served by a heavily cached sharded store.
+- It stores the entire social graph in a CDN. :: CDNs cache static/public content, not private, rapidly mutating social graphs.
+- It recomputes friendships from the News Feed Cache on every write. :: The social graph is the source of truth for fanout, not derived from the feed cache.
+
+@q ch11-q14 | scenario
+Product decides to replace reverse-chronological ordering with a personalised ML-ranked feed scored per viewer. Which assumption of the book's push-only design breaks first?
+- Media files can no longer be served from a CDN. :: Media delivery via CDN is completely unaffected by feed ranking.
+- Posts can no longer be stored in a Post DB. :: Post persistence stays the same.
+* Pre-computing the final feed order at write time no longer works, because relevance depends on the viewer, recency and live engagement at read time. :: You need a read-time candidate-generation and ML ranking funnel (though the push cache can still supply in-network candidates).
+- Rate limiting on the web servers is no longer needed. :: Rate limiting is still essential to prevent spam and abuse on publish.
+
+@errata ch11-e-token | Never pass auth_token in the URL query string
+book: Pages 168–169 (and Figures 11-2, 11-4) define <code>POST /v1/me/feed</code> and <code>GET /v1/me/feed</code> with <code>auth_token</code> as a parameter and show the publish request as <code>/v1/me/feed?content=Hello&amp;auth_token={auth_token}</code>.
+truth: Passing bearer/access tokens in URL query parameters is a well-known security flaw: URLs are recorded in web server access logs, proxy logs, browser history and <code>Referer</code> headers. <b>RFC 9700</b> (OAuth 2.0 Security Best Current Practice, Jan 2025) states clients MUST NOT pass access tokens in URI query parameters (RFC 6750 §2.3 already said SHOULD NOT). Send the token in the <code>Authorization: Bearer &lt;token&gt;</code> header, and put <code>POST</code> payloads like <code>content</code> in the JSON request body.
+src: RFC 9700: Best Current Practice for OAuth 2.0 Security :: https://www.rfc-editor.org/rfc/rfc9700.html
+src: RFC 6750 §2.3: URI Query Parameter :: https://www.rfc-editor.org/rfc/rfc6750.html
+
+@errata ch11-e-hotkey | Consistent hashing does not solve the single-key hotkey problem
+book: Page 172 states: “Consistent hashing is a useful technique to mitigate the hotkey problem as it helps to distribute requests/data more evenly.”
+truth: Consistent hashing distributes <i>distinct keys</i> evenly across shards and minimises key movement when nodes join or leave—which prevents shard imbalance. It does <b>not</b> solve a true hotkey (a single celebrity key receiving massive traffic), because every request for that key still hashes to the same shard. Mitigating hotkeys requires hybrid fanout (pull for celebrities), replicating hot keys into local/hot caches, or splitting the hot key across salted sub-keys (the same caveat noted in <a href="#/ch/ch05">Chapter 5</a>).
+src: Google Research: Consistent Hashing with Bounded Loads :: https://research.google/blog/consistent-hashing-with-bounded-loads/
+src: AWS DynamoDB: Designing partition keys to distribute your workload evenly :: https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-design.html
+
+@errata ch11-e-graphdb | Real-world social graphs at scale rarely rely on a pure graph DB for 1-hop fanout
+book: Page 173 fetches friend IDs from a Graph DB in Step 1, citing a Neo4j friend-of-friend blog post.
+truth: Dedicated graph databases (like Neo4j) are great for multi-hop traversals and friend recommendations, but at large social-network scale, simple 1-hop “get all friends of user X” lookups are usually served by a graph <i>API</i> backed by a distributed cache over sharded relational or key-value storage. Facebook's <b>TAO</b> (USENIX ATC 2013) is the canonical example: a graph data model served by a two-tier distributed cache over sharded MySQL.
+src: USENIX ATC 2013: TAO: Facebook's Distributed Data Store for the Social Graph :: https://www.usenix.org/conference/atc13/technical-sessions/presentation/bronson
+src: Meta Engineering: TAO: The power of the graph :: https://engineering.fb.com/2013/06/25/core-infra/tao-the-power-of-the-graph/
+
+@remember
+- Split every news feed design into two flows: <b>feed publishing</b> (write path) and <b>news feed retrieval</b> (read path).
+- Use <b>hybrid fanout</b>: push (fanout on write) for regular users so reads are instant; pull (fanout on read) for celebrities so one post doesn't stall the fanout workers.
+- Put a <b>message queue</b> between the Fanout Service and Fanout Workers, and skip dormant users so you don't waste compute and cache RAM.
+- Store only <b>capped lists of <code>post_id</code>s</b> in the News Feed Cache (~100× less RAM than full objects, and edits/deletes only touch the Post Cache once).
+- <b>Hydrate</b> post IDs from User Cache and Post Cache on read, return JSON, and serve images/videos directly from a <b>CDN</b>.
+- Divide the cache tier into <b>five layers</b>—News Feed, Content (hot + normal), Social Graph, Action, and Counters—so each scales and evicts independently.
+- Pass auth tokens in the <code>Authorization: Bearer</code> header (never in URLs), and use <b>cursor-based pagination</b> so live posts don't cause duplicates.
+
+@glossary
+News feed :: A continuously updating list of stories (posts, photos, videos, activity) from the people, pages and groups a user follows.
+Fanout :: The process of delivering a newly published post to all of the author's friends or followers.
+Fanout on write (push model) :: Pre-computing each friend's news feed at publish time by pushing the new post ID into their feed cache. Fast reads, expensive for celebrities.
+Fanout on read (pull model) :: Computing a user's news feed on demand when they load the page by pulling and merging recent posts from their friends. Cheap writes, slower reads.
+Hybrid fanout :: Combining push for regular users with pull-and-merge at read time for celebrities or high-follower accounts.
+Hotkey (celebrity) problem :: Overload caused when one heavily followed user or viral post concentrates massive fanout writes or read traffic onto a single shard or worker pool.
+Hydration :: Enriching a bare list of cached <code>post_id</code>s with full user profiles, post text, media URLs, action states and counters before returning JSON to the client.
+News Feed Cache :: An in-memory store (typically Redis sorted sets keyed by <code>user_id</code>) holding a size-capped list of recent <code>post_id</code>s per active user.
+Hot cache :: A dedicated, heavily replicated tier inside the Content cache layer that isolates viral or popular posts so they don't overload ordinary cache shards.
+TAO :: Facebook's distributed data store for the social graph—a graph API backed by a two-tier distributed cache over sharded MySQL.
+Cursor-based pagination :: Paginating a live feed by anchoring on the last seen item's ID or timestamp rather than a numeric offset, preventing duplicates as new posts arrive.
+Head-of-line blocking :: A queue stall where one massive job (like fanning out a celebrity's post to millions of followers) delays smaller, ordinary jobs waiting behind it.
+
+@sources
+USENIX ATC 2013: TAO: Facebook's Distributed Data Store for the Social Graph :: https://www.usenix.org/conference/atc13/technical-sessions/presentation/bronson
+Meta Engineering: TAO: The power of the graph :: https://engineering.fb.com/2013/06/25/core-infra/tao-the-power-of-the-graph/
+High Scalability: The Architecture Twitter Uses to Deal with 150M Active Users (Timelines at Scale) :: https://highscalability.com/the-architecture-twitter-uses-to-deal-with-150m-active-users/
+Redis documentation: Sorted sets :: https://redis.io/docs/latest/develop/data-types/sorted-sets/
+RFC 9700: Best Current Practice for OAuth 2.0 Security :: https://www.rfc-editor.org/rfc/rfc9700.html
+Google Research: Consistent Hashing with Bounded Loads :: https://research.google/blog/consistent-hashing-with-bounded-loads/
+AWS DynamoDB: Designing partition keys to distribute your workload evenly :: https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-design.html

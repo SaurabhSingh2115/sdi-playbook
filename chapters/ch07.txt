@@ -1,0 +1,920 @@
+@chapter
+id: ch07
+num: 7
+title: Design a Unique ID Generator in Distributed Systems
+nav: Unique ID generator
+pages: 110–118
+summary: Every row, tweet and order needs a name that nothing else has. You'll see why the database's auto-increment stops working once there is more than one database, weigh the book's four candidates (multi-master auto-increment, UUID, ticket server, Snowflake) and then take a 64-bit Snowflake ID apart bit by bit. Two surprises on the way: two of the book's four options are the same system, and the clock advice in its wrap-up needs straightening out.
+
+@topic ch07-why | must | Why auto-increment stops working | nav=Why not auto-increment
+<div class="callout tip"><span class="ctitle">In one sentence</span>A unique ID generator gives every new record a number that nothing else in the system will ever get, even while many servers in several data centers are minting IDs at the same instant.</div>
+
+<div class="callout analogy"><span class="ctitle">Think of it like this</span>The “take a number” dispenser at a deli counter. One roll of tickets, one counter: nobody ever holds the same number, and nobody had to think about it. Now open thirty counters in three cities. Either every customer waits while the shop phones head office for the next number, or each shop gets its own roll and two people end up holding ticket 57. This chapter is about a third way.</div>
+
+<p>Your first thought, says the book, is a primary key with the <code>auto_increment</code> attribute in a traditional database. On one server that is perfect: the database is the only place where “the next number” is decided. The book gives two reasons why it stops working in a distributed environment:</p>
+<ul>
+  <li><b>A single database server is not large enough.</b> Once the data is split across several servers, no single place sees every insert.</li>
+  <li><b>Generating unique IDs across multiple databases with minimal delay is challenging.</b> Each database happily counts 1, 2, 3 on its own. To stop them from handing out the same number they would have to agree on every insert, and agreeing costs a network round trip (or a lock) that every write then pays for.</li>
+</ul>
+<diagram caption="Not in the book · Two shards, each with its own auto_increment, issue the same numbers">
+db a "Shard A\n~its own auto_increment" @0,0
+db b "Shard B\n~its own auto_increment" @0,1.3
+servers web "Web servers" @2.4,0.65
+a -> web "1, 2, 3 …" bad
+b -> web "1, 2, 3 …" bad
+</diagram>
+
+<p>So the question of this chapter is not “how do I make up a unique number?”. It is: <b>how little coordination can I get away with, and when do I pay for it?</b> Each of the book's four options sits at a different point on that scale:</p>
+<table>
+  <thead><tr><th>Generators must coordinate…</th><th>Option</th><th>What you pay</th></tr></thead>
+  <tbody>
+    <tr><td>for every single ID</td><td>Ticket server</td><td>A network round trip per ID and a central dependency</td></tr>
+    <tr><td>whenever the set of servers changes</td><td>Multi-master auto-increment (step <i>k</i>)</td><td>Renumbering, and no time order</td></tr>
+    <tr><td>once per generator, at startup</td><td>Snowflake</td><td>Unique machine IDs and well-behaved clocks</td></tr>
+    <tr><td>never</td><td>UUID</td><td>128 bits and, in the book's version, no order</td></tr>
+  </tbody>
+</table>
+
+<h4>What the result looks like (Figure 7-1)</h4>
+<p>The book opens with a <code>user_id</code> column holding five sample IDs. They look like noise. They are not: read with the bit layout this chapter arrives at, each one gives up the millisecond it was created in.</p>
+<table>
+  <thead><tr><th>user_id (the book's Figure 7-1)</th><th>Decoded: created at (UTC)</th><th>Datacenter · machine · sequence</th></tr></thead>
+  <tbody>
+    <tr><td class="num">1227238262110117894</td><td class="nw">2020-02-11 14:29:37.328</td><td>11 · 22 · 6</td></tr>
+    <tr><td class="num">1241107244890099715</td><td class="nw">2020-03-20 21:00:00.496</td><td>11 · 9 · 3</td></tr>
+    <tr><td class="num">1243643959492173824</td><td class="nw">2020-03-27 21:00:00.387</td><td>11 · 22 · 0</td></tr>
+    <tr><td class="num">1247686501489692673</td><td class="nw">2020-04-08 00:43:37.506</td><td>11 · 29 · 1</td></tr>
+    <tr><td class="num">1567981766075453440</td><td class="nw">2022-09-08 21:02:39.381</td><td>27 · 25 · 0</td></tr>
+  </tbody>
+</table>
+<p>Three things to take from this table before any design work. The IDs are plain numbers of 19 digits that fit in 64 bits. The column is in ascending order, and ascending order is also chronological order. And the time was <i>inside</i> the ID all along: no lookup, no second column. (The decoding uses Twitter's layout and epoch, both explained below. You can repeat it with the widget in the timestamp topic.)</p>
+
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“On a single database I'd use auto-increment and stop there. With many writers the question becomes how much coordination each ID costs. I'll go through the options from most coordination to least and pick the one that gives 64-bit, time-sortable IDs.”</div>
+
+@topic ch07-scope | must | Step 1: scope it with the interviewer | scope | nav=Scope
+<p>“Unique ID” leaves a lot open: unique across what, how big, in what order, how many? The book's candidate asks five questions. Each answer closes a door. The dashed notes mark those doors, and <a href="#/ch/ch07/ch07-whatif">What if the interviewer said otherwise?</a> reopens every one of them.</p>
+
+<dialogue>
+C: What are the characteristics of unique IDs?
+I: IDs must be unique and sortable.
+fork: Road not taken → unique is enough, order does not matter
+C: For each new record, does the ID increment by 1?
+I: The ID increments by time, but not necessarily by 1. IDs created in the evening are larger than those created in the morning of the same day.
+fork: Road not taken → strictly previous + 1, no gaps
+C: Do IDs only contain numerical values?
+I: Yes, that is correct.
+fork: Road not taken → any string will do
+C: What is the ID length requirement?
+I: IDs should fit into 64 bits.
+fork: Road not taken → 128 bits are fine
+C: What is the scale of the system?
+I: The system should be able to generate 10,000 IDs per second.
+fork: Road not taken → a few hundred per second on one database
+</dialogue>
+
+<h4>The requirements that fall out</h4>
+<table>
+  <thead><tr><th>Requirement</th><th>What it really means for the design</th></tr></thead>
+  <tbody>
+    <tr><td><b>IDs must be unique</b></td><td>Across every server and data center, for as long as the data lives. A duplicate primary key is silent data corruption, so “very unlikely” has to be backed by arithmetic or by construction.</td></tr>
+    <tr><td><b>IDs are numerical values only</b></td><td>An integer you can store in a <code>BIGINT</code>, compare with <code>&lt;</code> and index cheaply. Letters and hyphens are out.</td></tr>
+    <tr><td><b>IDs fit into 64 bits</b></td><td>8 bytes. That rules out anything that buys uniqueness with sheer width, such as a 128-bit UUID.</td></tr>
+    <tr><td><b>IDs are ordered by date</b></td><td>Sorting by ID must sort by creation time, at least roughly. So time has to sit in the most significant bits.</td></tr>
+    <tr><td><b>Over 10,000 unique IDs per second</b></td><td>10 per millisecond on average. Not a huge number, but more than you want to squeeze through one lock on one database, and peaks will be higher.</td></tr>
+  </tbody>
+</table>
+
+<h4>What the numbers imply</h4>
+<div class="kv">
+  <div><b>10,000 / s</b><span>required rate</span></div>
+  <div><b>10 / ms</b><span>the same rate, per millisecond</span></div>
+  <div><b>864 million</b><span>IDs per day at that rate</span></div>
+  <div><b>9.2 × 10<sup>18</sup></b><span>positive values in 64 bits (2<sup>63</sup>)</span></div>
+</div>
+<p>Divide the last tile by the first: a plain counter would need about <b>29 million years</b> to use up 63 bits at 10,000 IDs per second. Running out of numbers is not the problem. Treat the 64 bits as a <i>budget</i>: you will want to spend some on time, some on “which machine” and some on a counter, and the design work is deciding how many bits each one gets.</p>
+
+<div class="callout warn"><span class="ctitle">The two phrases that carry the design</span>“Not necessarily by 1” is the gift in this dialogue. If gaps are allowed, generators never have to agree on what the last number was, so they never have to talk to each other while working. And “sortable” was left vague: “evening IDs are larger than morning IDs” is a far weaker promise than “the order of the IDs is exactly the order in which things happened”. Ask which one is meant. The design in this chapter delivers the first, not the second.</div>
+
+<div class="callout"><span class="ctitle">Real world</span>These requirements were not invented for the interview. Twitter's 2010 README for Snowflake lists nearly the same ones: at least 10k IDs per second per process, uncoordinated generation, roughly time-ordered, directly sortable, under 64 bits, highly available.</div>
+
+@topic ch07-multimaster | must | Option 1: multi-master replication (auto-increment by k) | nav=Multi-master (step k)
+<p>Step 2 of the book lines up four candidates: <b>multi-master replication</b>, <b>UUID</b>, <b>ticket server</b> and the <b>Twitter Snowflake approach</b>. Each one passes or fails for a specific reason, and those reasons are what an interviewer listens for.</p>
+
+<div class="callout tip"><span class="ctitle">In one sentence</span>Keep the database's <code>auto_increment</code>, but let each of the <i>k</i> database servers count in steps of <i>k</i> from its own starting point, so their number series never meet.</div>
+
+<div class="callout analogy"><span class="ctitle">Think of it like this</span>Two cashiers with pre-printed receipt books: one book has only odd numbers, the other only even ones. They never need to check with each other. It works until a third cashier is hired and every number in both books is already spoken for.</div>
+
+<p>“Multi-master” is the book's term for several database servers that all accept writes (today you would say multi-primary). Figure 7-2 shows two of them:</p>
+<diagram caption="Figure 7-2 · Multi-master replication with k = 2: each server steps by 2 from its own offset">
+db m1 "MySQL\n~starts at 1, step 2" @0,0
+db m2 "MySQL\n~starts at 2, step 2" @0,1.3
+servers web "Web servers" @2.4,0.65
+m1 -> web "1, 3, 5 …"
+m2 -> web "2, 4, 6 …"
+group m1 m2 web dashed
+</diagram>
+<p>With two servers <i>k</i> = 2: the next ID on a server is its own previous ID plus 2. One server produces 1, 3, 5, …, the other 2, 4, 6, …. In MySQL that takes two settings per server: <code>auto_increment_increment</code> (the step, <i>k</i>) and <code>auto_increment_offset</code> (where that server starts). The book grants that this solves some scalability issues, because IDs scale with the number of database servers. Then it lists three major drawbacks. Here is why each one bites.</p>
+
+<h4>1. Hard to scale with multiple data centers</h4>
+<p>The book does not elaborate, but the reason follows from the mechanism: <i>k</i> and the offsets form one global numbering plan. Every writable database in every data center needs a different offset under the same <i>k</i>, so opening a data center means changing a plan that all the existing ones depend on.</p>
+
+<h4>2. IDs do not go up with time across servers</h4>
+<p>Each server moves its counter at its own pace. Say server 1 is busier and has reached 1,001 while server 2 is at 400. The next record written to server 2 gets 402: created later than 1,001, yet smaller. The “ordered by date” requirement is gone. Flickr, which runs exactly this scheme, reported having a few hundred thousand more odd-numbered objects than even-numbered ones.</p>
+
+<h4>3. It does not scale well when a server is added or removed</h4>
+<p>Add a third server and switch everyone to <i>k</i> = 3, with the counters where the last example left them. Each server knows only its own numbers, and MySQL continues a series at the smallest value of <code>offset + N × step</code> above the highest ID that server holds:</p>
+<table>
+  <thead><tr><th>Server</th><th>Issued under k = 2</th><th>New series (k = 3)</th><th>Next IDs</th><th>Result</th></tr></thead>
+  <tbody>
+    <tr><td>1</td><td>odd numbers up to 1,001</td><td>1, 4, 7, …</td><td class="nw">1,003 · 1,006 · 1,009</td><td>Fine: above everything issued so far.</td></tr>
+    <tr><td>2</td><td>even numbers up to 400</td><td>2, 5, 8, …</td><td class="nw">401 · 404 · 407</td><td><b>Duplicates:</b> 401 and 407 are odd, so server 1 handed them out long ago.</td></tr>
+    <tr><td>3 (new)</td><td>nothing</td><td>3, 6, 9, …</td><td class="nw">3 · 6 · 9</td><td><b>Duplicates:</b> 3 and 9 were server 1's, 6 was server 2's.</td></tr>
+  </tbody>
+</table>
+<p>The only safe procedure is a stop-the-world change: pause all writers, find the highest ID issued anywhere, move every counter above it, and switch all servers to the new step at the same moment. Removing a server is easier (its series goes unused), but the next addition costs the same again. The number of servers is baked into the IDs.</p>
+
+<div class="callout"><span class="ctitle">Real world</span>MySQL's manual says these two variables are “intended for use with circular (source-to-source) replication”, and they apply to every auto-increment column on the server. The practical trick is to reserve more lanes than you have servers: MySQL Group Replication sets the step to 7 by default and uses each member's server ID as its offset, which leaves spare lanes in a typical three-member group. The price is that the number space is used up seven times faster, which hardly matters with 64 bits.</div>
+
+<proscons>
++ Reuses a feature the database already has. IDs are compact numbers.
++ No single server mints every ID: in the book's words, IDs can scale with the number of database servers.
+- Hard to scale across multiple data centers: one global numbering plan.
+- IDs do not go up with time across servers.
+- Adding or removing a server means renumbering under a write freeze.
+</proscons>
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Stepping by k avoids collisions by hard-coding the number of servers into the ID sequence. I get unique 64-bit numbers, but not time order, and changing k is a migration. Fine for a fixed pair of databases. Wrong for this problem.”</div>
+
+@topic ch07-uuid | must | Option 2: UUID | nav=UUID
+<div class="callout tip"><span class="ctitle">In one sentence</span>A UUID is a 128-bit number that any machine can make up on the spot; the space is so large that two machines choosing at random will, for all practical purposes, never pick the same one.</div>
+
+<div class="callout analogy"><span class="ctitle">Think of it like this</span>Imagine every parent named their child by drawing 32 random characters. No registry office is needed, because two families drawing the same name is practically impossible. The price: the names are long, and they tell you nothing about who was born first.</div>
+
+<h4>What a UUID looks like</h4>
+<p>The book's example is <code>09c93e62-50b4-468d-bf8a-c07e1040bfb2</code>: 32 hexadecimal digits in groups of 8-4-4-4-12. Two positions are not random. The first digit of the third group is the <b>version</b> (here <code>4</code>, meaning “random”), and the first digit of the fourth group carries the <b>variant</b>. That leaves <b>122 random bits</b>.</p>
+<diagram caption="Figure 7-3 · The UUID design: every web server carries its own ID generator">
+server w1 "Web server" @0,0 w=124
+box g1 "ID gen" @0,0.47 w=124 dashed
+server w2 "Web server" @1,0 w=124
+box g2 "ID gen" @1,0.47 w=124 dashed
+server w3 "Web server" @2,0 w=124
+box g3 "ID gen" @2,0.47 w=124 dashed
+server w4 "Web server" @3,0 w=124
+box g4 "ID gen" @3,0.47 w=124 dashed
+group w1 g1 w2 g2 w3 g3 w4 g4 dashed
+</diagram>
+<p>In this design each web server contains an ID generator and creates IDs independently. No server ever asks another one for anything.</p>
+
+<h4>How unlikely is a collision?</h4>
+<p>By the birthday bound you need about 2.71 × 10<sup>18</sup> random UUIDs before the chance of even one duplicate reaches 50%. At one billion UUIDs per second that takes about <b>86 years</b>. Put differently: after 103 trillion UUIDs the chance of having produced a duplicate is still only one in a billion.</p>
+{{errata:ch07-e-collision}}
+<p>The same arithmetic shows why you cannot take a shortcut and use a random <i>64-bit</i> number. With 64 random bits a 50% chance of a duplicate arrives after about 5 billion IDs, which at this chapter's 10,000 IDs per second is <b>less than six days</b>. Randomness needs width. With only 64 bits you need structure instead. (The last drill of this chapter has the calculation and a calculator.)</p>
+
+<proscons>
++ Generating a UUID is simple. No coordination between servers, so no synchronisation issues.
++ Easy to scale: each web server generates the IDs it consumes, so the ID generator scales with the web tier.
+- IDs are 128 bits long; the requirement is 64.
+- IDs do not go up with time.
+- IDs could be non-numeric.
+</proscons>
+
+<p>Two of those cons deserve a closer look.</p>
+<p><b>“Could be non-numeric.”</b> A UUID <i>is</i> a number, a 128-bit one. What is non-numeric is its usual text form, with the hex digits a–f and the hyphens, and the number itself is twice as wide as a <code>BIGINT</code>. Either way it fails “numerical values that fit into 64 bits”.</p>
+<p><b>“Do not go up with time.”</b> True for the random version 4 of the book's example, and it hurts more than it sounds. A random key lands at a random spot in a B-tree index on every insert; RFC 9562 puts the difference against keys that arrive in order at an order of magnitude or more. That pain is why the UUID standard gained a time-ordered version in 2024, <b>UUIDv7</b>: 48 bits of Unix time in milliseconds first, random bits after.</p>
+<diagram type="bits" caption="Not in the book · UUIDv7 (RFC 9562): time first, randomness where Snowflake puts a machine ID">
+48 "unix_ts_ms" "Unix time in milliseconds"
+4 "ver" "0111"
+12 "rand_a" "random or counter"
+2 "var" "10"
+62 "rand_b" "random"
+</diagram>
+{{errata:ch07-e-uuid7}}
+
+<div class="callout"><span class="ctitle">Real world</span>Flickr turned GUIDs down for the same two reasons the book gives: they “are big, and they index badly in MySQL”. On the other side of the ledger, PostgreSQL 18 added a built-in <code>uuidv7()</code> function.</div>
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“UUIDs buy zero coordination by spending bits: 122 random ones. If you let me have 128 bits I'd take UUIDv7 and we would be done early. You said 64, so randomness is off the table and I have to put structure into the ID.”</div>
+
+@topic ch07-ticket | must | Option 3: ticket server | nav=Ticket server
+<div class="callout tip"><span class="ctitle">In one sentence</span>One database server owns an <code>auto_increment</code> counter, and every application server asks it for the next number.</div>
+
+<div class="callout analogy"><span class="ctitle">Think of it like this</span>The cloakroom at a theatre. One attendant hands out numbered tags, so no two coats ever share a number. If the attendant steps out, nobody can check a coat.</div>
+
+<diagram caption="Figure 7-4 · Ticket server: every web server asks one central database for the next ID">
+server w1 "Web server" @0,0
+server w2 "Web server" @1,0
+server w3 "Web server" @2,0
+server w4 "Web server" @3,0
+db t "Ticket server\n~one MySQL, auto_increment" @1.5,1.5 warn
+w1 -- t
+w2 -- t
+w3 -- t
+w4 -- t
+group w1 w2 w3 w4 t dashed
+</diagram>
+
+<h4>How Flickr's version works</h4>
+<p>The book credits Flickr and points to its engineering blog for the details. They are worth knowing, because the trick is neat. The ticket database holds a table with a single row. To get an ID, a client replaces that row and reads back the auto-increment value the replacement was given:</p>
+<pre><code>REPLACE INTO Tickets64 (stub) VALUES ('a');
+SELECT LAST_INSERT_ID();</code></pre>
+<p>The table never grows, the counter only moves forward, and the database makes the operation atomic. Flickr keeps separate sequences for different kinds of objects (photos, accounts, groups).</p>
+
+<proscons>
++ Numeric IDs.
++ Easy to implement, and it works for small to medium-scale applications.
+- Single point of failure: if the one ticket server goes down, every system that depends on it is stuck. Several ticket servers avoid that but, says the book, bring new challenges such as data synchronisation.
+</proscons>
+
+<p>That last con is where the book and its own source part ways. Flickr's article has a section called “SPOFs”: it runs <b>two</b> ticket servers, one configured to hand out odd numbers and the other even ones, and clients alternate between them. Look at Figure 7-2 again. That <i>is</i> Flickr's production setup: the book's option 1 and option 3 are one system, described twice. Nothing is synchronised between the two servers, so data synchronisation is not the challenge. The price is the one you already met: the two counters drift apart, so the IDs are unique but not in time order.</p>
+{{errata:ch07-e-ticket}}
+
+<h4>Two costs the book leaves implicit</h4>
+<ul>
+  <li><b>A network round trip per ID.</b> Every insert anywhere first waits for a write on the ticket database. The usual refinement is to hand out IDs in blocks: a client asks once and gets, say, 1,000 consecutive numbers to use locally. Fewer round trips, at the price of gaps and looser ordering.</li>
+  <li><b>A hard dependency.</b> A data center that cannot reach the ticket servers cannot create anything.</li>
+</ul>
+
+<div class="callout"><span class="ctitle">Real world</span>Flickr had run ticket servers since January 2006 and called them an example of doing the “dumbest possible thing that will work”. Twitter looked at Flickr-style ticket servers for tweet IDs in 2010 and passed, because they “didn't give us the ordering guarantees we needed”.</div>
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“A ticket server is the smallest thing that works: unique numeric IDs from one counter. I'd run two, odd and even, so it isn't a single point of failure, and accept that the IDs are then unique but not time-ordered. That last part is what disqualifies it here.”</div>
+
+@topic ch07-snowflake | must | Option 4: Twitter Snowflake, or how to split 64 bits | nav=Snowflake
+<p>None of the three options meets all five requirements. Stepping by <i>k</i> and ticket servers give up time order (or keep it only with a single point of failure), and UUIDs are twice too wide. The book's answer is the scheme Twitter built in 2010 for tweet IDs, called Snowflake.</p>
+
+<div class="callout tip"><span class="ctitle">In one sentence</span>Don't generate the ID as one number; assemble it from parts: <i>when</i> it was made, <i>where</i> it was made, and a small counter that separates IDs made at the same time in the same place.</div>
+
+<div class="callout analogy"><span class="ctitle">Think of it like this</span>A shipping label that is built, not looked up: date and time, depot code, machine number, running number. Any machine in any depot can print labels without phoning head office. Two machines can never print the same label, because their codes differ. And sorting the labels sorts the parcels by time.</div>
+
+<p>The book calls it divide and conquer. Figure 7-5 shows how the 64 bits are divided:</p>
+<diagram type="bits" caption="Figure 7-5 · Layout of a 64-bit Snowflake ID">
+1 "0" "sign"
+41 "timestamp" "milliseconds since a custom epoch"
+5 "datacenter ID"
+5 "machine ID"
+12 "sequence number"
+</diagram>
+<table>
+  <thead><tr><th>Section</th><th>Bits</th><th>What it holds</th><th>What that buys</th></tr></thead>
+  <tbody>
+    <tr><td><b>Sign bit</b></td><td class="num">1</td><td>Always 0.</td><td>The ID is a positive number in every signed 64-bit integer type.</td></tr>
+    <tr><td><b>Timestamp</b></td><td class="num">41</td><td>Milliseconds since the epoch, or since a custom epoch. The book uses Twitter's default, 1288834974657, which is Nov 04, 2010, 01:42:54 UTC.</td><td>Time order, for 2<sup>41</sup> ms ≈ 69.7 years.</td></tr>
+    <tr><td><b>Datacenter ID</b></td><td class="num">5</td><td>Which data center.</td><td>2<sup>5</sup> = 32 data centers.</td></tr>
+    <tr><td><b>Machine ID</b></td><td class="num">5</td><td>Which machine inside it.</td><td>2<sup>5</sup> = 32 machines per data center.</td></tr>
+    <tr><td><b>Sequence number</b></td><td class="num">12</td><td>A counter: +1 for every ID generated on that machine or process, reset to 0 every millisecond.</td><td>2<sup>12</sup> = 4,096 IDs per millisecond per machine.</td></tr>
+  </tbody>
+</table>
+<div class="kv">
+  <div><b>69.7 years</b><span>of timestamps in 41 bits</span></div>
+  <div><b>1,024</b><span>generators (32 × 32)</span></div>
+  <div><b>4,096 / ms</b><span>IDs per generator</span></div>
+</div>
+
+<h4>About that sign bit</h4>
+<p>The book says the bit is reserved for future use and could distinguish signed from unsigned numbers. The practical reading: Snowflake only uses 63 bits (41 + 10 + 12), so the top bit of the 64-bit word stays 0. That keeps every ID positive in languages and databases whose 64-bit integer is signed (Java's <code>long</code>, a SQL <code>BIGINT</code>), so a numeric sort is a time sort everywhere.</p>
+
+<h4>Why two IDs can never be equal</h4>
+<p>Take any two IDs and ask where and when they were made:</p>
+<ul>
+  <li><b>On different machines?</b> Their datacenter or machine bits differ.</li>
+  <li><b>On the same machine in different milliseconds?</b> Their timestamp bits differ.</li>
+  <li><b>On the same machine in the same millisecond?</b> Their sequence numbers differ.</li>
+</ul>
+<p>No randomness and no luck: uniqueness holds by construction, as long as three promises are kept. Every generator has a machine ID that no other generator has. A generator's clock never shows the same millisecond twice. And no generator hands out more than 4,096 IDs in one millisecond. The deep dive is about keeping those three promises.</p>
+
+<h4>Why sorting works</h4>
+<p>The timestamp sits in the most significant bits, so comparing two IDs as numbers compares their creation times first. The machine and sequence bits only break ties inside one millisecond.</p>
+
+<h4>Scorecard</h4>
+<table>
+  <thead><tr><th>Requirement</th><th>Snowflake</th></tr></thead>
+  <tbody>
+    <tr><td>Unique</td><td>Yes, by construction (given the three promises).</td></tr>
+    <tr><td>Numerical values only</td><td>Yes: one integer.</td></tr>
+    <tr><td>Fits into 64 bits</td><td>Yes: 1 + 41 + 5 + 5 + 12 = 64.</td></tr>
+    <tr><td>Ordered by date</td><td>Yes: to the millisecond on each machine, roughly across machines.</td></tr>
+    <tr><td>Over 10,000 IDs per second</td><td>One machine can mint 4,096,000 per second in theory, about 410 times the requirement.</td></tr>
+  </tbody>
+</table>
+
+<div class="callout"><span class="ctitle">Real world</span>The recipe has been copied widely. X (Twitter) still documents its IDs as Snowflake IDs made of a timestamp, a worker number and a sequence number. Discord uses the same layout with its own epoch, the first second of 2015. Instagram built a variant inside PostgreSQL with a 13-bit shard ID in the middle.</div>
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“I'll split the 64 bits: 41 for milliseconds since a custom epoch, 10 for which generator, 12 for a per-millisecond counter. Time in the top bits makes IDs sort by time, the generator bits make them unique without any talking, and the counter gives each generator 4,096 IDs per millisecond.”</div>
+
+@topic ch07-deep | must | Step 3: who fills in which bits, and when | nav=Who sets which bits
+<p>The deep dive starts by relisting the layout (the book's Figure 7-6 repeats Figure 7-5). The useful way to look at it the second time: two of the fields are decided once, when a generator starts, and two are decided again for every ID.</p>
+<diagram type="bits" caption="Figure 7-6 · The same layout as Figure 7-5, annotated with when each field is filled in">
+1 "0" "always 0"
+41 "timestamp" "runtime: read from the clock"
+5 "datacenter ID" "fixed at startup"
+5 "machine ID" "fixed at startup"
+12 "sequence number" "runtime: a counter"
+</diagram>
+
+<h4>Fixed at startup: datacenter ID and machine ID</h4>
+<p>These are chosen at startup and generally stay fixed while the system is up. The book warns that any change to them needs careful review, because an accidental change can lead to ID conflicts. The uniqueness argument shows why: the place bits are the <i>only</i> thing that separates two generators. If two processes run with the same pair, then in every millisecond in which both are active they both count 0, 1, 2, … and produce identical IDs. Nothing in the format notices.</p>
+<p>The book stops there. In practice “chosen at startup” needs a mechanism, and it is the one place where Snowflake does coordinate:</p>
+<ul>
+  <li><b>Static configuration:</b> a config file or environment variable per host. Fine for a handful of long-lived machines, fragile once hosts are cloned or auto-scaled.</li>
+  <li><b>A registry:</b> each generator claims its ID in a coordination service and loses the claim when it dies. Twitter's open-source server did this with ZooKeeper:</li>
+</ul>
+<diagram type="seq" caption="Not in the book · How Twitter's open-source Snowflake server claimed its worker ID at startup">
+actors: New generator | ZooKeeper | Peer generators
+New generator -> ZooKeeper: who is registered?
+ZooKeeper --> New generator: the list of workers
+New generator -> Peer generators: your IDs? your time?
+Peer generators --> New generator: worker 3, DC 1, time T
+note New generator: abort if IDs clash or clock is over 10 s off
+New generator -> ZooKeeper: create ephemeral node: worker 12
+ZooKeeper --> New generator: created (exists = abort)
+note New generator: serve IDs as machine 12
+</diagram>
+<p>Two remarks. The 5 + 5 split is a convenience: Twitter's README describes a single 10-bit “configured machine id”, and what matters is 1,024 distinct values. And “machine” really means <i>generator process</i> (the book itself writes “machine/process”): two processes on one host need two IDs.</p>
+
+<h4>Generated at runtime: timestamp and sequence</h4>
+<p>For every request the generator does the following, under a lock so that two threads cannot interleave:</p>
+<ol class="flow">
+  <li>Read the clock: the current time in milliseconds.</li>
+  <li>If the clock shows an <i>earlier</i> time than the previous ID used, something is wrong: refuse. (More on this in <a href="#/ch/ch07/ch07-clock">When the clock lies</a>.)</li>
+  <li>If it is the same millisecond as the previous ID, add 1 to the sequence number. If all 4,096 values are used up, wait for the next millisecond.</li>
+  <li>If it is a new millisecond, reset the sequence to 0.</li>
+  <li>Shift the four parts into place and return the number.</li>
+</ol>
+<pre><code>next_id():                            # one lock around the whole function
+    now = wall_clock_ms()
+    if now &lt; last_ts:                 # the clock went backwards
+        fail                          # or wait until it has caught up
+    if now == last_ts:                # same millisecond as the previous ID
+        seq = (seq + 1) &amp; 4095        # 12 bits: 0 … 4095
+        if seq == 0:                  # all 4,096 used up
+            now = wait_for_next_ms(last_ts)
+    else:
+        seq = 0                       # new millisecond: start over
+    last_ts = now
+    return (now - EPOCH) &lt;&lt; 22 | datacenter_id &lt;&lt; 17 | machine_id &lt;&lt; 12 | seq</code></pre>
+<p>No disk, no network, no other server: a clock read and a few bit operations. That is why a generator can run as a small service of its own (Twitter's was a Thrift service) or as a library inside every application process.</p>
+
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Machine IDs are handed out once, at startup, through a registry, so two generators can never share one. After that every generator is on its own: read the clock, bump or reset the sequence, shift, OR, return. The only shared state is a lock inside one process.”</div>
+
+@topic ch07-timestamp | must | The timestamp: 41 bits that make IDs sortable | nav=Timestamp (41 bits)
+<div class="callout tip"><span class="ctitle">In one sentence</span>The top 41 bits count milliseconds since a custom epoch. That is what makes a larger ID a later ID, and it gives the scheme an expiry date about 69.7 years after that epoch.</div>
+
+<div class="callout analogy"><span class="ctitle">Think of it like this</span>A car odometer with 41 binary digits that was set to zero on 4 November 2010 and ticks once per millisecond. Read it and you know how far you are from the start. Like every odometer it rolls over one day: in July 2080.</div>
+
+<p>The book calls these the most important 41 bits: as timestamps grow with time, IDs are sortable by time.</p>
+<p>Be precise about what that buys. Sorting by ID sorts by the clock of whichever machine made each ID, to the millisecond. On one generator that is a strict order. Across generators it is a rough one: two IDs made in the same millisecond on different machines are ordered by machine number, and if one machine's clock runs 20 ms behind another's, its IDs sort 20 ms early. Twitter called its IDs “roughly sortable” and promised they would be out of order by no more than about a second.</p>
+{{errata:ch07-e-ksorted}}
+
+<h4>Reading the time out of an ID (Figure 7-7)</h4>
+<p>The book's example is the ID below. Its fields say datacenter 10, machine 12, sequence 0; as a decimal number the whole ID is 1248292468186988544.</p>
+<diagram type="bits" caption="Figure 7-7 (top row) · The example ID, cut into its five fields" width="760">
+1 "0" "sign"
+41 "00100010101001011010011011000101101011000" "timestamp"
+5 "01010" "datacenter 10"
+5 "01100" "machine 12"
+12 "000000000000" "sequence 0"
+</diagram>
+<diagram caption="Figure 7-7 · From the 41 timestamp bits back to a UTC time">
+box b "the 41 timestamp bits\n00100010101001011010011011000101101011000" @0,0
+box d "297616116568" @0,1
+box u "1586451091225" @0,2
+box t "Apr 09 2020 16:51:31 UTC" @0,3 ok
+b -> d "to decimal" loff=52,0
+d -> u "+ Twitter epoch 1288834974657" loff=112,0
+u -> t "convert milliseconds to UTC time" loff=116,0
+</diagram>
+<ol class="flow">
+  <li>Read the 41 timestamp bits as a decimal number: <b>297616116568</b>. That is milliseconds since the custom epoch.</li>
+  <li>Add the Twitter epoch, 1288834974657: <b>1586451091225</b>. That is milliseconds since 1970, an ordinary Unix timestamp.</li>
+  <li>Convert it to a date: <b>Apr 09 2020 16:51:31 UTC</b>.</li>
+</ol>
+<p>In code the first two steps are one line: <code>(id &gt;&gt; 22) + 1288834974657</code>.</p>
+<p>The book notes that the conversion works in the other direction as well. Take a UTC time in milliseconds, subtract the epoch and shift the result left by 22 bits: that is the smallest ID any generator could have produced at that instant. It turns “everything created after 9 April” into a plain comparison on the ID, with no date column involved. Discord's API documentation describes this trick for paging through results.</p>
+
+<widget name="snowflake"/>
+<p>Try it with 1248292468186988544 (the Figure 7-7 example) or with any ID from Figure 7-1.</p>
+
+<h4>How long do 41 bits last?</h4>
+<p>The largest value 41 bits can hold is 2<sup>41</sup> − 1 = 2,199,023,255,551 milliseconds. Divide by 1,000 (seconds), by 3,600 (hours), by 24 (days) and by 365 (years) and you get about <b>69.7 years</b>; the book rounds down to 69. With Twitter's epoch the field overflows on 10 July 2080.</p>
+<p>This is why the epoch is a custom one. Had the count started at the Unix epoch of 1970, forty years would have been spent before the first ID was made, and 41 bits would run out in September 2039. An epoch close to launch day pushes the overflow as far away as it will go. After 69 years, says the book, you need a new epoch or some other technique to migrate IDs. (What such a migration involves is one of the follow-up cards.)</p>
+
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Forty-one bits of milliseconds last about 69.7 years from whatever epoch I pick, so I pick one close to launch. Time in the top bits gives rough time order for free, and I can turn any ID back into its creation time with a shift and an add.”</div>
+
+@topic ch07-sequence | must | The sequence number: 12 bits for the busy millisecond | nav=Sequence (12 bits)
+<div class="callout tip"><span class="ctitle">In one sentence</span>The last 12 bits are a counter that separates IDs made by the same machine in the same millisecond; it restarts at 0 every millisecond and allows 4,096 IDs before the generator has to wait.</div>
+
+<div class="callout analogy"><span class="ctitle">Think of it like this</span>The timestamp is the stopwatch; the sequence number is the photo finish. When several IDs cross the line in the same millisecond on the same machine, the sequence decides their order.</div>
+
+<p>Twelve bits give 2<sup>12</sup> = 4,096 combinations. The field is 0 unless more than one ID is generated in the same millisecond on the same server, so in theory a machine supports at most 4,096 new IDs per millisecond.</p>
+
+<h4>Tiny example</h4>
+<p>Four requests reach the generator of Figure 7-7 (datacenter 10, machine 12):</p>
+<table>
+  <thead><tr><th>Clock (ms since the epoch)</th><th>Request</th><th>Sequence</th><th>ID</th></tr></thead>
+  <tbody>
+    <tr><td class="num">297616116568</td><td>first</td><td class="num">0</td><td class="num">1248292468186988544</td></tr>
+    <tr><td class="num">297616116568</td><td>second, same millisecond</td><td class="num">1</td><td class="num">1248292468186988545</td></tr>
+    <tr><td class="num">297616116568</td><td>third, same millisecond</td><td class="num">2</td><td class="num">1248292468186988546</td></tr>
+    <tr><td class="num">297616116569</td><td>fourth, one millisecond later</td><td class="num">0</td><td class="num">1248292468191182848</td></tr>
+  </tbody>
+</table>
+<p>Inside a millisecond consecutive IDs differ by 1. The next millisecond starts 2<sup>22</sup> = 4,194,304 higher, because one tick of the timestamp is worth everything below it.</p>
+
+<h4>When the counter runs out</h4>
+<p>If a 4,097th request arrives within one millisecond, the generator must not wrap around to 0: that would repeat an ID. Twitter's implementation waits until the clock reaches the next millisecond and continues there. The caller sees a delay of under a millisecond, not an error.</p>
+
+<h4>Is 4,096 per millisecond enough?</h4>
+<div class="kv">
+  <div><b>4,096,000 / s</b><span>one machine, in theory</span></div>
+  <div><b>4.19 billion / s</b><span>all 1,024 machines</span></div>
+  <div><b>0.24%</b><span>of one machine: what 10,000 IDs/s needs</span></div>
+</div>
+<p>On paper, far more than enough. A real generator is limited by how fast its callers can reach it long before the sequence field becomes the limit: Twitter's own stated requirement was a minimum of 10k IDs per second per process. One machine covers this chapter's requirement. You run several for availability, not for capacity.</p>
+
+<div class="callout warn"><span class="ctitle">Watch out: the low bits are not random</span>At ordinary traffic most milliseconds see at most one ID per machine, so the sequence is almost always 0 and most IDs end in twelve zero bits. Two of the five IDs in Figure 7-1 are exact multiples of 4,096. If you choose a shard with <code>id % 16</code>, or any other power of two, nearly everything lands in shard 0. Hash the ID first, or shard on something else.</div>
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Twelve sequence bits give each generator 4,096 IDs per millisecond, about four million per second. If a burst exceeds that, the generator waits for the next millisecond instead of wrapping. We need 10,000 per second in total, so capacity is not the constraint. Clocks and machine IDs are.”</div>
+
+@topic ch07-clock | good | When the clock lies: the failure mode that matters | nav=When the clock lies
+<p>The book leaves clocks to a single bullet in the wrap-up. They deserve a card of their own, because “what if the clock goes backwards?” is usually the first follow-up question about this design.</p>
+
+<div class="callout tip"><span class="ctitle">In one sentence</span>Snowflake needs one promise from each machine: my clock never shows the same millisecond twice. Whether different machines agree on the time matters far less than you would think.</div>
+
+<div class="callout analogy"><span class="ctitle">Think of it like this</span>A shop's receipt printer stamps the time on every receipt. When the clocks go back an hour in autumn, it spends an hour printing times it has printed before. Receipts from those two hours cannot be told apart unless something else on them differs.</div>
+
+<h4>Three different clock problems</h4>
+<table>
+  <thead><tr><th>Problem</th><th>What happens to the IDs</th><th>How bad</th></tr></thead>
+  <tbody>
+    <tr><td><b>Two machines' clocks disagree</b> (skew)</td><td>Both keep producing unique IDs, because their machine bits differ. Only the ordering between them is off, by the amount of the skew.</td><td>Cosmetic: within the “roughly sorted” promise.</td></tr>
+    <tr><td><b>One machine's clock jumps backwards</b></td><td>That machine is about to reuse milliseconds it has used before, with the sequence starting at 0 again: same timestamp, same machine bits, same sequence.</td><td>Duplicates, unless the generator notices.</td></tr>
+    <tr><td><b>A generator restarts</b></td><td>The last timestamp it used lived only in memory. If the clock was set back while it was down, it cannot notice.</td><td>Duplicates, rarely. Needs a deliberate safeguard.</td></tr>
+  </tbody>
+</table>
+{{errata:ch07-e-clock}}
+
+<h4>Why would a clock go backwards?</h4>
+<p>Computer clocks drift, and a time service such as NTP keeps correcting them. Small errors are corrected by <i>slewing</i>: the clock runs slightly fast or slow until it is right, and never moves backwards. Larger errors are corrected by <i>stepping</i>: the clock is set to the right time in one jump. The standard NTP daemon steps when the offset exceeds 128 ms by default, so a clock that was running fast gets stepped back. The same happens when an operator sets the time by hand, or when a leap second is applied as a step (the reason Google and AWS spread, or “smear”, leap seconds over 24 hours instead).</p>
+<p>Now picture a generator that has issued an ID at time 1,000 (in milliseconds) when its clock is stepped back to 950. For the next 50 ms the clock shows times the generator has already used. A generator that only asks “is this a new millisecond?” resets its sequence to 0 and re-issues, bit for bit, IDs it handed out 50 ms earlier.</p>
+
+<h4>What a generator can do about it</h4>
+<ol>
+  <li><b>Refuse and wait.</b> This is what Twitter's Snowflake does. It remembers the last timestamp it used; while the clock reads earlier than that, it rejects requests. Safe and simple. The generator is unavailable for the length of the step, so callers need a second generator to turn to.</li>
+  <li><b>Never step back in the first place.</b> Configure the time service to slew only. Snowflake's README recommends exactly that, next to “use NTP”.</li>
+  <li><b>Keep counting on the old timestamp.</b> For a small step, carry on with the last timestamp and keep increasing the sequence until real time has caught up. No downtime, but the sequence numbers can run out, and the IDs run slightly ahead of the wall clock.</li>
+  <li><b>Survive restarts.</b> Persist a high-water mark (the last timestamp plus a margin, written to disk every few seconds) and at startup wait until the clock has passed it. Or reserve a few bits for a counter that is bumped after every restart or backward step, which is what the “clock sequence” field of UUID version 1 is for.</li>
+  <li><b>Check before joining.</b> Twitter's server compared its clock with its peers at startup and refused to start if it was more than 10 seconds away from their average.</li>
+</ol>
+<p>One tool does not solve this on its own: the operating system's <i>monotonic</i> clock never goes backwards, but it counts from an arbitrary starting point (on Linux, from boot), so it cannot be the timestamp. A generator can read the wall clock once at startup and advance by the monotonic clock from then on. Steps no longer touch it while it runs, and the restart safeguard covers the rest.</p>
+
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Skew between machines only blurs the ordering; the machine bits keep IDs unique. The dangerous case is one machine's clock stepping backwards. My generator tracks the last timestamp it used and refuses to go below it, the time service is set to slew, and after a restart the generator waits until the clock has passed a persisted high-water mark.”</div>
+
+@topic ch07-whatif | must | What if the interviewer said otherwise? | whatif | nav=What if…?
+<p>The scoping dialogue closed five doors, and the design quietly assumed a sixth thing that nobody asked about. Interviewers like to reopen them (“and if it didn't have to fit in 64 bits?”), so here is each branch replayed with the other answer.</p>
+
+<whatif title="What if… IDs did not have to be numeric?" taken="Yes: IDs contain numerical values only." other="No. Any string will do.">
+<h5>What you'd be building instead</h5>
+<p>String identifiers: a UUID in its 36-character text form, a ULID (26 characters of Crockford base 32, designed to sort as text), a base-62 rendering of a 64-bit number, or a type-prefixed ID such as <code>ord_7Hq2…</code>.</p>
+<h5>How the design changes</h5>
+<ul>
+  <li><b>The generator hardly changes; the representation does.</b> Uniqueness still has to come from somewhere, structure or randomness. What you gain is freedom in width and alphabet.</li>
+  <li><b>Sorting becomes a property of the encoding.</b> Strings compare character by character, so the encoding must be fixed-width, most significant part first, in an alphabet whose characters are in ASCII order. Otherwise “10” sorts before “9”.</li>
+  <li><b>Storage grows.</b> 8 bytes become 16 (a binary UUID) or 26 to 36 (text), in the primary key and again in every index and foreign key that repeats it.</li>
+  <li><b>You can add meaning:</b> a prefix that names the object type, or a check digit that catches typos.</li>
+</ul>
+<h5>Choose it or avoid it?</h5>
+<p>Keep 64-bit integers for keys inside the database: nothing is cheaper to index and join. Use strings at the edges. In fact even numeric IDs should cross a JSON API as strings. JavaScript numbers are exact only up to 2<sup>53</sup>, and a Snowflake ID outgrows that 25 days after its epoch: the first ID of Figure 7-1, parsed as a JSON number, arrives in a browser as 1227238262110118000. X and Discord both serialise their Snowflake IDs as strings for this reason. (<a href="#/ch/ch08">Chapter 8</a> turns numeric IDs into short strings with base 62.)</p>
+</whatif>
+
+<whatif title="What if… every ID had to be exactly the previous one plus 1?" taken="IDs increase with time, but not necessarily by 1." other="Yes: strictly sequential, no gaps.">
+<h5>What you'd be building instead</h5>
+<p>One logical counter that every writer goes through. “Previous plus 1” is a fact about the whole system, so two servers cannot both know it without talking to each other: every ID now costs a coordinated step.</p>
+<h5>How the design changes</h5>
+<ul>
+  <li><b>Uncoordinated generators are out.</b> No Snowflake, no UUID, no odd/even pair. You need a single writer (one primary database with a sequence) or a counter kept by a consensus system.</li>
+  <li><b>Throughput and availability shrink to those of that one counter.</b> While its leader fails over, nobody gets an ID. Twitter looked at ZooKeeper sequential nodes for tweet IDs and rejected them on these grounds: not enough performance, and lower availability for no real payoff.</li>
+  <li><b>Truly gapless is harder still.</b> If a transaction takes number 41 and then rolls back, 41 is gone. Ordinary database sequences accept that; PostgreSQL's documentation states outright that its sequences cannot be used to obtain gapless numbering. To close the gap the number has to be assigned inside the same transaction that commits the record, which makes all writers queue.</li>
+  <li><b>No batching.</b> Handing each server a block of 1,000 numbers, the standard speed-up, creates both gaps and reordering.</li>
+</ul>
+<h5>Choose it or avoid it?</h5>
+<p>Only where a rule from outside engineering demands it: invoice numbers, cheque numbers, some ledgers. Even then keep it off the hot path: give the record a Snowflake-style primary key right away and assign the gapless business number in a separate, serialised step.</p>
+</whatif>
+
+<whatif title="What if… 128 bits were allowed?" taken="IDs should fit into 64 bits." other="128 bits are fine.">
+<h5>What you'd be building instead</h5>
+<p>Almost nothing: use UUIDv7. A 48-bit millisecond timestamp in front, 74 bits of randomness (or a counter plus randomness) behind it.</p>
+<h5>How the design changes</h5>
+<ul>
+  <li><b>Machine IDs disappear.</b> With 74 fresh random bits per ID there is nothing to assign: no registry, no startup check. Any process can generate IDs, including a phone that is offline.</li>
+  <li><b>Uniqueness becomes statistical.</b> It rests on a good random source, not on structure. The odds are excellent, but they are odds.</li>
+  <li><b>Clock trouble loses its teeth.</b> A clock that steps back scrambles the ordering for a while. It does not create duplicates, because the random bits still differ.</li>
+  <li><b>Order inside a millisecond is random,</b> unless the generator uses the optional counter that the RFC describes, and that only orders IDs from one process.</li>
+</ul>
+<h5>What it costs you</h5>
+<p>Twice the bytes in every primary key, foreign key and index, and an ID that no longer fits a <code>BIGINT</code> column or a 64-bit integer in code.</p>
+<h5>Choose it or avoid it?</h5>
+<p>For a new system with no 64-bit constraint this is the pragmatic default, and databases are meeting it halfway: PostgreSQL 18 ships <code>uuidv7()</code>. Stay with 64 bits when IDs must fit existing integer columns or protocols, or when tables are so large that 8 extra bytes per reference are real money. Twitter's reason in 2010 was compatibility: it had already been through one painful widening of tweet IDs and did not want another.</p>
+</whatif>
+
+<whatif title="What if… IDs did not need to be ordered by time?" taken="IDs must be unique and sortable: evening IDs are larger than morning IDs." other="Unique is enough. Order does not matter.">
+<h5>What you'd be building instead</h5>
+<p>Anything that is unique: random UUIDv4, Flickr's odd/even ticket servers, or a 64-bit layout with no timestamp at all, such as a machine ID followed by a per-machine counter.</p>
+<h5>How the design changes</h5>
+<ul>
+  <li><b>The clock leaves the design.</b> No timestamp means no backwards-clock hazard and no expiry date in 2080. A machine ID plus a counter that is persisted in blocks never needs to know what time it is.</li>
+  <li><b>Writes spread out.</b> Time-ordered keys send every insert to the “newest” end of the key space. On a single B-tree that is ideal. In a database that splits data across servers by key range it is a hotspot: Google's Spanner documentation tells you not to start a primary key with a value that increases monotonically, and suggests UUIDv4 or bit-reversed sequences.</li>
+  <li><b>You lose the free index.</b> “Newest first” now needs a <code>created_at</code> column with an index of its own, and the ID is no longer usable as a cursor.</li>
+</ul>
+<h5>Choose it or avoid it?</h5>
+<p>Decide by the storage engine and the queries. A B-tree on one node and feeds sorted by recency: keep the time order. A range-partitioned distributed database under heavy insert load, or IDs that must not reveal when something was created: drop it.</p>
+</whatif>
+
+<whatif title="What if… the system were small?" taken="The system should be able to generate 10,000 IDs per second, across many servers." other="A few hundred IDs per second. One database is plenty.">
+<h5>What you'd be building instead</h5>
+<p>Nothing new: a <code>BIGINT</code> identity column, the auto-increment this chapter started with.</p>
+<h5>How the design changes</h5>
+<ul>
+  <li><b>No generator, no machine IDs, no clock rules.</b> The one primary database already puts all writes in a single order, so its counter is unique for free.</li>
+  <li><b>Availability is no worse than before.</b> If that database is down you cannot write the row anyway, so the counter adds no new single point of failure.</li>
+  <li><b>The ID exists only after the insert.</b> Code that wants to know the ID beforehand (to build related rows, to make a retry idempotent, to create records on a client) has to wait for the round trip.</li>
+</ul>
+<h5>Where it breaks</h5>
+<p>The day a second writable database appears. Plan the exit now: when that day comes, switch new records to Snowflake-format IDs. Those are around 2 × 10<sup>18</sup> today, far above any counter you will have reached, so they cannot collide with the old IDs and they sort after them.</p>
+<h5>Choose it or avoid it?</h5>
+<p>Choose it whenever one database is enough. Flickr served a very large site from a pair of plain MySQL counters. Saying “at this scale I'd use the database sequence, and here is my trigger for changing” beats drawing a ZooKeeper cluster nobody needs.</p>
+</whatif>
+
+<whatif title="What if… IDs must not reveal when or how many?" taken="Nothing: the candidate never asked. The design assumes an ID may give away its creation time." other="IDs appear in public URLs. They must be unguessable and leak neither timing nor volume.">
+<h5>What leaks today</h5>
+<p>A Snowflake ID is an open book: creation time to the millisecond, which data center, which machine. The widget in the timestamp topic decodes any of them. Plain counters leak something worse: sign up twice, a day apart, and the difference between your two IDs is your target's daily sign-up count. (Allied statisticians estimated German tank production in the Second World War the same way, from the serial numbers of captured tanks.)</p>
+<h5>How the design changes</h5>
+<ul>
+  <li><b>Split the two jobs.</b> Keep the Snowflake ID as the internal primary key, where compactness and order matter. Add a second, random identifier for the outside world (a UUIDv4, or 128 random bits in base 62) with a unique index, and translate at the API boundary.</li>
+  <li><b>Not UUIDv7 for this.</b> Its first 48 bits are the creation time. RFC 9562 itself says to use the random version 4 when UUIDs take part in anything security-related.</li>
+  <li><b>Unguessable is not authorised.</b> The same RFC says UUIDs must not be used as security capabilities, meaning identifiers whose mere possession grants access. Check permissions on every request regardless.</li>
+</ul>
+<h5>Choose it or avoid it?</h5>
+<p>Worth the extra column and index for anything customer-facing where volume or timing is sensitive: orders, invoices, accounts, support tickets. Not needed for IDs that never leave your own systems. And not sufficient for password resets or share links: those need long random secrets that expire.</p>
+</whatif>
+
+@topic ch07-wrap | good | Step 4: wrap-up talking points | wrap | nav=Wrap-up
+<p>The chapter compared four ways to generate unique IDs (multi-master replication, UUID, ticket server and a Snowflake-like generator) and settled on Snowflake, because it supports all the requirements and scales in a distributed environment. If there is time left, the book suggests three more talking points.</p>
+
+<h4>1. Clock synchronization</h4>
+<p>The design assumes that ID generation servers have usable clocks, and the book names the Network Time Protocol as the most popular way to keep them in step, without going into the details. The version to give in an interview: clocks on different machines never agree exactly (NTP typically keeps them within tens of milliseconds over the Internet and under a millisecond on a good local network), and that only blurs the ordering between machines. What can break uniqueness is a single machine's clock moving backwards. <a href="#/ch/ch07/ch07-clock">When the clock lies</a> has the full picture, including an errata note on the book's wording.</p>
+
+<h4>2. Section length tuning</h4>
+<p>The 41/10/12 split is a choice, not a law. The book's example: fewer sequence bits and more timestamp bits suit applications with low concurrency and a long life. Real systems have made exactly this kind of trade:</p>
+<table>
+  <thead><tr><th>System</th><th>Time</th><th>Place</th><th>Counter</th><th>What the split buys</th></tr></thead>
+  <tbody>
+    <tr><td><b>Twitter Snowflake</b> (the book)</td><td>41 bits of 1 ms ticks: 69.7 years</td><td>5 + 5 bits: 1,024 generators</td><td>12 bits: 4,096 per ms</td><td>A balanced default.</td></tr>
+    <tr><td><b>Sonyflake</b></td><td>39 bits of 10 ms ticks: 174 years</td><td>16 bits: 65,536 machines</td><td>8 bits: 256 per 10 ms (25,600 per second)</td><td>The book's example made real: long life, many machines, a low rate on each.</td></tr>
+    <tr><td><b>Instagram</b></td><td>41 bits of 1 ms ticks</td><td>13 bits: a logical shard ID</td><td>10 bits: 1,024 per ms per shard</td><td>Generated inside PostgreSQL, and the ID tells you its shard.</td></tr>
+    <tr><td><b>Discord</b></td><td>42 bits of 1 ms ticks from 2015: about 139 years</td><td>5 + 5 bits: worker and process</td><td>12 bits</td><td>Twice the lifetime by using the sign bit. IDs travel as strings.</td></tr>
+  </tbody>
+</table>
+<calc title="Tune the bit layout">{"inputs":[{"id":"t","label":"Timestamp bits","value":41},
+ {"id":"tick","label":"Length of one tick","value":1,"unit":"ms"},
+ {"id":"m","label":"Machine bits","value":10,"hint":"datacenter + machine"},
+ {"id":"s","label":"Sequence bits","value":12}],
+ "outputs":[{"label":"Bits used","expr":"t+m+s","fmt":"int","show":"63 keeps the sign bit free"},
+ {"label":"Lifetime after the epoch","expr":"2^t*tick/1000","fmt":"dur","show":"2^timestamp bits × tick"},
+ {"label":"Generators","expr":"2^m","fmt":"int","show":"2^machine bits"},
+ {"label":"IDs per second per generator","expr":"2^s*1000/tick","fmt":"int","show":"2^sequence bits per tick"}],
+ "note":"Presets to try: Sonyflake 39 / 10 ms / 16 / 8 · Instagram 41 / 1 ms / 13 / 10 · Discord 42 / 1 ms / 10 / 12."}</calc>
+
+<h4>3. High availability</h4>
+<p>An ID generator is mission-critical: when it stops, nothing new can be created anywhere. Snowflake makes high availability unusually cheap, because running generators share no state:</p>
+<ul>
+  <li><b>Run several per data center</b> and let callers use any of them. There is nothing to replicate and no failover protocol; a dead generator stops being asked.</li>
+  <li><b>Keep data centers independent.</b> Thanks to the datacenter bits no generator ever needs to reach another site.</li>
+  <li><b>Depend on the registry only at startup.</b> If ZooKeeper (or whatever hands out machine IDs) is down, new generators cannot start, but the running ones must keep working.</li>
+  <li><b>Let a sick generator remove itself.</b> One whose clock has stepped back should fail its health check and leave the load to the others.</li>
+  <li><b>Make retries harmless.</b> A caller that times out asks another generator. If the first ID was ever produced it is wasted, and a gap is fine.</li>
+</ul>
+<diagram caption="Not in the book · One way to deploy it: generators that share nothing, coordination only at startup">
+servers app "App servers" @0,1
+lb lb "Load balancer" @1.5,1
+server g1 "ID generator\n~datacenter 1 · machine 0" @3.2,0
+server g2 "ID generator\n~datacenter 1 · machine 1" @3.2,1
+server g3 "ID generator\n~datacenter 1 · machine 2" @3.2,2
+store reg "Registry\n~ZooKeeper or etcd" @5.2,0
+ext ntp "Time service\n~NTP, slew only" @5.2,2
+app -> lb "next ID?"
+lb -> g1
+lb -> g2
+lb -> g3
+g1 --> reg "claim machine ID\nat startup"
+g3 --> ntp "clock sync"
+group "Data center 1" g1 g2 g3
+</diagram>
+
+<div class="callout say"><span class="ctitle">🎙 The 30-second summary</span>“Requirements: unique, numeric, 64-bit, time-sortable, 10,000 per second. Auto-increment needs a single database; stepping by k and ticket servers lose time order or add a central dependency; UUIDs are 128 bits. So Snowflake: 41 bits of milliseconds since a custom epoch, 10 bits of generator ID claimed from a registry at startup, 12 bits of per-millisecond sequence. That is about 69.7 years, 1,024 generators and 4,096 IDs per millisecond each. IDs are roughly time-ordered, not strictly. A generator refuses to go backwards in time, the time service slews, and I run several generators per data center because they share nothing.”</div>
+
+@compare The four approaches at a glance (plus one the book predates)
+Approach | Coordination needed | Size and format | Ordered by time? | Biggest weakness | Reach for it when
+<b>Multi-master auto-increment</b> (step k) | Once, when k and the offsets are set; then one database write per ID | 64-bit number | No: each server's counter runs at its own pace | Adding or removing a server means renumbering | You have a small, fixed set of writable databases
+<b>UUID</b> (version 4, as in the book) | None | 128 bits; the text form has letters | No | Twice the size, and random inserts into every index | IDs must be created anywhere with zero setup, and 128 bits are acceptable
+<b>Ticket server</b> | A round trip to a central database for every ID (or every block) | 64-bit number | Yes with one server; no with Flickr's odd/even pair | A central dependency on the write path | A small to medium system that already runs MySQL
+<b>Snowflake</b> | Once per generator, at startup (the machine ID) | 64-bit number: 41 + 10 + 12 bits | Yes, roughly (to the millisecond, k-sorted across machines) | Needs clocks that never go backwards and unique machine IDs | Large scale, 64 bits, time-sorted: this chapter's requirements
+<b>UUIDv7</b> (not in the book; RFC 9562, 2024) | None | 128 bits | Yes, to the millisecond | Still 128 bits | A new system without a 64-bit constraint
+
+@drill ch07-d1 | How long do 41 bits of milliseconds last?
+<p>The timestamp field has <b>41 bits</b> and counts <b>milliseconds</b> since the custom epoch 1288834974657 (4 November 2010, 01:42:54 UTC). How many years of IDs is that, and when does the field overflow? What if the count had started in 1970 instead?</p>
+@step
+<p><b>Largest value.</b> 2<sup>41</sup> − 1 = 2,199,023,255,551 ms. Mental shortcut: 2<sup>10</sup> ≈ 10<sup>3</sup>, so 2<sup>40</sup> ≈ 10<sup>12</sup> and 2<sup>41</sup> ≈ 2.2 × 10<sup>12</sup>.</p>
+@step
+<p><b>To seconds, then years.</b> 2.2 × 10<sup>12</sup> ms ÷ 1,000 = 2.2 × 10<sup>9</sup> s. One year is 365 × 24 × 3,600 = 31,536,000 ≈ 3.15 × 10<sup>7</sup> s. So 2.2 × 10<sup>9</sup> ÷ 3.15 × 10<sup>7</sup> ≈ <b>69.7 years</b>.</p>
+@step
+<p><b>Overflow date.</b> November 2010 plus 69 years and about 8 months is <b>July 2080</b> (to the day: 10 July 2080).</p>
+@step
+<p><b>With the Unix epoch.</b> 1970 + 69.7 years lands in <b>September 2039</b>. Forty of the 69.7 years would have passed before the first ID existed.</p>
+@answer
+<p><b>About 69.7 years: until July 2080 with Twitter's epoch, and only until 2039 had the count started in 1970.</b> That is the whole case for a custom epoch close to launch day. The book rounds to “~69 years”; either figure is fine in an interview as long as you can derive it.</p>
+<calc title="Timestamp lifetime">{"inputs":[{"id":"bits","label":"Timestamp bits","value":41},
+ {"id":"tick","label":"Length of one tick","value":1,"unit":"ms"}],
+ "outputs":[{"id":"n","label":"Distinct timestamps","expr":"2^bits","fmt":"si","show":"2^bits"},
+ {"label":"Lifetime after the epoch","expr":"n*tick/1000","fmt":"dur","show":"timestamps × tick length"}],
+ "note":"Try 42 bits (Discord's layout), or 39 bits with 10 ms ticks (Sonyflake's)."}</calc>
+
+@drill ch07-d2 | Can it mint 10,000 IDs per second?
+<p>The layout has a <b>12-bit</b> sequence, <b>5</b> datacenter bits and <b>5</b> machine bits. The requirement is <b>10,000 IDs per second</b>. How much headroom is there, per machine and for the whole fleet?</p>
+@step
+<p><b>Per millisecond, per machine.</b> 2<sup>12</sup> = <b>4,096</b> IDs.</p>
+@step
+<p><b>Per second, per machine.</b> 4,096 × 1,000 ms = <b>4,096,000</b> IDs.</p>
+@step
+<p><b>Whole fleet.</b> 2<sup>5</sup> × 2<sup>5</sup> = 1,024 generators. 4,096,000 × 1,024 ≈ <b>4.19 billion</b> IDs per second.</p>
+@step
+<p><b>Against the requirement.</b> 10,000 per second is 10 per millisecond: 10 ÷ 4,096 ≈ <b>0.24%</b> of one machine's sequence space.</p>
+@answer
+<p><b>One machine has about 410 times the required capacity; the full fleet about 420,000 times.</b> So you do not add generators for throughput. You add them so that one can be down (or waiting for its clock) without anyone noticing. The practical limit of a single generator is the network in front of it, not the 12 bits.</p>
+<calc title="Snowflake throughput">{"inputs":[{"id":"seq","label":"Sequence bits","value":12},
+ {"id":"dc","label":"Datacenter bits","value":5},
+ {"id":"mc","label":"Machine bits","value":5},
+ {"id":"need","label":"Required IDs per second","value":10000}],
+ "outputs":[{"id":"perms","label":"IDs per millisecond per machine","expr":"2^seq","fmt":"int","show":"2^sequence bits"},
+ {"id":"persec","label":"IDs per second per machine","expr":"perms*1000","fmt":"int"},
+ {"id":"gens","label":"Generators","expr":"2^(dc+mc)","fmt":"int","show":"datacenters × machines"},
+ {"label":"Whole fleet, IDs per second","expr":"persec*gens","fmt":"si"},
+ {"label":"Share of one machine the requirement uses","expr":"need/persec*100","fmt":"pct"}]}</calc>
+
+@drill ch07-d3 | Take a Snowflake ID apart by hand
+<p>Here is the Figure 7-7 example as a decimal number: <b>1248292468186988544</b>. The layout is 1 + 41 + 5 + 5 + 12 bits and the epoch is 1288834974657. Find the timestamp, the datacenter, the machine, the sequence and the creation time. Hint: shifting right by <i>n</i> bits is an integer division by 2<sup>n</sup>.</p>
+@step
+<p><b>Split off the low 22 bits</b> (5 + 5 + 12). 2<sup>22</sup> = 4,194,304. Then 1248292468186988544 ÷ 4,194,304 = <b>297,616,116,568</b> remainder 1,359,872. The quotient is the timestamp field.</p>
+@step
+<p><b>Datacenter.</b> The remainder holds 5 + 5 + 12 bits. 1,359,872 ÷ 2<sup>17</sup> (131,072) = <b>10</b> remainder 49,152.</p>
+@step
+<p><b>Machine and sequence.</b> 49,152 ÷ 2<sup>12</sup> (4,096) = <b>12</b> remainder <b>0</b>. Machine 12, sequence 0.</p>
+@step
+<p><b>Creation time.</b> 297,616,116,568 + 1,288,834,974,657 = 1,586,451,091,225 ms since 1970, which is <b>9 April 2020, 16:51:31 UTC</b>.</p>
+@answer
+<p><b>Timestamp 297616116568, datacenter 10, machine 12, sequence 0, created 2020-04-09 16:51:31 UTC.</b> In code: <code>id &gt;&gt; 22</code>, <code>(id &gt;&gt; 17) &amp; 31</code>, <code>(id &gt;&gt; 12) &amp; 31</code> and <code>id &amp; 4095</code>. Check yourself with the Snowflake widget in the timestamp topic, then decode one of the IDs from Figure 7-1 the same way.</p>
+
+@drill ch07-d4 | Re-budget the 63 bits
+<p>You are designing IDs for a fleet of gateways: up to <b>50,000</b> generators, each needing at most <b>2,000 IDs per second</b> at peak, and the product must not run out of IDs for <b>150 years</b>. You still have 63 usable bits. Find a layout.</p>
+@step
+<p><b>Machine bits.</b> 2<sup>15</sup> = 32,768 is too few for 50,000 generators; 2<sup>16</sup> = 65,536 is enough. <b>16 bits.</b></p>
+@step
+<p><b>Timestamp with 1 ms ticks.</b> 150 years ≈ 150 × 3.15 × 10<sup>7</sup> s ≈ 4.7 × 10<sup>12</sup> ms. 2<sup>42</sup> ≈ 4.4 × 10<sup>12</sup> falls short, so you need <b>43 bits</b> (about 279 years).</p>
+@step
+<p><b>What is left for the sequence.</b> 63 − 43 − 16 = <b>4 bits</b>: 16 IDs per millisecond, or 16,000 per second. That covers 2,000 per second, but a burst of 17 IDs within one millisecond already has to wait.</p>
+@step
+<p><b>Alternative: coarser ticks.</b> With 10 ms ticks, 150 years is 4.7 × 10<sup>11</sup> ticks. 2<sup>38</sup> ≈ 2.7 × 10<sup>11</sup> falls short; 2<sup>39</sup> ≈ 5.5 × 10<sup>11</sup> fits: <b>39 bits</b> (174 years). Sequence: 63 − 39 − 16 = <b>8 bits</b>, 256 IDs per 10 ms, or 25,600 per second.</p>
+@answer
+<p><b>39 bits of 10 ms ticks + 16 machine bits + 8 sequence bits</b> meets all three targets with room for bursts. It is also exactly Sonyflake's default layout. The 43 + 16 + 4 variant with millisecond ticks works too, with less burst room. The price of the coarse tick: IDs sort to 10 ms instead of 1 ms. This is the book's “section length tuning” talking point as an exercise: years, machines and burst rate all come out of the same 63 bits.</p>
+<calc title="Bit budget">{"inputs":[{"id":"t","label":"Timestamp bits","value":39},
+ {"id":"tick","label":"Length of one tick","value":10,"unit":"ms"},
+ {"id":"m","label":"Machine bits","value":16},
+ {"id":"s","label":"Sequence bits","value":8}],
+ "outputs":[{"id":"used","label":"Bits used","expr":"t+m+s","fmt":"int"},
+ {"label":"Bits to spare (of 63)","expr":"63-used","fmt":"int"},
+ {"label":"Lifetime after the epoch","expr":"2^t*tick/1000","fmt":"dur"},
+ {"label":"Generators","expr":"2^m","fmt":"int"},
+ {"label":"IDs per second per generator","expr":"2^s*1000/tick","fmt":"int"}]}</calc>
+
+@drill ch07-d5 | Would a random ID be safe?
+<p>A version-4 UUID has <b>122 random bits</b>. (a) How many must you generate before the chance of at least one duplicate reaches 50%, and how long does that take at <b>1 billion per second</b>? (b) Repeat for a random <b>64-bit</b> number at this chapter's <b>10,000 IDs per second</b>.</p>
+@step
+<p><b>The birthday bound.</b> With N possible values, a 50% chance of a collision arrives after about √(2 × N × ln 2) ≈ 1.18 × √N draws. The square root is the whole story: collisions start long before the space is anywhere near full.</p>
+@step
+<p><b>UUIDv4.</b> N = 2<sup>122</sup>, so √N = 2<sup>61</sup> ≈ 2.3 × 10<sup>18</sup>, and 1.18 × 2.3 × 10<sup>18</sup> ≈ <b>2.7 × 10<sup>18</sup></b> UUIDs.</p>
+@step
+<p><b>How long.</b> At 10<sup>9</sup> per second: 2.7 × 10<sup>9</sup> s ÷ 3.15 × 10<sup>7</sup> s per year ≈ <b>86 years</b>.</p>
+@step
+<p><b>64 random bits.</b> √N = 2<sup>32</sup> ≈ 4.3 × 10<sup>9</sup>, so about 5.1 × 10<sup>9</sup> IDs. At 10<sup>4</sup> per second that is 5.1 × 10<sup>5</sup> s ≈ <b>5.9 days</b>.</p>
+@answer
+<p><b>About 86 years for UUIDv4 at a billion per second; under six days for 64 random bits at 10,000 per second.</b> The first number is why nobody checks UUIDs for duplicates (and it is 86, not the book's 100). The second is why a 64-bit ID cannot be random and has to be built from time, place and a counter.</p>
+<calc title="Collision odds for random IDs">{"inputs":[{"id":"bits","label":"Random bits in the ID","value":122,"hint":"UUIDv4 has 122"},
+ {"id":"rate","label":"IDs generated per second","value":1000000000}],
+ "outputs":[{"id":"n","label":"IDs until a duplicate is 50% likely","expr":"sqrt(2*pow(2,bits)*ln(2))","fmt":"si","show":"√(2 × 2^bits × ln 2)"},
+ {"label":"Time to get there","expr":"n/rate","fmt":"dur"},
+ {"label":"IDs until a duplicate is one-in-a-billion likely","expr":"sqrt(2*pow(2,bits)*0.000000001)","fmt":"si"}],
+ "note":"Set the bits to 64 and the rate to 10,000 to see why a random 64-bit ID is not an option."}</calc>
+
+
+@card ch07-c1 | It's 2080 and your 41-bit timestamp is about to overflow. How do you migrate without downtime or collisions? | epoch migration
+<p>First, do not reset the epoch in place on the same table: new IDs would start near 0 and collide with historical rows from 2010, and they would sort <i>before</i> existing data. You have three real options, all planned years ahead:</p>
+<ul>
+  <li><b>Reclaim the sign bit (42 bits of time).</b> If every database column, service and API handles unsigned 64-bit integers (or serialises IDs as strings), switching from 41 to 42 timestamp bits doubles the lifetime to ~139 years with zero renumbering. Discord started at 42 bits for this reason.</li>
+  <li><b>Widen to 128 bits (UUIDv7).</b> Run a classic expand-and-contract schema migration: add a new <code>uuid</code> column, dual-write both IDs for new rows, backfill old rows in batches, cut reads and foreign keys over, then retire the 64-bit column.</li>
+  <li><b>Era-partitioned tables.</b> If old data is archived into cold storage by year, a new era table can safely start a fresh epoch, as long as IDs never mix across eras without an era tag.</li>
+</ul>
+<p>The honest Staff-level takeaway: migrating a primary key that lives in every foreign key, log, cache and partner integration is a multi-year effort. That is why choosing a custom epoch at launch and budgeting timestamp bits carefully up front is worth the thought.</p>
+
+@card ch07-c2 | You deploy Snowflake inside Kubernetes with auto-scaling pods. How do you assign unique 10-bit machine IDs safely? | machine IDs
+<p>Static environment variables break the moment pods are auto-scaled or rescheduled, and 10 bits only give 1,024 slots total, so you cannot burn a fresh ID on every restart forever. The design depends on fleet size:</p>
+<ul>
+  <li><b>Run a dedicated ID service, not an embedded library</b>, if you have thousands of app pods. One generator already mints 4 million IDs/s, so 10–20 dedicated generator pods per data center easily handle 100,000+ IDs/s while staying well inside the 1,024-slot budget.</li>
+  <li><b>StatefulSet ordinals.</b> When the generator pool is small and fixed per cluster (say 16 pods), Kubernetes StatefulSets give each pod a stable ordinal (<code>0..15</code>) combined with a cluster-level datacenter ID. No extra registry needed.</li>
+  <li><b>Lease-based registry (etcd / ZooKeeper).</b> For dynamic fleets, each generator claims an ephemeral lease on an unused slot in <code>0..1023</code>, renews it via heartbeat, and stops minting IDs <i>before</i> the lease TTL expires if it loses contact with the registry—preventing two pods from ever holding the same slot simultaneously.</li>
+</ul>
+<p>In all cases, keep the registry off the hot path: once a pod holds its slot, it never talks to the registry per ID.</p>
+
+@card ch07-c3 | One of your Snowflake generators just had its clock stepped backwards by 500 ms. Walk through what happens to callers and how the system stays up. | failure modes
+<p>The generator compares <code>now</code> against <code>last_ts</code> and immediately detects the 500 ms regression. How it reacts depends on the size of the step:</p>
+<ul>
+  <li><b>Tiny step (a few milliseconds):</b> you can block briefly until <code>now &gt;= last_ts</code>, or keep incrementing on <code>last_ts</code> until real time catches up. Callers barely notice.</li>
+  <li><b>Large step (500 ms):</b> waiting stalls every caller for half a second and risks exhausting the 4,096-per-ms sequence. Instead, fail fast with an error, fail the generator's readiness probe so the load balancer removes it from rotation immediately, and let callers retry on a healthy sibling generator in the same data center.</li>
+  <li><b>Prevention:</b> configure NTP/chrony to <i>slew</i> rather than step, use leap-smearing time servers, read the wall clock once at startup and advance by the OS monotonic clock while running, and persist a high-water mark so a restart cannot reuse old timestamps either.</li>
+</ul>
+<p>Page on any backward-clock event: a 500 ms step in production usually points to a misconfigured NTP daemon or a VM live-migration stall that will hit other nodes too.</p>
+
+@card ch07-c4 | Your team wants to shard a PostgreSQL table by <code>id % 16</code> using Snowflake IDs. What goes wrong, and how do you fix it? | sharding &amp; hotspots
+<p>Snowflake IDs carry two sharding traps that catch teams off guard:</p>
+<ul>
+  <li><b>Low-bit skew with modulo sharding.</b> At 10,000 IDs/s spread across several generators, most milliseconds see 0 or 1 ID on a given machine, so the 12-bit sequence field is almost always <code>0</code>. Computing <code>id % 16</code> inspects only the lowest 4 bits, which means nearly every row lands on shard 0.</li>
+  <li><b>Hotspot with range sharding.</b> If you shard by ID range instead, every new insert has the largest timestamp and hammers the single “newest” shard—the exact reason Cloud Spanner's schema guide warns against monotonically increasing primary keys.</li>
+</ul>
+<p>Three clean fixes: shard on a natural domain key (<code>user_id</code> or <code>tenant_id</code>) instead of the record ID; hash the Snowflake ID (<code>hash(id) % N</code> or consistent hashing) before picking a shard; or embed the logical shard ID directly in the middle bits of the ID—Instagram's 13-bit shard layout—so routing a lookup to its shard is a bit-shift with no lookup table.</p>
+
+@card ch07-c5 | A frontend engineer reports that clicking a newly created order opens the wrong order—and its ID ends in <code>000</code>. What happened? | debugging
+<p><b>JavaScript IEEE-754 number truncation.</b> JavaScript represents all numbers as 64-bit floats, which are exact only up to <code>Number.MAX_SAFE_INTEGER</code> = 2<sup>53</sup> − 1 (9,007,199,254,740,991). A Snowflake ID exceeds 2<sup>53</sup> just 25 days after its custom epoch, because 22 low bits plus 31 timestamp bits already fill 53 bits (2<sup>31</sup> ms ≈ 24.85 days).</p>
+<ul>
+  <li><b>The failure:</b> the backend sent the 64-bit integer as a raw JSON number. <code>JSON.parse()</code> silently rounded the lowest bits to zero, turning <code>1227238262110117894</code> into <code>1227238262110118000</code>. The browser then requested the wrong order—or hit a 404.</li>
+  <li><b>The fix:</b> always serialise 64-bit IDs as <b>JSON strings</b> at API boundaries, the way X (<code>id_str</code>) and Discord do, while keeping them as 64-bit <code>BIGINT</code>s inside databases and internal binary RPCs (Protobuf/gRPC).</li>
+  <li><b>Prevent regression:</b> add an API contract test with an ID above 2<sup>53</sup> that verifies exact round-tripping through the gateway and web client.</li>
+</ul>
+
+@card ch07-c6 | At 10× traffic (100,000 IDs/s) across 3 regions, would you run Snowflake as an in-process library or as a standalone service? | architecture
+<p>Both can hit 100,000 IDs/s easily—one generator's 12-bit sequence alone supports 4,096,000 IDs/s—so the real decision is <b>operational complexity vs. machine-ID budget</b>:</p>
+<ul>
+  <li><b>In-process library:</b> zero network hops (nanosecond latency) and no extra service to operate. It works well only if your total number of application processes stays comfortably under 1,024 (or you re-budget to 14–16 machine bits like Sonyflake) and all services share one language/runtime.</li>
+  <li><b>Standalone regional service:</b> run 5–10 dedicated generator pods per region behind a local L4 load balancer (Twitter's original Thrift model). Every region mints locally with sub-millisecond latency, the 10-bit machine budget is decoupled from how many thousands of app pods you run, and clock-skew monitoring and lease management live in one place.</li>
+</ul>
+<p>At 100,000 IDs/s across 3 regions and a polyglot microservice fleet, I'd pick a <b>regional standalone service</b> (or a per-host sidecar daemon) so application teams never have to manage machine IDs or clock-regression logic.</p>
+
+@q ch07-q1 | concept | at=ch07-multimaster
+Two MySQL servers use multi-master auto-increment with <code>k = 2</code> (server 1 issues odd IDs up to 1,001; server 2 issues even IDs up to 400). You add a third server and change everyone to <code>k = 3</code> without pausing writes or raising counters. What goes wrong?
+- Server 1 immediately overflows its 64-bit integer limit. :: Changing the step from 2 to 3 barely affects how fast 64 bits fill up; overflow is not the issue.
+* Servers 2 and 3 begin issuing numbers (such as 3, 6, 9 and 401) that servers 1 and 2 already handed out under <code>k = 2</code>. :: Because each server only knows its own highest ID and starts a new arithmetic series from there, the new <code>k = 3</code> sequences overlap the old odd/even sequences and produce duplicate IDs.
+- All three servers stop accepting writes until a ZooKeeper quorum is elected. :: MySQL's <code>auto_increment_increment</code> has no coordination protocol or ZooKeeper dependency—that is precisely why it silently collides.
+- IDs remain unique, but they become 128 bits wide. :: The column width stays 64 bits; the failure is duplicate IDs, not size.
+
+@q ch07-q2 | factcheck | at=ch07-uuid
+The book lists “IDs do not go up with time” as a con of UUIDs and quotes Wikipedia that generating 1 billion UUIDs per second takes “approximately 100 years” to reach a 50% collision chance. What is accurate today?
+- Both statements are still exact for every UUID version. :: Both have changed or been refined: RFC 9562 added time-ordered UUIDv7, and the birthday bound for 122 random bits at 1 billion/s is ~86 years.
+- UUIDv4 is now time-ordered, and the collision time is 10 years. :: UUIDv4 is still purely random (not time-ordered), and 122 random bits last ~86 years at 1 billion/s, not 10.
+* RFC 9562 (2024) added time-ordered <b>UUIDv7</b> (48-bit Unix ms timestamp + random bits), and the 50% collision time for UUIDv4 at 1 billion/s is about <b>86 years</b>. :: UUIDv7 solves the time-ordering and B-tree indexing problem (though it is still 128 bits), and √(2 × 2<sup>122</sup> × ln 2) ÷ 10<sup>9</sup> s ≈ 86 years.
+- UUIDs are now 64 bits in RFC 9562, so they satisfy every requirement of this chapter. :: All RFC 9562 UUIDs remain 128 bits long, which still rules them out when 64 bits is a hard requirement.
+
+@q ch07-q3 | factcheck | at=ch07-ticket
+How did Flickr's production ticket servers avoid a single point of failure, and what did that actually cost?
+- Synchronous primary-replica replication between two MySQL servers, which doubled write latency. :: Flickr did not synchronise the two servers at all; each ran an independent counter.
+* Two independent MySQL servers configured with <code>auto_increment_increment = 2</code> (one odd, one even), trading away cross-server time ordering. :: That is why the book's Option 1 and Option 3 are actually the same system in production: no data synchronisation is needed, but the two counters drift apart.
+- A Paxos consensus group across five ticket servers, which limited throughput to 100 IDs/s. :: Flickr deliberately kept it simple with two plain MySQL servers and no consensus protocol.
+- Switching to 128-bit UUIDv4 whenever the single ticket server went down. :: Mixing 64-bit counters and 128-bit UUIDs would break the schema; Flickr ran two 64-bit ticket servers.
+
+@q ch07-q4 | concept | at=ch07-snowflake
+In a 64-bit Snowflake ID (1 sign bit + 41 timestamp + 5 datacenter + 5 machine + 12 sequence), why is the top bit kept at <code>0</code>?
+- It marks whether the ID was generated before or after a leap second. :: Leap seconds are handled by the time service (slewing/smearing), not encoded in the sign bit.
+- It reserves space for a checksum digit to detect network corruption. :: One bit is not used as a checksum here; TCP/TLS already handle transport integrity.
+* It keeps every ID a positive number in signed 64-bit integer types (such as Java <code>long</code> and SQL <code>BIGINT</code>) so numeric sorting matches time sorting everywhere. :: Without a 0 sign bit, IDs past the halfway mark would wrap to negative numbers in signed 64-bit types and sort before older IDs.
+- It tells the database which data center is the primary writer. :: Data center identity lives in the 5-bit datacenter field, not the sign bit.
+
+@q ch07-q5 | calc | at=ch07-timestamp
+A Snowflake layout allocates 41 bits to milliseconds since a custom epoch. Roughly how many years does it last, and why pick a custom epoch close to launch instead of 1970?
+- ~35 years; a custom epoch makes the IDs shorter than 64 bits. :: 2<sup>41</sup> ms is ~69.7 years, not 35, and the ID is always 64 bits regardless of epoch.
+* ~69.7 years; starting at 1970 would waste decades before launch and overflow in 2039 instead of ~2080+. :: 2<sup>41</sup> ÷ (1000 × 3600 × 24 × 365) ≈ 69.7 years. Choosing a launch-day epoch pushes the overflow as far into the future as possible.
+- ~139 years; starting at 1970 causes negative timestamps in Unix. :: ~139 years requires 42 bits (like Discord), not 41, and dates after 1970 are positive in Unix time.
+- ~69.7 years; a custom epoch prevents NTP clock skew between machines. :: The epoch is just a constant offset; it has no effect on clock skew between servers.
+
+@q ch07-q6 | concept | at=ch07-sequence
+A single Snowflake generator has already issued 4,096 IDs (sequence <code>0</code> through <code>4095</code>) during millisecond <i>T</i>, and a 4,097th request arrives in the same millisecond. What should it do?
+- Wrap the sequence back to <code>0</code> and continue immediately. :: Wrapping inside the same millisecond re-emits the exact same ID it issued 4,096 calls ago—guaranteed duplicates.
+- Borrow a machine ID from an idle peer generator. :: Grabbing another machine's ID without coordination risks colliding with that peer.
+* Wait until the clock advances to millisecond <i>T</i> + 1, reset the sequence to <code>0</code>, and issue the ID. :: Blocking for less than a millisecond preserves uniqueness and monotonicity with minimal caller impact.
+- Increment the datacenter ID by 1 for the rest of that millisecond. :: The datacenter bits are fixed at startup; mutating them at runtime would collide with another data center's generators.
+
+@q ch07-q7 | factcheck | at=ch07-clock
+Which clock issue can actually cause a Snowflake generator to emit a <i>duplicate</i> ID?
+- Two different generators having clocks that disagree by 30 ms. :: Skew between machines blurs cross-machine ordering, but their datacenter/machine bits differ so they cannot collide.
+- Running a single generator process on a multi-core CPU. :: All cores share the OS clock, and the generator synchronises access to <code>last_ts</code> and <code>seq</code> under a lock.
+* One generator's wall clock stepping backwards (for example via an NTP step or across a restart) so it reuses a millisecond it already served. :: Reusing an earlier timestamp with sequence 0 on the same machine ID reproduces bit-for-bit identical IDs unless the generator detects and refuses it.
+- Choosing a custom epoch in UTC instead of local time. :: UTC is the right choice; local time with daylight saving transitions is what creates backward jumps.
+
+@q ch07-q8 | calc
+You have 63 usable bits and must support up to <b>50,000</b> generators, <b>150 years</b> of lifetime, and at least <b>2,000 IDs/s</b> per generator. Which bit layout fits?
+- 41 bits (1 ms ticks) + 16 machine bits + 6 sequence bits :: 41 bits of 1 ms ticks only last ~69.7 years, falling far short of the 150-year requirement.
+- 43 bits (1 ms ticks) + 12 machine bits + 8 sequence bits :: 12 machine bits only give 4,096 generators, far below the 50,000 required.
+* 39 bits (10 ms ticks) + 16 machine bits + 8 sequence bits :: 2<sup>39</sup> × 10 ms ≈ 174 years, 2<sup>16</sup> = 65,536 generators, and 2<sup>8</sup> × 100 = 25,600 IDs/s per generator (Sonyflake's exact layout), totalling 63 bits.
+- 39 bits (1 ms ticks) + 16 machine bits + 8 sequence bits :: At 1 ms per tick, 39 bits only last ~17.4 years, not 150.
+
+@q ch07-q9 | calc
+Why can't you skip Snowflake's bit layout and just generate random 64-bit integers at this chapter's 10,000 IDs/s?
+- Generating 10,000 random numbers per second saturates a modern CPU. :: A single CPU core can generate millions of cryptographically random 64-bit numbers per second.
+* By the birthday bound, a 50% chance of a duplicate arrives after ~5.1 billion IDs—less than 6 days at 10,000 IDs/s. :: √(2 × 2<sup>64</sup> × ln 2) ≈ 5.1 × 10<sup>9</sup>; divided by 10<sup>4</sup>/s that is ~5.9 days. Randomness needs width (like 122 bits in UUIDv4); 64 bits requires structure.
+- Databases cannot index random 64-bit integers. :: Databases can index them (though B-tree locality suffers); the fatal problem is collisions within days.
+- Random 64-bit numbers cannot be compared with <code>&lt;</code>. :: Any integer supports <code>&lt;</code>; it just won't reflect creation time, and worse, it collides far too soon.
+
+@q ch07-q10 | scenario
+You are starting a greenfield service on PostgreSQL 18. There is no 64-bit requirement, you want time-ordered primary keys for fast B-tree inserts, and you want zero machine-ID coordination or registry to operate. What should you pick?
+- Twitter Snowflake (64-bit) :: Snowflake works, but it forces you to manage 10-bit machine IDs and clock-regression handling when you don't even have a 64-bit constraint.
+- UUIDv4 :: Zero coordination, but random inserts scatter across the B-tree and are not time-ordered.
+* UUIDv7 :: Built into RFC 9562 (and PostgreSQL 18's <code>uuidv7()</code>), it puts a 48-bit millisecond timestamp first for B-tree locality and uses random bits so no machine ID or registry is needed.
+- Single MySQL ticket server :: Introduces a central dependency and a network round trip per ID, the opposite of zero coordination.
+
+@q ch07-q11 | scenario
+Your e-commerce API exposes order URLs like <code>/orders/&lt;id&gt;</code>. Product says customers must not be able to guess other orders or infer daily sales volume from IDs, while the database still wants compact, time-ordered primary keys. What is the cleanest design?
+- Use Snowflake IDs in the URL, since they look like 19-digit random numbers. :: Snowflake IDs are trivial to decode into exact creation timestamps, datacenter IDs and machine IDs.
+- Use UUIDv7 in the URL instead of Snowflake. :: UUIDv7 still exposes the creation timestamp in its first 48 bits; RFC 9562 advises UUIDv4 when security/privacy matters.
+* Keep a Snowflake ID as the internal primary key, and expose a separate random external identifier (such as UUIDv4) at the API boundary—while still enforcing authorization checks. :: Splitting internal and external IDs gives compact, ordered DB indexing without leaking timing or volume, and unguessable IDs never replace access control.
+- Use sequential auto-increment IDs and base-62 encode them. :: Base-62 is a reversible encoding, not encryption; anyone can decode two IDs and subtract them to get your daily volume.
+
+@q ch07-q12 | scenario
+A team writes 50,000 events/s into a range-partitioned distributed database (such as Cloud Spanner). After switching primary keys from UUIDv4 to Snowflake IDs, write latency spikes because one node is pegged at 100% CPU while the rest sit idle. Why?
+- Snowflake IDs are 64 bits, which is too small for Cloud Spanner. :: Spanner handles 64-bit <code>INT64</code> keys natively; key width is not the cause.
+* Time-ordered Snowflake IDs increase monotonically, so every new write lands on the single range partition holding the highest keys. :: What helps a single-node B-tree creates a write hotspot in a range-partitioned distributed store; Spanner recommends UUIDv4 or bit-reversed/hashed keys instead.
+- The generators' clocks are skewed by 50 ms. :: Small clock skew spreads writes across a tiny window at the same end of the key space; it doesn't cause the single-partition hotspot—monotonicity does.
+- Snowflake's 12-bit sequence field is overflowing at 50,000 writes/s. :: Even a single generator can mint 4,096,000 IDs/s, so 50,000/s is nowhere near overflowing the sequence.
+
+@q ch07-q13 | tradeoff
+In Step 1, the interviewer says IDs “increment by time, not necessarily by 1.” Why is allowing gaps so important to the architecture?
+- It lets the database compress primary keys more tightly. :: Gaps do not improve compression; the real win is eliminating coordination.
+* Because generators never have to agree on “the exact previous number,” they can mint IDs independently without talking to each other on every request. :: Strictly gapless sequential IDs force every writer through a single coordinated counter or transaction, killing throughput and availability.
+- It allows two records created in the same millisecond to share the same ID. :: IDs must still be strictly unique; gaps are allowed, duplicates are never allowed.
+- It removes the need for unique machine IDs in Snowflake. :: Even with gaps allowed, Snowflake still relies on unique machine IDs so two generators never collide in the same millisecond.
+
+@q ch07-q14 | tradeoff
+At 10,000 IDs/s spread across 10 Snowflake generators, a team shards a table using <code>id % 16</code>. What happens to shard balance?
+- Rows spread evenly across all 16 shards because timestamps change every millisecond. :: Modulo 16 only looks at the lowest 4 bits, which belong to the 12-bit sequence field, not the timestamp.
+* Nearly every row lands on shard 0, because at low per-machine rates the 12-bit sequence number is almost always <code>0</code>. :: At ~1 ID/ms per generator, the sequence resets to 0 almost every millisecond, so the low bits are overwhelmingly zero. Hash the ID first or shard on a domain key instead.
+- Half the shards stay empty because the sign bit is always 0. :: The sign bit is the most significant bit (bit 63), which has no effect on <code>id % 16</code>.
+- Shards balance evenly, but cross-shard joins become impossible. :: The immediate failure is severe skew onto shard 0, not join semantics.
+
+@errata ch07-e-collision | UUIDv4 50% collision time is ~86 years, not ~100 years (and “collusion” typo)
+book: “UUID has a very low probability of getting collusion. Quoted from Wikipedia, ‘after generating 1 billion UUIDs every second for approximately 100 years would the probability of creating a single duplicate reach 50%’ [1].” (p. 112)
+truth: By the birthday bound for 122 random bits, √(2 × 2<sup>122</sup> × ln 2) ≈ 2.71 × 10<sup>18</sup> UUIDs. At 1 billion per second that takes 2.71 × 10<sup>9</sup> seconds, or about <b>86 years</b>, not 100. (Wikipedia's article now states 86 years; older revisions rounded it differently. “Collusion” is also a typo for “collision”.)
+src: Wikipedia: Universally unique identifier (Collisions) :: https://en.wikipedia.org/wiki/Universally_unique_identifier#Collisions
+
+@errata ch07-e-uuid7 | UUIDs can be time-ordered now (UUIDv7, RFC 9562)
+book: Lists “IDs do not go up with time” as an inherent con of UUIDs (p. 113), using a version-4 random UUID as the example.
+truth: True for UUIDv4 under RFC 4122 (current when the book was written), but in May 2024 <b>RFC 9562</b> obsoleted RFC 4122 and standardised <b>UUIDv7</b>, which places a 48-bit Unix millisecond timestamp in the most significant bits followed by random bits. UUIDv7 is time-ordered and B-tree friendly—though still 128 bits, so it still misses this chapter's 64-bit constraint.
+src: RFC 9562 §5.7: UUID Version 7 :: https://www.rfc-editor.org/rfc/rfc9562.html#name-uuid-version-7
+
+@errata ch07-e-ticket | Flickr's ticket servers already run as an odd/even pair with no data synchronisation
+book: Draws a single ticket server in Figure 7-4 (spelling it “Flicker”) and says under Cons: “To avoid a single point of failure, we can set up multiple ticket servers. However, this will introduce new challenges such as data synchronization.” (pp. 113–114)
+truth: The Flickr blog post the book cites explicitly avoids a SPOF by running <b>two</b> independent MySQL ticket servers with <code>auto_increment_increment = 2</code> and offsets 1 and 2 (odd and even), with clients alternating between them. The two servers do <b>not</b> synchronise data with each other—meaning the book's Option 1 (multi-master auto-increment) and Option 3 (Flickr's ticket servers) are the same architecture in production. The real trade-off is losing cross-server time order as the two counters drift apart.
+src: Flickr Code: Ticket Servers: Distributed Unique Primary Keys on the Cheap :: https://code.flickr.net/2010/02/08/ticket-servers-distributed-unique-primary-keys-on-the-cheap/
+
+@errata ch07-e-ksorted | Snowflake IDs are roughly time-ordered (k-sorted), not strictly ordered across machines
+book: States “As timestamps grow with time, IDs are sortable by time” (p. 116) without qualifying how cross-machine clock skew affects ordering.
+truth: Snowflake guarantees strict time order only on a <b>single generator</b>. Across generators, IDs are <b>roughly time-ordered</b> (often called <i>k</i>-sorted): clock skew between machines (typically milliseconds under NTP) can cause a slightly later event on a slower clock to get a smaller ID, and ties within the same millisecond are broken by datacenter/machine ID. Twitter's Snowflake README explicitly promises “roughly sortable” (within ~1 second), not strict global order.
+src: Twitter Snowflake (2010 archive README) :: https://github.com/twitter-archive/snowflake/tree/snowflake-2010
+
+@errata ch07-e-clock | Clock hazard is backward steps on one machine, not “multiple cores” or cross-machine skew
+book: “In our design, we assume ID generation servers have the same clock. This assumption might not be true when a server is running on multiple cores. The same challenge exists in multi-machine scenarios.” (p. 118)
+truth: Cores on one server share the OS wall clock (and Snowflake serialises generation under a lock), so multiple cores are not the issue. Clock skew <i>between</i> machines does not break uniqueness either, because datacenter and machine bits keep their IDs disjoint—it only blurs ordering. The failure mode that breaks uniqueness is a <b>single machine's clock stepping backwards</b> (for example, an NTP step correction or a leap second), which causes that generator to reuse milliseconds it already issued. Mitigate by refusing/waiting on backward steps, configuring NTP to slew rather than step, and persisting a high-water mark across restarts.
+src: Twitter Snowflake (2010 archive) :: https://github.com/twitter-archive/snowflake/tree/snowflake-2010
+src: Wikipedia: Network Time Protocol :: https://en.wikipedia.org/wiki/Network_Time_Protocol
+
+@remember
+- Distributed unique ID generation is a spectrum of <b>coordination cost</b>: per ID (ticket server), on topology change (step <i>k</i>), once at startup (Snowflake), or never (UUID).
+- <b>Snowflake's 64-bit layout:</b> 1 sign bit (always 0) + 41 timestamp bits (ms since custom epoch, ~69.7 years) + 5 datacenter + 5 machine (1,024 generators) + 12 sequence (4,096 IDs/ms/generator).
+- Allowing <b>gaps</b> (“increments by time, not necessarily by 1”) is what lets generators mint IDs without talking to each other.
+- <b>Snowflake is roughly time-ordered (<i>k</i>-sorted):</b> strict on one machine, approximate across machines within clock skew.
+- Cross-machine clock skew only blurs order; a <b>single machine's clock stepping backwards</b> is what causes duplicate IDs. Refuse/wait on regressions, slew NTP, and guard restarts with a high-water mark.
+- Randomness needs width: 64 random bits collide within 6 days at 10k/s; <b>UUIDv7</b> (128 bits, RFC 9562) is the pragmatic default when 64 bits is not required.
+- Operational gotchas: serialise 64-bit IDs as <b>JSON strings</b> (JS loses precision above 2<sup>53</sup>), don't shard with <code>id % 2^n</code> (low sequence bits are mostly zero), and never expose Snowflake IDs when creation time or volume must stay private.
+
+@glossary
+Auto-increment (step k) :: Multi-primary database pattern where each of <i>k</i> servers increments by <i>k</i> from its own offset (e.g., odd/even). Simple for fixed pairs, but loses time order and requires renumbering when <i>k</i> changes.
+Ticket server :: A centralised database server (popularised by Flickr) that hands out unique 64-bit numbers via <code>REPLACE INTO</code> and <code>LAST_INSERT_ID()</code>. Flickr runs an odd/even pair to avoid a single point of failure.
+UUIDv4 :: A 128-bit universally unique identifier with 122 random bits. Needs zero coordination, but is twice as wide as 64 bits and scatters inserts randomly across B-tree indexes.
+UUIDv7 :: A 128-bit time-ordered UUID standardised in RFC 9562 (2024) with a 48-bit Unix millisecond timestamp in front and random bits behind. Combines zero coordination with B-tree locality.
+Birthday bound :: The probability rule that collisions in a space of size <i>N</i> reach 50% after roughly 1.18 × √<i>N</i> draws—long before <i>N</i> is full. Explains why 64 random bits fail in days while 122 random bits last ~86 years at 1 billion/s.
+Snowflake ID :: Twitter's 64-bit distributed ID format: 1 sign bit (0), 41 bits of milliseconds since a custom epoch, 10 bits of generator ID (datacenter + machine), and a 12-bit per-millisecond sequence counter.
+Custom epoch :: A chosen starting timestamp close to a system's launch date (e.g., Twitter's 2010-11-04) so a 41-bit millisecond counter lasts a full ~69.7 years instead of wasting decades since 1970.
+k-sorted (roughly time-ordered) :: Ordering where elements are sorted within a bounded error window (such as cross-machine NTP clock skew) rather than strictly globally ordered.
+Clock skew :: The difference between the wall clocks of two different machines at the same instant. In Snowflake, skew blurs cross-machine ordering but does not cause duplicate IDs.
+Clock step vs. slew :: Two ways NTP corrects a drifting clock: <i>stepping</i> jumps the clock immediately (which can move it backwards and break Snowflake), while <i>slewing</i> gently speeds up or slows down the clock so it never moves backwards.
+Monotonic clock :: An OS clock (such as Linux <code>CLOCK_MONOTONIC</code>) that counts steadily forward from an arbitrary point like boot and never jumps backwards when NTP adjusts wall time.
+High-water mark :: The latest timestamp (plus a safety margin) persisted to disk by a generator so that after a restart it can refuse to mint IDs until the wall clock passes it.
+IEEE-754 safe integer :: The largest integer exact in JavaScript's 64-bit floating-point <code>Number</code> type (2<sup>53</sup> − 1). Snowflake IDs exceed it 25 days after their epoch, so JSON APIs must send them as strings.
+
+@sources
+Twitter Snowflake (2010 open-source archive) :: https://github.com/twitter-archive/snowflake/tree/snowflake-2010
+RFC 9562: Universally Unique IDentifiers (UUIDs, including UUIDv7) :: https://www.rfc-editor.org/rfc/rfc9562.html
+Flickr Code: Ticket Servers: Distributed Unique Primary Keys on the Cheap :: https://code.flickr.net/2010/02/08/ticket-servers-distributed-unique-primary-keys-on-the-cheap/
+Discord Developer Docs: Snowflakes :: https://discord.com/developers/docs/reference#snowflakes
+Sonyflake: A distributed unique ID generator inspired by Twitter's Snowflake :: https://github.com/sony/sonyflake
+PostgreSQL 18 Documentation: UUID Functions (uuidv7) :: https://www.postgresql.org/docs/18/functions-uuid.html
+MySQL 8.4 Reference Manual: Replication Source Options (auto_increment_increment / offset) :: https://dev.mysql.com/doc/refman/8.4/en/replication-options-source.html
+Google Cloud Spanner: Schema design best practices :: https://cloud.google.com/spanner/docs/schema-design
+Wikipedia: Universally unique identifier (Collisions) :: https://en.wikipedia.org/wiki/Universally_unique_identifier
+Wikipedia: Network Time Protocol :: https://en.wikipedia.org/wiki/Network_Time_Protocol

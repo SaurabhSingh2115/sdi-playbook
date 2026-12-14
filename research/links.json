@@ -1,0 +1,628 @@
+[
+ {
+  "kind": "paper",
+  "title": "Facebook Timeline: Brought To You By The Power Of Denormalization",
+  "book_url": "https://goo.gl/FCNrbm",
+  "short_status": "302",
+  "target": "http://highscalability.com/blog/2012/1/23/facebook-timeline-brought-to-you-by-the-power-of-denormaliza.html",
+  "final_status": "200",
+  "final_url": "https://highscalability.com/facebook-timeline-brought-to-you-by-the-power-of-denormaliza/",
+  "err": ""
+ },
+ {
+  "kind": "paper",
+  "title": "Scale at Facebook",
+  "book_url": "https://goo.gl/NGTdCs",
+  "short_status": "302",
+  "target": "https://www.infoq.com/presentations/Scale-at-Facebook",
+  "final_status": "405",
+  "final_url": "https://www.infoq.com/presentations/Scale-at-Facebook",
+  "err": ""
+ },
+ {
+  "kind": "paper",
+  "title": "Building Timeline: Scaling up to hold your life story",
+  "book_url": "https://goo.gl/8p5wDV",
+  "short_status": "302",
+  "target": "https://www.facebook.com/note.php?note_id=10150468255628920",
+  "final_status": "400",
+  "final_url": "https://www.facebook.com/login/?next=https%3A%2F%2Fwww.facebook.com%2Fnote.php%3Fnote_id%3D10150468255628920",
+  "err": ""
+ },
+ {
+  "kind": "paper",
+  "title": "Erlang at Facebook (Facebook chat)",
+  "book_url": "https://goo.gl/zSLHrj",
+  "short_status": "302",
+  "target": "http://www.erlang-factory.com/upload/presentations/31/EugeneLetuchy-ErlangatFacebook.pdf",
+  "final_status": "200",
+  "final_url": "http://www.erlang-factory.com/upload/presentations/31/EugeneLetuchy-ErlangatFacebook.pdf",
+  "err": ""
+ },
+ {
+  "kind": "paper",
+  "title": "Facebook Chat",
+  "book_url": "https://goo.gl/qzSiWC",
+  "short_status": "302",
+  "target": "https://www.facebook.com/note.php?note_id=14218138919&id=9445547199&index=0",
+  "final_status": "400",
+  "final_url": "https://www.facebook.com/login/?next=https%3A%2F%2Fwww.facebook.com%2Fnote.php%3Fnote_id%3D14218138919%26id%3D9445547199%26index%3D0",
+  "err": ""
+ },
+ {
+  "kind": "paper",
+  "title": "Finding a needle in Haystack: Facebook's photo storage",
+  "book_url": "https://goo.gl/edj4FL",
+  "short_status": "302",
+  "target": "https://www.usenix.org/legacy/event/osdi10/tech/full_papers/Beaver.pdf",
+  "final_status": "200",
+  "final_url": "https://www.usenix.org/legacy/event/osdi10/tech/full_papers/Beaver.pdf",
+  "err": ""
+ },
+ {
+  "kind": "paper",
+  "title": "Serving Facebook Multifeed: Efficiency, performance gains through redesign",
+  "book_url": "https://goo.gl/adFVMQ",
+  "short_status": "302",
+  "target": "https://code.facebook.com/posts/781984911887151/serving-facebook-multifeed-efficiency-performance-gains-through-redesign/",
+  "final_status": "400",
+  "final_url": "https://code.facebook.com/posts/781984911887151/serving-facebook-multifeed-efficiency-performance-gains-through-redesign/",
+  "err": ""
+ },
+ {
+  "kind": "paper",
+  "title": "Scaling Memcache at Facebook",
+  "book_url": "https://goo.gl/rZiAhX",
+  "short_status": "302",
+  "target": "http://www.cs.bu.edu/~jappavoo/jappavoo.github.com/451/papers/memcache-fb.pdf",
+  "final_status": "200",
+  "final_url": "https://www.cs.bu.edu/~jappavoo/jappavoo.github.com/451/papers/memcache-fb.pdf",
+  "err": ""
+ },
+ {
+  "kind": "paper",
+  "title": "TAO: Facebook's Distributed Data Store for the Social Graph",
+  "book_url": "https://goo.gl/Tk1DyH",
+  "short_status": "302",
+  "target": "https://cs.uwaterloo.ca/~brecht/courses/854-Emerging-2014/readings/data-store/tao-facebook-distributed-datastore-atc-2013.pdf",
+  "final_status": "200",
+  "final_url": "https://cs.uwaterloo.ca/~brecht/courses/854-Emerging-2014/readings/data-store/tao-facebook-distributed-datastore-atc-2013.pdf",
+  "err": ""
+ },
+ {
+  "kind": "paper",
+  "title": "Amazon Architecture",
+  "book_url": "https://goo.gl/k4feoW",
+  "short_status": "302",
+  "target": "http://highscalability.com/amazon-architecture",
+  "final_status": "200",
+  "final_url": "https://highscalability.com/amazon-architecture/",
+  "err": ""
+ },
+ {
+  "kind": "paper",
+  "title": "Dynamo: Amazon's Highly Available Key-value Store",
+  "book_url": "https://goo.gl/C7zxDL",
+  "short_status": "302",
+  "target": "http://www.read.seas.harvard.edu/~kohler/class/cs239-w08/decandia07dynamo.pdf",
+  "final_status": "200",
+  "final_url": "https://www.read.seas.harvard.edu/~kohler/class/cs239-w08/decandia07dynamo.pdf",
+  "err": ""
+ },
+ {
+  "kind": "paper",
+  "title": "A 360 Degree View Of The Entire Netflix Stack",
+  "book_url": "https://goo.gl/rYSDTz",
+  "short_status": "302",
+  "target": "http://highscalability.com/blog/2015/11/9/a-360-degree-view-of-the-entire-netflix-stack.html",
+  "final_status": "200",
+  "final_url": "https://highscalability.com/a-360-degree-view-of-the-entire-netflix-stack/",
+  "err": ""
+ },
+ {
+  "kind": "paper",
+  "title": "It's All A/Bout Testing: The Netflix Experimentation Platform",
+  "book_url": "https://goo.gl/agbA4K",
+  "short_status": "302",
+  "target": "https://medium.com/netflix-techblog/its-all-a-bout-testing-the-netflix-experimentation-platform-4e1ca458c15",
+  "final_status": "403",
+  "final_url": "https://medium.com/netflix-techblog/its-all-a-bout-testing-the-netflix-experimentation-platform-4e1ca458c15",
+  "err": ""
+ },
+ {
+  "kind": "paper",
+  "title": "Netflix Recommendations: Beyond the 5 stars (Part 1)",
+  "book_url": "https://goo.gl/A4FkYi",
+  "short_status": "302",
+  "target": "https://medium.com/netflix-techblog/netflix-recommendations-beyond-the-5-stars-part-1-55838468f429",
+  "final_status": "403",
+  "final_url": "https://medium.com/netflix-techblog/netflix-recommendations-beyond-the-5-stars-part-1-55838468f429",
+  "err": ""
+ },
+ {
+  "kind": "paper",
+  "title": "Netflix Recommendations: Beyond the 5 stars (Part 2)",
+  "book_url": "https://goo.gl/XNPMXm",
+  "short_status": "302",
+  "target": "https://medium.com/netflix-techblog/netflix-recommendations-beyond-the-5-stars-part-2-d9b96aa399f5",
+  "final_status": "403",
+  "final_url": "https://medium.com/netflix-techblog/netflix-recommendations-beyond-the-5-stars-part-2-d9b96aa399f5",
+  "err": ""
+ },
+ {
+  "kind": "paper",
+  "title": "Google Architecture",
+  "book_url": "https://goo.gl/dvkDiY",
+  "short_status": "302",
+  "target": "http://highscalability.com/google-architecture",
+  "final_status": "200",
+  "final_url": "https://highscalability.com/google-architecture/",
+  "err": ""
+ },
+ {
+  "kind": "paper",
+  "title": "The Google File System (Google Docs)",
+  "book_url": "https://goo.gl/xj5n9R",
+  "short_status": "302",
+  "target": "http://static.googleusercontent.com/media/research.google.com/zh-CN/us/archive/gfs-sosp2003.pdf",
+  "final_status": "200",
+  "final_url": "http://static.googleusercontent.com/media/research.google.com/zh-CN/us/archive/gfs-sosp2003.pdf",
+  "err": ""
+ },
+ {
+  "kind": "paper",
+  "title": "Differential Synchronization (Google Docs)",
+  "book_url": "https://goo.gl/9zqG7x",
+  "short_status": "302",
+  "target": "https://neil.fraser.name/writing/sync/",
+  "final_status": "200",
+  "final_url": "https://neil.fraser.name/writing/sync/",
+  "err": ""
+ },
+ {
+  "kind": "paper",
+  "title": "YouTube Architecture",
+  "book_url": "https://goo.gl/mCPRUF",
+  "short_status": "302",
+  "target": "http://highscalability.com/youtube-architecture",
+  "final_status": "200",
+  "final_url": "https://highscalability.com/youtube-architecture/",
+  "err": ""
+ },
+ {
+  "kind": "paper",
+  "title": "Seattle Conference on Scalability: YouTube Scalability",
+  "book_url": "https://goo.gl/dH3zYq",
+  "short_status": "302",
+  "target": "https://www.youtube.com/watch?v=w5WVu624fY8",
+  "final_status": "200",
+  "final_url": "https://www.youtube.com/watch?v=w5WVu624fY8",
+  "err": ""
+ },
+ {
+  "kind": "paper",
+  "title": "Bigtable: A Distributed Storage System for Structured Data",
+  "book_url": "https://goo.gl/6NaZca",
+  "short_status": "302",
+  "target": "https://static.googleusercontent.com/media/research.google.com/en//archive/bigtable-osdi06.pdf",
+  "final_status": "200",
+  "final_url": "https://static.googleusercontent.com/media/research.google.com/en//archive/bigtable-osdi06.pdf",
+  "err": ""
+ },
+ {
+  "kind": "paper",
+  "title": "Instagram Architecture: 14 Million Users, Terabytes Of Photos, 100s Of Instances, Dozens Of Technologies",
+  "book_url": "https://goo.gl/s1VcW5",
+  "short_status": "302",
+  "target": "http://highscalability.com/blog/2011/12/6/instagram-architecture-14-million-users-terabytes-of-photos.html",
+  "final_status": "200",
+  "final_url": "https://highscalability.com/instagram-architecture-14-million-users-terabytes-of-photos/",
+  "err": ""
+ },
+ {
+  "kind": "paper",
+  "title": "The Architecture Twitter Uses To Deal With 150M Active Users",
+  "book_url": "https://goo.gl/EwvfRd",
+  "short_status": "302",
+  "target": "http://highscalability.com/blog/2013/7/8/the-architecture-twitter-uses-to-deal-with-150m-active-users.html",
+  "final_status": "200",
+  "final_url": "https://highscalability.com/the-architecture-twitter-uses-to-deal-with-150m-active-users/",
+  "err": ""
+ },
+ {
+  "kind": "paper",
+  "title": "Scaling Twitter: Making Twitter 10000 Percent Faster",
+  "book_url": "https://goo.gl/nYGC1k",
+  "short_status": "302",
+  "target": "http://highscalability.com/scaling-twitter-making-twitter-10000-percent-faster",
+  "final_status": "200",
+  "final_url": "https://highscalability.com/scaling-twitter-making-twitter-10000-percent-faster/",
+  "err": ""
+ },
+ {
+  "kind": "paper",
+  "title": "Announcing Snowflake",
+  "book_url": "https://goo.gl/GzVWYm",
+  "short_status": "302",
+  "target": "https://blog.twitter.com/engineering/en_us/a/2010/announcing-snowflake.html",
+  "final_status": "403",
+  "final_url": "https://blog.x.com/engineering/en_us/a/2010/announcing-snowflake.html",
+  "err": ""
+ },
+ {
+  "kind": "paper",
+  "title": "Timelines at Scale",
+  "book_url": "https://goo.gl/8KbqTy",
+  "short_status": "302",
+  "target": "https://www.infoq.com/presentations/Twitter-Timeline-Scalability",
+  "final_status": "405",
+  "final_url": "https://www.infoq.com/presentations/Twitter-Timeline-Scalability",
+  "err": ""
+ },
+ {
+  "kind": "paper",
+  "title": "How Uber Scales Their Real-Time Market Platform",
+  "book_url": "https://goo.gl/kGZuVy",
+  "short_status": "302",
+  "target": "http://highscalability.com/blog/2015/9/14/how-uber-scales-their-real-time-market-platform.html",
+  "final_status": "200",
+  "final_url": "https://highscalability.com/how-uber-scales-their-real-time-market-platform/",
+  "err": ""
+ },
+ {
+  "kind": "paper",
+  "title": "Scaling Pinterest",
+  "book_url": "https://goo.gl/KtmjW3",
+  "short_status": "302",
+  "target": "http://highscalability.com/blog/2013/4/15/scaling-pinterest-from-0-to-10s-of-billions-of-page-views-a.html",
+  "final_status": "200",
+  "final_url": "https://highscalability.com/scaling-pinterest-from-0-to-10s-of-billions-of-page-views-a/",
+  "err": ""
+ },
+ {
+  "kind": "paper",
+  "title": "Pinterest Architecture Update",
+  "book_url": "https://goo.gl/w6rRsf",
+  "short_status": "302",
+  "target": "http://highscalability.com/blog/2012/5/21/pinterest-architecture-update-18-million-visitors-10x-growth.html",
+  "final_status": "200",
+  "final_url": "https://highscalability.com/pinterest-architecture-update-18-million-visitors-10x-growth/",
+  "err": ""
+ },
+ {
+  "kind": "paper",
+  "title": "A Brief History of Scaling LinkedIn",
+  "book_url": "https://goo.gl/8A1Pi8",
+  "short_status": "302",
+  "target": "https://engineering.linkedin.com/architecture/brief-history-scaling-linkedin",
+  "final_status": "404",
+  "final_url": "https://engineering.linkedin.com/architecture/brief-history-scaling-linkedin",
+  "err": ""
+ },
+ {
+  "kind": "paper",
+  "title": "Flickr Architecture",
+  "book_url": "https://goo.gl/dWtgYa",
+  "short_status": "302",
+  "target": "http://highscalability.com/flickr-architecture",
+  "final_status": "200",
+  "final_url": "https://highscalability.com/flickr-architecture/",
+  "err": ""
+ },
+ {
+  "kind": "paper",
+  "title": "How We've Scaled Dropbox",
+  "book_url": "https://goo.gl/NjBDtC",
+  "short_status": "302",
+  "target": "https://www.youtube.com/watch?v=PE4gwstWhmc",
+  "final_status": "200",
+  "final_url": "https://www.youtube.com/watch?v=PE4gwstWhmc",
+  "err": ""
+ },
+ {
+  "kind": "paper",
+  "title": "The WhatsApp Architecture Facebook Bought For $19 Billion",
+  "book_url": "https://bit.ly/2AHJnFn",
+  "short_status": "301",
+  "target": "http://highscalability.com/blog/2014/2/26/the-whatsapp-architecture-facebook-bought-for-19-billion.html",
+  "final_status": "200",
+  "final_url": "https://highscalability.com/the-whatsapp-architecture-facebook-bought-for-19-billion/",
+  "err": ""
+ },
+ {
+  "kind": "blog",
+  "title": "Airbnb",
+  "book_url": "https://medium.com/airbnb-engineering",
+  "final_status": "403",
+  "final_url": "https://medium.com/airbnb-engineering",
+  "err": ""
+ },
+ {
+  "kind": "blog",
+  "title": "Amazon",
+  "book_url": "https://developer.amazon.com/blogs",
+  "final_status": "200",
+  "final_url": "https://developer.amazon.com:443/apps-and-games/blogs",
+  "err": ""
+ },
+ {
+  "kind": "blog",
+  "title": "Asana",
+  "book_url": "https://blog.asana.com/category/eng",
+  "final_status": "200",
+  "final_url": "https://asana.com/inside-asana/engineering-spotlight",
+  "err": ""
+ },
+ {
+  "kind": "blog",
+  "title": "Atlassian",
+  "book_url": "https://developer.atlassian.com/blog",
+  "final_status": "200",
+  "final_url": "https://atlassianblog.wpengine.com/",
+  "err": ""
+ },
+ {
+  "kind": "blog",
+  "title": "Bittorrent",
+  "book_url": "http://engineering.bittorrent.com",
+  "final_status": "500",
+  "final_url": "https://engineering.bittorrent.com/",
+  "err": ""
+ },
+ {
+  "kind": "blog",
+  "title": "Cloudera",
+  "book_url": "https://blog.cloudera.com",
+  "final_status": "200",
+  "final_url": "https://www.cloudera.com/blog.html",
+  "err": ""
+ },
+ {
+  "kind": "blog",
+  "title": "Docker",
+  "book_url": "https://blog.docker.com",
+  "final_status": "200",
+  "final_url": "https://www.docker.com/blog/",
+  "err": ""
+ },
+ {
+  "kind": "blog",
+  "title": "Dropbox",
+  "book_url": "https://blogs.dropbox.com/tech",
+  "final_status": "200",
+  "final_url": "https://dropbox.tech/",
+  "err": ""
+ },
+ {
+  "kind": "blog",
+  "title": "eBay",
+  "book_url": "http://www.ebaytechblog.com",
+  "final_status": "200",
+  "final_url": "https://innovation.ebayinc.com/stories/",
+  "err": ""
+ },
+ {
+  "kind": "blog",
+  "title": "Facebook",
+  "book_url": "https://code.facebook.com/posts",
+  "final_status": "400",
+  "final_url": "https://code.facebook.com/posts",
+  "err": ""
+ },
+ {
+  "kind": "blog",
+  "title": "GitHub",
+  "book_url": "https://githubengineering.com",
+  "final_status": "200",
+  "final_url": "https://githubengineering.com/",
+  "err": ""
+ },
+ {
+  "kind": "blog",
+  "title": "Google",
+  "book_url": "https://developers.googleblog.com",
+  "final_status": "200",
+  "final_url": "https://developers.googleblog.com/",
+  "err": ""
+ },
+ {
+  "kind": "blog",
+  "title": "Groupon",
+  "book_url": "https://engineering.groupon.com",
+  "final_status": "403",
+  "final_url": "https://medium.com/groupon-eng",
+  "err": ""
+ },
+ {
+  "kind": "blog",
+  "title": "Highscalability",
+  "book_url": "http://highscalability.com",
+  "final_status": "200",
+  "final_url": "https://highscalability.com/",
+  "err": ""
+ },
+ {
+  "kind": "blog",
+  "title": "Instacart",
+  "book_url": "https://tech.instacart.com",
+  "final_status": "403",
+  "final_url": "https://tech.instacart.com/",
+  "err": ""
+ },
+ {
+  "kind": "blog",
+  "title": "Instagram",
+  "book_url": "https://engineering.instagram.com",
+  "final_status": "301",
+  "final_url": "https://www.instagram-engineering.com/",
+  "err": "curl: (28) Failed to connect to www.instagram-engineering.com:443 after 19423 ms: Could not connect to server"
+ },
+ {
+  "kind": "blog",
+  "title": "Linkedin",
+  "book_url": "https://engineering.linkedin.com/blog",
+  "final_status": "200",
+  "final_url": "https://www.linkedin.com/blog/engineering",
+  "err": ""
+ },
+ {
+  "kind": "blog",
+  "title": "Mixpanel",
+  "book_url": "https://mixpanel.com/blog",
+  "final_status": "200",
+  "final_url": "https://mixpanel.com/blog/",
+  "err": ""
+ },
+ {
+  "kind": "blog",
+  "title": "Netflix",
+  "book_url": "https://medium.com/netflix-techblog",
+  "final_status": "403",
+  "final_url": "https://medium.com/netflix-techblog",
+  "err": ""
+ },
+ {
+  "kind": "blog",
+  "title": "Nextdoor",
+  "book_url": "https://engblog.nextdoor.com",
+  "final_status": "403",
+  "final_url": "https://engblog.nextdoor.com/",
+  "err": ""
+ },
+ {
+  "kind": "blog",
+  "title": "PayPal",
+  "book_url": "https://www.paypal-engineering.com",
+  "final_status": "403",
+  "final_url": "https://www.medium.com/paypal-engineering",
+  "err": ""
+ },
+ {
+  "kind": "blog",
+  "title": "Pinterest",
+  "book_url": "https://engineering.pinterest.com",
+  "final_status": "200",
+  "final_url": "https://www.pinterestcareers.com/departments/engineering/",
+  "err": ""
+ },
+ {
+  "kind": "blog",
+  "title": "Quora",
+  "book_url": "https://engineering.quora.com",
+  "final_status": "403",
+  "final_url": "https://engineering.quora.com/",
+  "err": ""
+ },
+ {
+  "kind": "blog",
+  "title": "Reddit",
+  "book_url": "https://redditblog.com",
+  "final_status": "200",
+  "final_url": "https://redditinc.com/news",
+  "err": ""
+ },
+ {
+  "kind": "blog",
+  "title": "Salesforce",
+  "book_url": "https://developer.salesforce.com/blogs/engineering",
+  "final_status": "403",
+  "final_url": "https://developer.salesforce.com/blogs/engineering",
+  "err": ""
+ },
+ {
+  "kind": "blog",
+  "title": "Shopify",
+  "book_url": "https://engineering.shopify.com",
+  "final_status": "200",
+  "final_url": "https://shopify.engineering/",
+  "err": ""
+ },
+ {
+  "kind": "blog",
+  "title": "Slack",
+  "book_url": "https://slack.engineering",
+  "final_status": "200",
+  "final_url": "https://slack.engineering/",
+  "err": ""
+ },
+ {
+  "kind": "blog",
+  "title": "Soundcloud",
+  "book_url": "https://developers.soundcloud.com/blog",
+  "final_status": "200",
+  "final_url": "https://developers.soundcloud.com/blog/",
+  "err": ""
+ },
+ {
+  "kind": "blog",
+  "title": "Spotify",
+  "book_url": "https://labs.spotify.com",
+  "final_status": "200",
+  "final_url": "https://labs.spotify.com/",
+  "err": ""
+ },
+ {
+  "kind": "blog",
+  "title": "Stripe",
+  "book_url": "https://stripe.com/blog/engineering",
+  "final_status": "200",
+  "final_url": "https://stripe.dev/blog/topic/engineering",
+  "err": ""
+ },
+ {
+  "kind": "blog",
+  "title": "System design primer",
+  "book_url": "https://github.com/donnemartin/system-design-primer",
+  "final_status": "200",
+  "final_url": "https://github.com/donnemartin/system-design-primer",
+  "err": ""
+ },
+ {
+  "kind": "blog",
+  "title": "Twitter",
+  "book_url": "https://blog.twitter.com/engineering/en_us.html",
+  "final_status": "403",
+  "final_url": "https://blog.x.com/engineering/en_us.html",
+  "err": ""
+ },
+ {
+  "kind": "blog",
+  "title": "Thumbtack",
+  "book_url": "https://www.thumbtack.com/engineering",
+  "final_status": "202",
+  "final_url": "https://www.thumbtack.com/engineering",
+  "err": ""
+ },
+ {
+  "kind": "blog",
+  "title": "Uber",
+  "book_url": "http://eng.uber.com",
+  "final_status": "200",
+  "final_url": "https://eng.uber.com:443/",
+  "err": ""
+ },
+ {
+  "kind": "blog",
+  "title": "Yahoo",
+  "book_url": "https://yahooeng.tumblr.com",
+  "final_status": "403",
+  "final_url": "https://yahooeng.tumblr.com/",
+  "err": ""
+ },
+ {
+  "kind": "blog",
+  "title": "Yelp",
+  "book_url": "https://engineeringblog.yelp.com",
+  "final_status": "403",
+  "final_url": "https://engineeringblog.yelp.com/",
+  "err": ""
+ },
+ {
+  "kind": "blog",
+  "title": "Zoom",
+  "book_url": "https://medium.com/zoom-developer-blog",
+  "final_status": "403",
+  "final_url": "https://medium.com/zoom-developer-blog",
+  "err": ""
+ }
+]

@@ -1,0 +1,1097 @@
+@chapter
+id: ch09
+num: 9
+title: Design a Web Crawler
+nav: Web crawler
+pages: 132–150
+summary: A crawler is three lines of pseudocode wrapped in years of engineering. You'll learn the crawl loop and its boxes, why the <b>URL frontier</b> is the heart of the design (politeness, priority, freshness), how robots.txt and DNS shape the downloader, and how to survive duplicates and spider traps. The book leans on papers from 1999 to 2010, so several details get brought up to date along the way.
+
+@topic ch09-what | must | What a web crawler is, and what people use one for | nav=What &amp; why
+<div class="callout tip"><span class="ctitle">In one sentence</span>A web crawler (also called a robot or a spider) starts from a handful of known pages, downloads them, pulls out their links, and keeps following links to collect new or updated content: web pages, images, videos, PDF files.</div>
+
+<div class="callout analogy"><span class="ctitle">Think of it like this</span>A librarian in a library with no catalogue. The only way to find books is to open one, read its bibliography, fetch those books, and repeat. Reading is the easy part. The hard parts are deciding what to fetch next, never fetching the same book twice, and not emptying one small branch's shelves so fast that its staff bans you.</div>
+
+<p>The book's first figure shows the idea on a few fruit-named sites. One page links to <code>a.com</code>, <code>b.com</code> and <code>c.com</code>. The crawler downloads those three, finds six more links on them, and downloads those too:</p>
+<diagram type="tree" caption="Figure 9-1 · The crawl process: start from one page, follow its links, then follow theirs">
+"start page" note="links to a.com, b.com, c.com"
+  "a.com page" note="links: lime, peach, mango"
+    "lime.com page"
+    "peach.com page"
+    "mango.com page"
+  "b.com page" note="link: banana"
+    "banana.com page"
+  "c.com page" note="links: orange, plum"
+    "orange.com page"
+    "plum.com page"
+</diagram>
+
+<h4>Four things people crawl for</h4>
+<table>
+  <thead><tr><th>Purpose</th><th>What it is</th><th>The book's example</th><th>What the crawler optimises for</th></tr></thead>
+  <tbody>
+    <tr><td class="nw"><b>Search engine indexing</b></td><td>The most common use: collect pages to build a local index for a search engine.</td><td>Googlebot, the crawler behind Google Search.</td><td>Important pages first, and fresh copies of them.</td></tr>
+    <tr><td class="nw"><b>Web archiving</b></td><td>Collect information from the web to preserve it for future use.</td><td>National libraries: the US Library of Congress, the EU web archive.</td><td>Completeness, and every version of a page.</td></tr>
+    <tr><td class="nw"><b>Web mining</b></td><td>Data mining on web content to discover useful knowledge.</td><td>Top financial firms download shareholder meetings and annual reports to learn key company initiatives.</td><td>A narrow, well-chosen slice of the web.</td></tr>
+    <tr><td class="nw"><b>Web monitoring</b></td><td>Watch the web for copyright and trademark infringements.</td><td>Digimarc uses crawlers to discover pirated works and reports.</td><td>Speed of detection on targeted sites.</td></tr>
+  </tbody>
+</table>
+<p>The last column is this playbook's addition. It is the reason the first scoping question in the next topic matters so much: the purpose decides what “good” means.</p>
+<div class="callout"><span class="ctitle">A fifth purpose the book could not know about</span>Since the book was written, crawlers that collect text for AI models and AI search have become impossible to miss. You'll meet them by name in the <a href="#/ch/ch09/ch09-robots">robots.txt topic</a>.</div>
+
+<p>How hard is a crawler to build? The book's answer: anywhere from a school project that takes a few hours to a gigantic system that a dedicated team keeps improving. The difference is scale and features, so those are what you pin down first.</p>
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“A crawler is a graph traversal with manners. Before I draw anything I want to know what it's for, how many pages a month, which content types, and whether we keep what we fetch.”</div>
+
+@topic ch09-scope | must | Step 1: scope it with the interviewer | scope | nav=Scope
+<p>The basic algorithm fits in three lines:</p>
+<ol class="flow">
+  <li>Given a set of URLs, download all the web pages they point to.</li>
+  <li>Extract the URLs from those pages.</li>
+  <li>Add the new URLs to the list of URLs to download. Repeat.</li>
+</ol>
+<p>Is a real crawler that simple? No. A crawler that scales to the web is an enormous engineering job, and nobody designs all of it inside one interview. So the book's candidate narrows it down with six questions. The dashed notes mark the answers that were <i>not</i> given; each one is replayed in <a href="#/ch/ch09/ch09-whatif">What if the interviewer said otherwise?</a></p>
+
+<dialogue>
+C: What is the main purpose of the crawler? Search engine indexing, data mining, or something else?
+I: Search engine indexing.
+fork: Road not taken → web archiving, or data mining
+C: How many web pages does the crawler collect per month?
+I: 1 billion pages.
+fork: Road not taken → 100 times more, or one single website
+C: Which content types are included? HTML only, or PDFs and images as well?
+I: HTML only.
+fork: Road not taken → PDFs, images and video too
+C: Shall we consider newly added or edited web pages?
+I: Yes, we should consider newly added or edited web pages.
+fork: Road not taken → a one-off snapshot, or “changes within minutes”
+C: Do we need to store the HTML pages crawled from the web?
+I: Yes, for up to 5 years.
+fork: Road not taken → process each page and throw it away
+C: How do we handle web pages with duplicate content?
+I: Pages with duplicate content should be ignored.
+fork: Road not taken → every copy must be kept
+</dialogue>
+<p>The book's comment on this exchange is worth keeping: even for a product as “straightforward” as a crawler, you and your interviewer may not share the same assumptions. Ask.</p>
+
+<h4>Four qualities of a good crawler</h4>
+<table>
+  <thead><tr><th>Quality</th><th>What the book means</th><th>Where it shows up in the design</th></tr></thead>
+  <tbody>
+    <tr><td><b>Scalability</b></td><td>The web is very large: billions of pages. Crawling has to be extremely efficient, using parallelisation.</td><td>Many downloader servers and threads, with the URL space split between them.</td></tr>
+    <tr><td><b>Robustness</b></td><td>The web is full of traps: bad HTML, unresponsive servers, crashes, malicious links. The crawler must handle all of them.</td><td>Validation, timeouts, saved crawl state, trap defences.</td></tr>
+    <tr><td><b>Politeness</b></td><td>Don't send too many requests to one website within a short time interval.</td><td>The back half of the URL frontier, and robots.txt.</td></tr>
+    <tr><td><b>Extensibility</b></td><td>Supporting a new content type should need minimal changes. If image files are wanted later, nobody should have to redesign the system.</td><td>Pluggable modules after the “Content Seen?” check.</td></tr>
+  </tbody>
+</table>
+
+<h4>Back-of-the-envelope estimate</h4>
+<p>The book stresses that these numbers rest on assumptions, and that you should agree on them with the interviewer.</p>
+<div class="kv">
+  <div><b>1 billion</b><span>pages downloaded per month</span></div>
+  <div><b>≈ 400 / s</b><span>average: 10⁹ ÷ 30 days ÷ 24 h ÷ 3,600 s = 386, rounded up</span></div>
+  <div><b>800 / s</b><span>peak = 2 × average</span></div>
+  <div><b>500 KB</b><span>assumed average page size</span></div>
+  <div><b>500 TB</b><span>of new pages per month</span></div>
+  <div><b>30 PB</b><span>after five years: 500 TB × 12 × 5</span></div>
+</div>
+<calc title="Web crawler: fetch rate and storage">{"inputs":[{"id":"pages","label":"Pages downloaded per month","value":1000000000},
+ {"id":"kb","label":"Average page size","value":500,"unit":"KB"},
+ {"id":"years","label":"Years of pages kept","value":5},
+ {"id":"peak","label":"Peak factor","value":2}],
+ "outputs":[{"id":"qps","label":"Average fetch rate","expr":"pages/(30*24*3600)","fmt":"num","unit":"pages/s","show":"pages ÷ (30 × 24 × 3,600)"},
+ {"label":"Peak fetch rate","expr":"qps*peak","fmt":"num","unit":"pages/s"},
+ {"id":"month","label":"Storage per month","expr":"pages*kb*1000","fmt":"bytes","show":"pages × page size"},
+ {"label":"Storage for the whole period","expr":"month*12*years","fmt":"bytes","show":"monthly × 12 × years"}],
+ "note":"The book rounds 386 up to about 400 pages per second, and doubles that to 800 for the peak."}</calc>
+
+<div class="callout warn"><span class="ctitle">This QPS is yours to set</span>Every other chapter estimates load that users throw at you. Here the requests go <i>out</i>, and you choose the pace; there is no lunchtime spike. Read “peak = 2 × average” as headroom: capacity to catch up after an outage, absorb a burst of recrawls, or make up for slow hosts. The limit you cannot buy your way past is politeness towards other people's servers, not the size of your own.</div>
+
+<div class="callout"><span class="ctitle">Check the assumptions against real crawls</span>
+<ul>
+  <li><b>Rate.</b> Common Crawl's November 2026 crawl fetched 2.20 billion pages in about two weeks: roughly 1,800 pages per second. Back in 2007 the research crawler IRLbot averaged 1,789 pages per second from a single server for 41 days. 400 per second is a modest target.</li>
+  <li><b>Page size.</b> That Common Crawl archive holds 382 TiB of uncompressed content, about 190 KB per page, and its files take 88 TiB once compressed: about 44 KB per page. The median page today carries roughly 22 KB of HTML; images and scripts make up most of its 2.6 to 2.9 MB total. So 500 KB for “HTML only” is a generous ceiling.</li>
+</ul>
+<p>A generous assumption is fine as long as you say it is one. With Common Crawl's compressed size the same arithmetic gives about 44 TB a month and 2.6 PB over five years instead of 30 PB.</p></div>
+
+@topic ch09-components | must | Step 2: the high-level design, box by box | nav=High-level design
+<div class="callout tip"><span class="ctitle">In one sentence</span>The whole crawler is one loop: the frontier hands out URLs, the downloader fetches them, two “seen?” checks throw away repeats, and the links that survive go back into the frontier.</div>
+
+<p>The book's design follows two classic write-ups of web crawling: the Mercator crawler (1999) and a 2010 survey by Olston and Najork. Here are the boxes. The next two topics cover the two “seen?” checks and the step-by-step flow.</p>
+<diagram caption="Figure 9-2 · High-level design of the web crawler" cellw="160">
+box seed "Seed URLs" @0,1
+queue frontier "URL Frontier" @1.25,1
+service dl "HTML Downloader" @2.5,1
+dns dns "DNS Resolver" @2.5,0
+box parser "Content Parser" @3.75,1
+box cseen "Content Seen?" @5,1 accent
+db cstore "Content\nStorage" @5,-0.1
+box extract "Link Extractor" @5,2
+box filter "URL Filter" @5,3
+box useen "URL Seen?" @5,4 accent
+db ustore "URL\nStorage" @5,5.1
+seed -> frontier
+frontier -> dl
+dl -> dns
+dl -> parser
+parser -> cseen
+cseen <-> cstore
+cseen -> extract
+extract -> filter
+filter -> useen
+useen <-> ustore
+useen -> frontier bend=hv from=w to=s
+</diagram>
+
+<table>
+  <thead><tr><th>Component</th><th>Its job</th><th>What the book adds</th></tr></thead>
+  <tbody>
+    <tr><td class="nw"><b>Seed URLs</b></td><td>The starting points of the crawl.</td><td>For one university's website, its domain name is the natural seed. For the whole web you have to be creative: a good seed lets the crawler reach as many links as possible. The general strategy is to split the URL space into smaller pieces, by <b>locality</b> (different countries have different popular sites) or by <b>topic</b> (shopping, sports, healthcare and so on). It is an open-ended question; think out loud.</td></tr>
+    <tr><td class="nw"><b>URL Frontier</b></td><td>Holds the URLs still <i>to be</i> downloaded.</td><td>Most modern crawlers split the crawl state in two: to be downloaded, and already downloaded. For now, picture a first-in-first-out (FIFO) queue; the deep dive replaces it with something smarter.</td></tr>
+    <tr><td class="nw"><b>HTML Downloader</b></td><td>Downloads web pages from the internet.</td><td>The URLs come from the frontier.</td></tr>
+    <tr><td class="nw"><b>DNS Resolver</b></td><td>Translates the host name in a URL into an IP address.</td><td>The downloader calls it before it can connect. The book's example: <code>www.wikipedia.org</code> resolved to 198.35.26.96 as of 3/5/2019.</td></tr>
+    <tr><td class="nw"><b>Content Parser</b></td><td>Parses and validates each downloaded page.</td><td>Malformed pages cause problems and waste storage. Parsing inside a crawl server would slow the crawl down, so the parser is a separate component.</td></tr>
+    <tr><td class="nw"><b>Content Seen?</b></td><td>Detects content that is already stored.</td><td>Covered in the next topic.</td></tr>
+    <tr><td class="nw"><b>Content Storage</b></td><td>Stores the HTML.</td><td>The choice of storage system depends on data type, data size, access frequency and life span. Both disk and memory are used: most content on disk, because the data set is too big for memory; popular content in memory, to cut latency.</td></tr>
+    <tr><td class="nw"><b>URL Extractor</b></td><td>Parses a page and extracts its links. (The figures call it “Link Extractor”.)</td><td>Relative paths are converted to absolute URLs; see Figure 9-3 below.</td></tr>
+    <tr><td class="nw"><b>URL Filter</b></td><td>Drops links you don't want.</td><td>It excludes certain content types and file extensions, error links, and URLs on blocklisted sites.</td></tr>
+    <tr><td class="nw"><b>URL Seen?</b></td><td>Detects URLs that were visited before or are already in the frontier.</td><td>Covered in the next topic.</td></tr>
+    <tr><td class="nw"><b>URL Storage</b></td><td>Stores the URLs that were already visited.</td><td>It is the memory behind “URL Seen?”.</td></tr>
+  </tbody>
+</table>
+
+<h4>Link extraction (Figure 9-3)</h4>
+<p>A fragment of a Wikipedia page goes in:</p>
+<pre><code>&lt;li&gt;&lt;a href="/wiki/Cong_Weixi" title="Cong Weixi"&gt;Cong Weixi&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;&lt;a href="/wiki/Kay_Hagan" title="Kay Hagan"&gt;Kay Hagan&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;&lt;a href="/wiki/Vladimir_Bukovsky" title="Vladimir Bukovsky"&gt;Vladimir Bukovsky&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;&lt;a href="/wiki/John_Conyers" title="John Conyers"&gt;John Conyers&lt;/a&gt;&lt;/li&gt;</code></pre>
+<p>and four absolute URLs come out, each relative path prefixed with <code>https://en.wikipedia.org</code>:</p>
+<pre><code>https://en.wikipedia.org/wiki/Cong_Weixi
+https://en.wikipedia.org/wiki/Kay_Hagan
+https://en.wikipedia.org/wiki/Vladimir_Bukovsky
+https://en.wikipedia.org/wiki/John_Conyers</code></pre>
+<div class="callout"><span class="ctitle">The book stops here; in practice</span>“Add the prefix” covers links that start with <code>/</code>. Real pages also contain <code>../x</code>, <code>?page=2</code>, <code>//cdn.example.com/…</code> and a <code>&lt;base href&gt;</code> tag that changes the rules, so use a proper URL resolver (the algorithm is section 5 of RFC 3986) instead of gluing strings together. Then normalise the result before it goes anywhere near “URL Seen?”: lower-case the host, drop the <code>#fragment</code>, remove the default port. Otherwise one page turns into five “different” URLs.</div>
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“I'll draw the loop first: frontier, fetch, parse, content-seen, extract, filter, URL-seen, back to the frontier. Then I'll spend my time on the frontier, because that's where politeness and priority live.”</div>
+
+@topic ch09-seen | must | The two “seen?” checks: content and URLs | nav=Seen? checks
+<div class="callout tip"><span class="ctitle">In one sentence</span>“Content Seen?” asks <i>have I already stored this page's content?</i> after a download; “URL Seen?” asks <i>have I already queued or visited this address?</i> before a link enters the frontier. Different questions, different data structures.</div>
+
+<h4>Content Seen?</h4>
+<p>The same content often lives at several URLs: mirrors, print views, tracking parameters. Storing it again wastes space and processing time. Comparing two documents character by character works, but it is far too slow across billions of pages. So the book compares <b>hash values</b> of the pages instead: same fingerprint, same content.</p>
+<p>Be precise about what that buys you. A hash or checksum finds copies that are <b>byte-for-byte identical</b>. Two pages that differ by one timestamp, one rotating ad or one session ID get completely different hashes.</p>
+<table>
+  <thead><tr><th>Kind of duplicate</th><th>How common (measured)</th><th>What catches it</th></tr></thead>
+  <tbody>
+    <tr><td><b>Exact copy</b></td><td>8.5% of the documents fetched in Mercator's 1999 crawl; 11% of pages in Broder's 1997 study of an AltaVista crawl.</td><td>A 64-bit fingerprint of the page body, looked up in a set of fingerprints. This is the book's check.</td></tr>
+    <tr><td><b>Near-duplicate</b> (same article, different banner, date or counter)</td><td>In the same Broder study, 29% of pages were more than 50% similar to another page.</td><td>A similarity fingerprint. With <b>SimHash</b>, similar pages get fingerprints that differ in only a few bits; Google reported using 64-bit fingerprints and a threshold of 3 differing bits on 8 billion pages. <b>Shingling with MinHash</b> is the other classic.</td></tr>
+  </tbody>
+</table>
+{{errata:ch09-e-dedup}}
+<p>For the interviewer's requirement (“pages with duplicate content should be ignored”), start with the exact check, because it is cheap, and name the near-duplicate check as the next step.</p>
+
+<h4>URL Seen?</h4>
+<p>This structure remembers every URL that was visited before or is already in the frontier, so that the same URL is not added twice. Without it you waste server load and can loop forever: page A links to B, and B links back to A. The book names two common implementations, a hash table and a Bloom filter, and leaves the details to its references. Here they are side by side:</p>
+<table>
+  <thead><tr><th>Implementation</th><th>Memory per 1 billion URLs</th><th>Wrong answers?</th><th>The catch</th></tr></thead>
+  <tbody>
+    <tr><td><b>Hash set of full URL strings</b></td><td class="nw">about 100 GB (assuming 100 bytes per URL)</td><td>None.</td><td>Too big to keep in memory at web scale.</td></tr>
+    <tr><td><b>Set of 8-byte URL fingerprints</b></td><td class="nw">8 GB raw; Mercator's packed table took “slightly over 5 GB”</td><td>Practically none: with 64 bits you expect about 3 colliding pairs among 10 billion URLs.</td><td>Needs a lot of RAM or a clever on-disk layout. This is what Mercator did.</td></tr>
+    <tr><td><b>Bloom filter</b></td><td class="nw">about 1.2 GB at a 1% error rate (9.6 bits per URL, 7 hash functions)</td><td><b>False positives:</b> 1 in 100 never-seen URLs is reported as seen.</td><td>Entries cannot be deleted, and the error rate climbs if you overfill it.</td></tr>
+  </tbody>
+</table>
+<p>A Bloom filter's false positives cut the wrong way for a crawler. “Seen” means “don't enqueue”, so every false positive is a real page that never gets downloaded. Mercator's authors made exactly this point about the Internet Archive's crawler, which used Bloom filters, and kept an exact set of URL checksums themselves.</p>
+<p>Try it. The widget below comes from the key-value store chapter, so its wording is about SSTables: read “key” as “URL” and “SSTable” as “the set of URLs already seen”. Add a few, then test names you never added until you hit a false positive. In a database that mistake costs one wasted disk read. In a crawler it costs a page.</p>
+<widget name="bloom"/>
+<div class="callout"><span class="ctitle">The book stops here; in practice</span>
+<ul>
+  <li><b>Fingerprint the normalised URL</b>, not the raw string, or trivial spelling differences defeat the check.</li>
+  <li><b>A crawler that recrawls needs deletions</b>: pages disappear and URLs die. A plain Bloom filter cannot forget, which is one more reason large crawlers keep an exact fingerprint set, split by host across the crawl machines.</li>
+  <li><b>Rate matters as much as size.</b> At 400 pages a second and on the order of 100 links per page, “URL Seen?” answers about 40,000 lookups every second. One disk seek per lookup cannot keep up; memory, or batched sequential merges, can.</li>
+</ul></div>
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Content-seen is a fingerprint of the page body: exact duplicates first, SimHash if near-duplicates matter. URL-seen is a set of URL fingerprints. If I use a Bloom filter at all, it sits in front as a fast ‘definitely new’ path, because a false positive means a page I never crawl.”</div>
+
+@topic ch09-workflow | must | The crawl loop in 11 steps | nav=Workflow
+<p>Figure 9-4 is the same design with a number on every arrow. Follow one URL around the loop:</p>
+<diagram caption="Figure 9-4 · The crawler workflow, step by step" cellw="160">
+box seed "Seed URLs" @0,1
+queue frontier "URL Frontier" @1.25,1
+service dl "HTML Downloader" @2.5,1
+dns dns "DNS Resolver" @2.5,-0.15
+box parser "Content Parser" @3.75,1
+box cseen "Content Seen?" @5,1 accent
+db cstore "Content\nStorage" @5,-0.2
+box extract "Link Extractor" @5,2.1
+box filter "URL Filter" @5,3.2
+box useen "URL Seen?" @5,4.3 accent
+db ustore "URL\nStorage" @5,5.5
+seed -> frontier "1"
+frontier -> dl "2"
+dl -> dns "3"
+dl -> parser "4"
+parser -> cseen "5"
+cseen <-> cstore "6"
+cseen -> extract "7"
+extract -> filter "8"
+filter -> useen "9"
+useen <-> ustore "10"
+useen -> frontier "11" bend=hv from=w to=s
+</diagram>
+<ol class="flow">
+  <li><b>Seed URLs</b> are added to the URL Frontier.</li>
+  <li>The <b>HTML Downloader</b> fetches a list of URLs from the frontier.</li>
+  <li>It gets the IP addresses for those URLs from the <b>DNS Resolver</b> and starts downloading.</li>
+  <li>The <b>Content Parser</b> parses the HTML and checks whether the page is malformed.</li>
+  <li>Parsed and validated content is passed to <b>“Content Seen?”</b>.</li>
+  <li>“Content Seen?” checks whether the page is already in <b>Content Storage</b>. If it is, the same content has already been processed under a different URL, and the page is discarded. If it is not, the content is passed to the Link Extractor.</li>
+  <li>The <b>Link Extractor</b> extracts the links from the page.</li>
+  <li>The extracted links are passed to the <b>URL Filter</b>.</li>
+  <li>The links that survive the filter are passed to <b>“URL Seen?”</b>.</li>
+  <li>“URL Seen?” checks whether the URL is already in <b>URL Storage</b>. If so, it was processed before and nothing more needs to be done.</li>
+  <li>A URL that has not been processed before is added to the <b>URL Frontier</b>, and the loop goes round again.</li>
+</ol>
+<div class="callout"><span class="ctitle">Why throw a duplicate away before reading its links?</span>Step 6 discards a duplicate page without extracting anything from it. That is deliberate. A mirror of a site holds the same pages, with links to the rest of the mirror; follow them and you crawl the whole copy. Mercator's authors point out that not extracting links from mirrored pages is where a large part of the saving comes from.</div>
+<div class="callout warn"><span class="ctitle">Three things this picture doesn't show yet</span>
+<ul>
+  <li><b>robots.txt.</b> Nothing here asks whether the site allows the fetch. The book adds that in the downloader deep dive.</li>
+  <li><b>Recrawling.</b> Step 10 drops every URL that was seen before, so as drawn no page is ever fetched twice. Yet the interviewer asked for edited pages to be picked up. Freshness needs a second path that puts known URLs back into the frontier on a schedule; see <a href="#/ch/ch09/ch09-fresh">Freshness</a>.</li>
+  <li><b>Failures.</b> Timeouts, 5xx answers and redirects each need a decision: retry later, follow, or give up.</li>
+</ul></div>
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Two checks keep the loop from exploding: content-seen stops me storing and expanding the same page twice, URL-seen stops me queueing the same address twice. Everything else is plumbing around those two gates and the frontier.”</div>
+
+@topic ch09-bfs | must | Step 3: DFS vs BFS, and why plain BFS is not enough | nav=DFS vs BFS
+<div class="callout tip"><span class="ctitle">In one sentence</span>The web is a directed graph and crawling is a traversal of it; breadth-first is the usual choice, but a plain FIFO queue is both rude to websites and blind to importance.</div>
+
+<p>Think of web pages as nodes and hyperlinks as edges. Crawling walks that graph from one page to the next, and the two textbook ways to walk a graph are depth-first search (DFS) and breadth-first search (BFS).</p>
+<ul>
+  <li><b>DFS</b> is usually not a good choice, because the depth can be very deep. Follow the first link of the first link of the first link and you may never come back.</li>
+  <li><b>BFS</b> is what crawlers commonly use. It is implemented with a FIFO queue: URLs are dequeued in the order they were enqueued.</li>
+</ul>
+<p>A plain FIFO queue has two problems, though.</p>
+<h4>Problem 1: it floods one host</h4>
+<p>Most links on a page point back to the same host. In the book's example every link found on a Wikipedia page is an internal link, so the queue fills with long runs of Wikipedia URLs. A crawler that downloads in parallel then hits Wikipedia's servers with a burst of simultaneous requests. That is considered “impolite”.</p>
+<diagram type="tree" caption="Figure 9-5 · Every link found on a Wikipedia page leads to another Wikipedia page">
+"wikipedia.org"
+  "/page1"
+    "/page1/1"
+    "/page1/2"
+  "/page2"
+    "/page2/1"
+    "/page2/2"
+  "…" dim
+  "/pageN"
+    "/pageN/1"
+    "/pageN/2"
+    "…" dim
+    "/pageN/N"
+</diagram>
+<h4>Problem 2: it has no sense of priority</h4>
+<p>The web is large, and pages are not equally good or equally important. Standard BFS treats them all alike. You would rather order URLs by signals such as PageRank, web traffic and update frequency.</p>
+<p>The answer to both problems is to replace the single queue with a smarter data structure: the URL frontier.</p>
+<div class="callout"><span class="ctitle">Real world</span>BFS is still a sound skeleton. A study of a 328-million-page crawl (Najork and Wiener, 2001) found that crawling in breadth-first order tends to discover high-PageRank pages early. The production recipe is BFS plus manners plus a priority nudge, not a different traversal.</div>
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Breadth-first, because depth-first can disappear down one site. But a single FIFO queue produces bursts against one host and ignores importance, so I'll split the queue by host and by priority. That structure is the URL frontier.”</div>
+
+@topic ch09-politeness | must | URL frontier, part 1: politeness | nav=Frontier: politeness
+<div class="callout tip"><span class="ctitle">In one sentence</span>Politeness means one request at a time per host with a pause in between, and you get it by giving every host its own queue and scheduling the queues on a timer.</div>
+<div class="callout analogy"><span class="ctitle">Think of it like this</span>A waiter with twenty tables. Asking table 4 for three orders at once is rude. Standing at table 4 until they finish chewing is a waste. So the waiter keeps a mental list of which table will be ready next and works the room in that order.</div>
+
+<p>The URL frontier is the data structure that stores the URLs to be downloaded, and the book gives it three jobs: <b>politeness</b>, <b>prioritisation</b> and <b>freshness</b>. Politeness first.</p>
+<p>A crawler with no constraint can send thousands of requests a second to the same website. That can overwhelm its web servers; site owners call it impolite at best and a denial-of-service (DoS) attack at worst. So the rule is: <b>download one page at a time from the same host, and add a delay between two downloads</b>.</p>
+<p>The book implements the rule with a mapping from website host names to download (worker) threads: each downloader thread has its own FIFO queue and only downloads URLs taken from that queue.</p>
+<diagram caption="Figure 9-6 · Politeness: every queue holds the URLs of one host">
+box router "Queue router" @1.2,0
+db map "Mapping table\n~host → queue" @3,0
+queue b1 "b1\n~wikipedia.org" @0,1.25
+queue b2 "b2\n~apple.com" @1.2,1.25
+label dots "…" @1.8,1.25
+queue bn "bn\n~nike.com" @2.4,1.25
+box sel "Queue selector" @1.2,2.5
+worker w1 "Worker thread 1" @0,3.6
+worker w2 "Worker thread 2" @1.2,3.6
+label dots2 "…" @1.8,3.6
+worker wn "Worker thread N" @2.4,3.6
+router -> map
+router -> b1
+router -> b2
+router -> bn
+b1 -> sel
+b2 -> sel
+bn -> sel
+sel -> w1
+sel -> w2
+sel -> wn
+</diagram>
+<ul>
+  <li><b>Queue router:</b> makes sure each queue (b1, b2, … bn) only contains URLs from the same host.</li>
+  <li><b>Mapping table:</b> maps each host to a queue (Table 9-1).</li>
+  <li><b>FIFO queues b1 to bn:</b> each queue holds URLs from one host.</li>
+  <li><b>Queue selector:</b> decides which queue a worker thread reads from next.</li>
+  <li><b>Worker threads 1 to N:</b> a worker downloads pages one by one from the same host, and a delay can be added between two downloads.</li>
+</ul>
+<table>
+  <thead><tr><th>Host</th><th>Queue</th></tr></thead>
+  <tbody>
+    <tr><td>wikipedia.org</td><td>b1</td></tr>
+    <tr><td>apple.com</td><td>b2</td></tr>
+    <tr><td>…</td><td>…</td></tr>
+    <tr><td>nike.com</td><td>bn</td></tr>
+  </tbody>
+</table>
+<p>(That is the book's Table 9-1, the mapping table.)</p>
+
+<h4>How the selector decides: the part the book skips</h4>
+<p>A “selector” needs a rule. The design these figures come from, Mercator's 2001 frontier, uses a clock:</p>
+<ol class="flow">
+  <li>Keep a <b>min-heap</b> with one entry per back queue: the earliest time at which that queue's host may be contacted again.</li>
+  <li>A free worker takes the entry at the top of the heap, waits if that time is still in the future, and downloads the URL at the head of that queue.</li>
+  <li>When the download finishes, the worker puts the queue back into the heap with a new time: now plus the politeness delay.</li>
+  <li>If the queue is now empty, it is given to another host that is waiting for a queue, and the mapping table is updated. A queue belongs to one host <i>at a time</i>, not forever.</li>
+</ol>
+<p>Mercator ran about <b>three times as many back queues as worker threads</b>, so that a worker almost always finds a host that is ready, and it used an adaptive delay: wait <b>10 times as long as the last download from that host took</b>. A fast, well-provisioned site is visited often; a struggling one is left alone. A tiny run with two workers and three hosts:</p>
+<table>
+  <thead><tr><th>Time</th><th>What happens</th><th>Heap afterwards (host @ earliest next fetch)</th></tr></thead>
+  <tbody>
+    <tr><td class="num nw">0.0 s</td><td>Worker 1 takes <code>wikipedia.org</code>, worker 2 takes <code>apple.com</code>.</td><td><code>nike.com @ 0.0</code></td></tr>
+    <tr><td class="num nw">0.2 s</td><td>The Wikipedia page arrived in 0.2 s, so its next visit is allowed at 0.2 + 10 × 0.2 = 2.2 s. Worker 1 moves on to <code>nike.com</code>.</td><td><code>wikipedia.org @ 2.2</code></td></tr>
+    <tr><td class="num nw">0.5 s</td><td>The Apple page arrived in 0.5 s: next visit at 0.5 + 10 × 0.5 = 5.5 s. Worker 2 is free, but the top of the heap is not due yet, so it waits.</td><td><code>wikipedia.org @ 2.2</code>, <code>apple.com @ 5.5</code></td></tr>
+    <tr><td class="num nw">0.6 s</td><td>The Nike page arrived in 0.4 s: next visit at 0.6 + 10 × 0.4 = 4.6 s.</td><td><code>wikipedia.org @ 2.2</code>, <code>nike.com @ 4.6</code>, <code>apple.com @ 5.5</code></td></tr>
+    <tr><td class="num nw">2.2 s</td><td>A worker fetches the next Wikipedia URL. With thousands of hosts in the heap instead of three, nobody would have waited.</td><td><code>nike.com @ 4.6</code>, <code>apple.com @ 5.5</code></td></tr>
+  </tbody>
+</table>
+{{errata:ch09-e-selector}}
+
+<h4>How long is “a delay”?</h4>
+<ul>
+  <li><b>Fixed:</b> for example one request per second per host. Easy to reason about.</li>
+  <li><b>Adaptive:</b> a multiple of the last response time, as above.</li>
+  <li><b>Feedback-driven:</b> Google documents that for most sites Googlebot should not fetch more than once every few seconds on average, and that it lowers a site's “crawl capacity limit” when responses slow down or come back as 5xx or 429, and raises it again while the site stays healthy.</li>
+</ul>
+<div class="callout warn"><span class="ctitle">Host name or IP address?</span>The book keys politeness on the host name. Shared hosting puts thousands of host names on one machine, so careful crawlers also cap the request rate per IP address.</div>
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Politeness is a scheduling problem. One queue per host, a heap of next-allowed times, more queues than workers so nobody idles, and a delay that backs off when the site slows down or answers 429 or 503.”</div>
+
+@topic ch09-priority | must | URL frontier, part 2: priority, and the full picture | nav=Frontier: priority
+<div class="callout tip"><span class="ctitle">In one sentence</span>A prioritizer sorts incoming URLs into queues by usefulness, and a biased random draw decides which queue feeds the politeness stage next.</div>
+
+<p>A random post about Apple products on a discussion forum and Apple's home page both contain the keyword “Apple”. They carry very different weight, and it is sensible to crawl the home page first.</p>
+<p>The book ranks URLs by <b>usefulness</b>, which can be measured by <b>PageRank</b>, <b>website traffic</b>, <b>update frequency</b> and similar signals. The component that handles this is the <b>prioritizer</b>.</p>
+<diagram caption="Figure 9-7 · Priority: one queue per priority level, and a selector that favours the high ones">
+label in "input URLs" @1.2,-0.8
+box prio "Prioritizer" @1.2,0
+queue f1 "f1" @0,1.15
+queue f2 "f2" @1.2,1.15
+label dots "…" @1.8,1.15
+queue fn "fn" @2.4,1.15
+box sel "Queue selector\n~random, biased towards high priority" @1.2,2.3
+label out "output URLs" @1.2,3.15
+in -> prio
+prio -> f1
+prio -> f2
+prio -> fn
+f1 -> sel
+f2 -> sel
+fn -> sel
+sel -> out
+</diagram>
+<ul>
+  <li><b>Prioritizer:</b> takes URLs as input and computes their priorities.</li>
+  <li><b>Queues f1 to fn:</b> each queue has an assigned priority. Queues with high priority are selected with higher probability.</li>
+  <li><b>Queue selector:</b> randomly chooses a queue, with a bias towards queues with higher priority.</li>
+</ul>
+<p>Two design choices hide in that figure (the reasons are this playbook's, not the book's):</p>
+<ul>
+  <li><b>Why a handful of queues instead of one sorted heap of all URLs?</b> The frontier lives mostly on disk. Inserting into a huge on-disk heap costs disk seeks on every insert; appending to one of 10 to 100 FIFO queues is cheap sequential I/O.</li>
+  <li><b>Why a biased random draw instead of “always the highest queue”?</b> Strict priority starves the low queues: as long as important URLs keep arriving, nothing else is ever crawled. A weighted draw keeps every queue moving.</li>
+</ul>
+
+<h4>Putting both halves together (Figure 9-8)</h4>
+<p>The complete URL frontier has two modules: <b>front queues</b> manage prioritisation, and <b>back queues</b> manage politeness.</p>
+<diagram caption="Figure 9-8 (corrected) · The URL frontier. The dashed heap is the piece the book's figure leaves out" cellh="80">
+label in "input URLs" @1.2,-1
+box prio "Prioritizer" @1.2,0
+queue f1 "f1" @0,1.1
+queue f2 "f2" @1.2,1.1
+label fd "…" @1.8,1.1
+queue fn "fn" @2.4,1.1
+box fsel "Front queue selector" @1.2,2.2
+box router "Back queue router" @1.2,3.8
+db map "Mapping table\n~host → queue" @3.2,3.8
+queue b1 "b1" @0,4.9
+queue b2 "b2" @1.2,4.9
+label bd "…" @1.8,4.9
+queue bn "bn" @2.4,4.9
+box bsel "Back queue selector" @1.2,6
+box heap "Min-heap\n~next allowed fetch\n~time per queue" @3.2,6 dashed
+worker w1 "Worker thread 1" @0,7.2
+worker w2 "Worker thread 2" @1.2,7.2
+label wd "…" @1.8,7.2
+worker wn "Worker thread N" @2.4,7.2
+in -> prio
+prio -> f1
+prio -> f2
+prio -> fn
+f1 -> fsel
+f2 -> fsel
+fn -> fsel
+fsel -> router "output URLs"
+router -> map
+router -> b1
+router -> b2
+router -> bn
+b1 -> bsel
+b2 -> bsel
+bn -> bsel
+bsel <--> heap
+bsel -> w1
+bsel -> w2
+bsel -> wn
+group "Front queues: prioritisation" prio f1 f2 fn fsel
+group "Back queues: politeness" router map b1 b2 bn bsel heap
+</diagram>
+<p>One URL's trip through it:</p>
+<ol class="flow">
+  <li>The prioritizer scores the URL and appends it to the front queue for its priority level.</li>
+  <li>When a back queue runs empty, the front queue selector draws a front queue (biased towards high priority) and takes the URL at its head.</li>
+  <li>The back queue router looks up the URL's host in the mapping table. If the host already owns a back queue, the URL joins it and the selector draws again. If not, the empty back queue becomes this host's queue.</li>
+  <li>The back queue selector hands the queue to a worker once the host's waiting time is over.</li>
+</ol>
+<div class="callout warn"><span class="ctitle">Priority proposes, politeness disposes</span>Priority decides <i>which</i> URLs reach the back queues first. Politeness decides <i>when</i> each host may be touched. The most important URL on the web still waits its turn if its host was fetched 200 ms ago.</div>
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Front queues answer ‘what is worth fetching’, back queues answer ‘whom may I contact right now’. URLs flow from front to back only when a back queue runs dry, so priority can never override politeness.”</div>
+
+@topic ch09-fresh | good | Freshness, and where the frontier is stored | nav=Freshness &amp; storage
+<h4>Freshness</h4>
+<p>Web pages are constantly being added, deleted and edited, so a crawler must periodically <b>recrawl</b> pages it has already downloaded to keep its data set fresh. Recrawling every URL is time-consuming and resource-intensive. The book lists two strategies:</p>
+<ul>
+  <li><b>Recrawl based on each page's update history.</b> A page that changed on each of your last five visits deserves an earlier revisit than one that has not changed in a year.</li>
+  <li><b>Prioritise URLs, and recrawl important pages first and more frequently.</b></li>
+</ul>
+<p>The book stops there. To turn those two lines into a design:</p>
+<ul>
+  <li><b>Close the loop.</b> After a fetch, the URL goes back to the prioritizer with a “next due” time instead of disappearing. This is the path Figure 9-4 lacks.</li>
+  <li><b>Adapt the interval.</b> A simple rule: if the page changed since the last visit, shorten its interval (halve it, say); if not, lengthen it. Research on how pages change supports this: how often a page changed in the past predicts fairly well how often it will change next.</li>
+  <li><b>Ask cheaply.</b> Send conditional requests (<code>If-None-Match</code> with the stored <code>ETag</code>, or <code>If-Modified-Since</code>): an unchanged page then costs a body-less <code>304 Not Modified</code>. Sitemaps help too: they list a site's URLs with an optional <code>&lt;lastmod&gt;</code> date.</li>
+  <li><b>Don't chase what you can't catch.</b> A result that surprises people (Cho and Garcia-Molina): if all pages matter equally, revisiting pages in proportion to how often they change gives you a <i>staler</i> collection than revisiting them all equally often. A page that changes every second is out of date again the moment you leave; the same fetches would keep many slower pages fresh.</li>
+</ul>
+
+<h4>Storage for the URL frontier</h4>
+<p>In a real crawl for a search engine, the frontier can hold hundreds of millions of URLs. Keeping everything in memory is neither durable nor scalable. Keeping everything on disk is no better: disk is slow and easily becomes the bottleneck of the crawl. The book takes a <b>hybrid approach</b>: the majority of URLs are stored on disk, so space is not a problem, and <b>buffers in memory</b> serve the enqueue and dequeue operations. Data in the buffers is periodically written to disk.</p>
+<diagram caption="Not a book figure · One frontier queue: both ends in memory, the long middle on disk">
+label new "new URLs" @0,0
+box enq "Enqueue buffer\n~in memory" @1.2,0
+store disk "Queue body\n~on disk" @2.8,0
+box deq "Dequeue buffer\n~in memory" @4.4,0
+label out "to the workers" @5.6,0
+new -> enq
+enq -> disk "flush when full"
+disk -> deq "refill when empty"
+deq -> out
+</diagram>
+<p>Mercator did exactly this: each FIFO queue kept its bulk on disk, with enqueue and dequeue buffers of 600 URLs each in memory.</p>
+<div class="callout warn"><span class="ctitle">What a crash costs</span>The URLs sitting in buffers that had not been flushed yet. If “URL Seen?” has already recorded them, they will never be queued again, so the frontier and the seen-set have to be saved together. The robustness topic comes back to this.</div>
+
+@topic ch09-robots | must | HTML downloader: robots.txt comes first | nav=robots.txt
+<div class="callout tip"><span class="ctitle">In one sentence</span>Before fetching anything from a site, fetch its <code>/robots.txt</code>, obey the rules written for your crawler, and cache the file so you don't ask again for every page.</div>
+
+<p>The HTML Downloader downloads web pages over HTTP. Before it touches a site it has to respect the <b>Robots Exclusion Protocol</b>: a plain-text file called <code>robots.txt</code> at the root of the site, in which the owner states which pages crawlers are allowed to download. A crawler should check that file first and follow its rules. To avoid downloading it again and again, the crawler caches the result and refreshes the cached copy periodically.</p>
+<p>The book quotes this piece of <code>https://www.amazon.com/robots.txt</code>, in which directories such as <code>creatorhub</code> are disallowed for Googlebot:</p>
+<pre><code>User-agent: Googlebot
+Disallow: /creatorhub/*
+Disallow: /rss/people/*/reviews
+Disallow: /gp/pdp/rss/*/reviews
+Disallow: /gp/cdp/member-reviews/
+Disallow: /gp/aw/cr/</code></pre>
+<div class="callout"><span class="ctitle">The same file today</span>Fetched in December 2026, Amazon's robots.txt no longer has a Googlebot group; those five rules sit in the general <code>User-agent: *</code> group. After it come 100 short groups that each name one crawler and say <code>Disallow: /</code>: GPTBot, ClaudeBot, CCBot, PerplexityBot, Google-Extended and many more. robots.txt has become the place where sites tell AI crawlers to stay out.</div>
+
+<h4>What “follow its rules” means since 2022</h4>
+<p>When the book was written, robots.txt was a convention from 1994 that every crawler interpreted in its own way. In September 2022 it became an IETF standard, <b>RFC 9309</b>. The parts that shape a crawler:</p>
+<table>
+  <thead><tr><th>Situation</th><th>What the crawler does</th></tr></thead>
+  <tbody>
+    <tr><td>Which group applies?</td><td>The group whose <code>User-agent</code> matches your crawler's name (case-insensitive). If none matches, the <code>*</code> group. If there is none, no rules apply.</td></tr>
+    <tr><td>Several rules match a URL</td><td>The most specific rule wins, meaning the longest matching path. If an <code>Allow</code> and a <code>Disallow</code> are equally specific, <code>Allow</code> wins.</td></tr>
+    <tr><td>Special characters</td><td><code>*</code> matches any run of characters, <code>$</code> marks the end of the URL, <code>#</code> starts a comment.</td></tr>
+    <tr><td>robots.txt answers 4xx (“unavailable”)</td><td>The crawler may access any resource on the site.</td></tr>
+    <tr><td>robots.txt answers 5xx, or the network fails (“unreachable”)</td><td>The crawler must assume <b>complete disallow</b>.</td></tr>
+    <tr><td>The file redirects</td><td>Follow at least five consecutive redirects.</td></tr>
+    <tr><td>Caching</td><td>Allowed, but a cached copy should not be used for more than 24 hours (unless the file is unreachable). Standard HTTP cache headers may be used.</td></tr>
+    <tr><td>Size</td><td>A parser must be able to handle at least 500 KiB.</td></tr>
+  </tbody>
+</table>
+{{errata:ch09-e-robots}}
+<div class="callout warn"><span class="ctitle">A request, not a lock</span>The RFC says it outright: these rules “are not a form of access authorization”. A well-behaved crawler obeys them; a hostile one will not, and listing a private path in robots.txt makes it public. Also note that <code>Crawl-delay</code>, a line you will see in many files, is not part of the standard, and Google states that it does not support it. If you honour it, treat it as a minimum per-host delay in the back-queue heap.</div>
+
+<h4>Where it sits in the design</h4>
+<p>Keep a cache keyed by host that holds the parsed rules and their expiry time; Mercator used a least-recently-used cache of 2<sup>18</sup> entries. The downloader consults it before every fetch. Fetching robots.txt is itself a request to that host, so it obeys the same politeness delay.</p>
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Before the first fetch to any host I get robots.txt, cache the parsed rules for up to a day, and treat a 5xx on that file as ‘disallow everything’. It's a politeness contract, not a security mechanism.”</div>
+
+@topic ch09-perf | must | Downloader performance: four optimisations | nav=Downloader speed
+<p>The downloader is where a crawl spends its time: waiting on the network. The book lists four optimisations.</p>
+<h4>1. Distributed crawl</h4>
+<p>For high performance, crawl jobs are distributed over multiple servers, and each server runs multiple threads. The URL space is partitioned into smaller pieces, so each downloader is responsible for a subset of the URLs.</p>
+<diagram caption="Figure 9-9 · Distributed crawl: each downloader gets its own slice of the URL space">
+queue fr "URL Frontier" @0,1
+server d1 "HTML Downloader 1" @2.3,0
+server d2 "HTML Downloader 2" @2.3,1
+label dd "…" @2.3,1.55
+server dn "HTML Downloader N" @2.3,2.1
+fr -> d1 "distribute URLs"
+fr -> d2 "distribute URLs"
+fr -> dn "distribute URLs"
+</diagram>
+<p>The book does not say where to cut. Cut <b>by host</b>: all URLs of one site go to the same downloader. Then one machine holds that site's back queue, its robots.txt rules and its DNS entry, and politeness needs no coordination between machines.</p>
+
+<h4>2. Cache the DNS resolver's answers</h4>
+<p>DNS is a classic crawler bottleneck: the book puts a lookup at 10 ms to 200 ms, and every fetch needs one. Keep your own cache of host name to IP address, so that most lookups never leave the machine.</p>
+<p>Two corrections to the book's version. First, the cache is only half the fix: lookups for names you have not seen yet must run <b>in parallel</b> (an asynchronous resolver, or your own recursive name servers next to the crawlers), otherwise slow lookups queue up behind each other. Second, expire each cached entry when its DNS time-to-live (TTL) runs out. A cron job that rewrites the cache on a schedule ignores what the record's owner asked for.</p>
+{{errata:ch09-e-dns}}
+
+<h4>3. Locality</h4>
+<p>Distribute crawl servers geographically. The closer a crawl server is to a website's host, the faster the download. The same idea applies to most components of the system: crawl servers, cache, queue, storage.</p>
+
+<h4>4. Short timeout</h4>
+<p>Some web servers respond slowly, or not at all. To avoid long waits, set a maximum wait time: if a host does not respond within it, the crawler stops that job and crawls some other pages.</p>
+<p>In practice “a timeout” is three limits (time to connect, time between bytes, total time) plus a cap on body size, because a server that drips one byte a second never trips a naive timeout. Googlebot, for one, reads only the first 2 MB of an HTML file, according to its documentation at the time of writing.</p>
+<div class="callout"><span class="ctitle">Why concurrency, in numbers</span>If an average fetch takes one second end to end (an assumption), 400 pages per second means 400 downloads in flight at every moment, and 800 at peak. That is why Mercator ran hundreds of worker threads on one machine, and why a downloader is built around threads or asynchronous I/O from day one.</div>
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“The downloader is I/O-bound, so I scale it with concurrency and partition the work by host. DNS gets a TTL-respecting cache and a non-blocking resolver, crawlers sit close to the sites they fetch, and every fetch has a deadline and a size cap.”</div>
+
+@topic ch09-robust | good | Robustness and extensibility | nav=Robustness &amp; plug-ins
+<h4>Robustness</h4>
+<p>A crawl runs for weeks, and things break. The book lists four habits:</p>
+<ul>
+  <li><b>Consistent hashing</b> distributes the load among downloaders, and lets a downloader server be added or removed (see <a href="#/ch/ch05">Chapter 5</a>).</li>
+  <li><b>Save crawl states and data.</b> Crawl state and data are written to a storage system, so a disrupted crawl can be restarted by loading the saved state and data.</li>
+  <li><b>Exception handling.</b> Errors are inevitable and common in a large-scale system. The crawler must handle exceptions gracefully without crashing.</li>
+  <li><b>Data validation.</b> An important measure to prevent system errors.</li>
+</ul>
+<p>What makes them concrete:</p>
+<ul>
+  <li><b>Hash the host name, not the URL.</b> When a downloader joins the ring, only the hosts on its arc change owner, and each one moves as a unit: queue, robots.txt rules, next-allowed time. In the widget below, read “key” as “host” and “server” as “downloader”.</li>
+</ul>
+<widget name="hash-ring"/>
+<ul>
+  <li><b>Checkpoint the frontier and the seen-sets together.</b> Mercator wrote a checkpoint about once a day and restarted from the latest one after a failure, losing only the work done since. A checkpoint in which “URL Seen?” is ahead of the frontier silently loses pages.</li>
+  <li><b>Treat a bad page as one bad page.</b> A parser crash, a 10 GB “page” or an endless redirect chain should be recorded, counted against that host, and skipped. It must never take a worker down.</li>
+</ul>
+
+<h4>Extensibility</h4>
+<p>Almost every system evolves, so one design goal is to support new content types without a redesign. The crawler is extended by plugging in new modules after “Content Seen?”:</p>
+<diagram caption="Figure 9-10 · Extensibility: new modules plug in next to the Link Extractor" cellw="140">
+box seed "Seed URLs" @0,1
+queue frontier "URL Frontier" @1.2,1
+service dl "HTML Downloader" @2.4,1
+dns dns "DNS Resolver" @2.4,0
+box parser "Content Parser" @3.6,1
+box cseen "Content Seen?" @4.8,1
+db cstore "Content\nStorage" @4.8,-0.1
+box png "PNG Downloader" @3.7,2.4 accent
+box extract "Link Extractor" @4.8,2.4
+box mon "Web Monitor" @5.9,2.4 accent
+box filter "URL Filter" @4.8,3.6
+box useen "URL Seen?" @4.8,4.6
+db ustore "URL\nStorage" @4.8,5.7
+seed -> frontier
+frontier -> dl
+dl -> dns
+dl -> parser
+parser -> cseen
+cseen <-> cstore
+cseen -> png
+cseen -> extract
+cseen -> mon
+extract -> filter
+filter -> useen
+useen <-> ustore
+useen -> frontier bend=hv from=w to=s
+group "Extension modules" png extract mon
+</diagram>
+<ul>
+  <li>A <b>PNG Downloader</b> module is plugged in to download PNG files.</li>
+  <li>A <b>Web Monitor</b> module is added to monitor the web and prevent copyright and trademark infringements.</li>
+</ul>
+<p>Mercator, this design's ancestor, worked the same way: “protocol modules” chosen by the URL's scheme and “processing modules” chosen by the document's MIME type, all loaded from configuration.</p>
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Crawl state is partitioned by host with consistent hashing and checkpointed, so losing a node costs minutes of work, not the crawl. New content types are new modules behind the content-seen check; the loop itself doesn't change.”</div>
+
+@topic ch09-problem | must | Detect and avoid problematic content | nav=Traps &amp; junk
+<p>The last deep-dive section is about content that is redundant, meaningless or harmful.</p>
+<h4>1. Redundant content</h4>
+<p>The book repeats here that nearly 30% of web pages are duplicates, and that hashes or checksums help to detect them. As the <a href="#/ch/ch09/ch09-seen">“seen?” topic</a> showed, a checksum catches exact copies (roughly one page in ten); near-duplicates need SimHash or shingling.</p>
+
+<h4>2. Spider traps</h4>
+<p>A spider trap is a web page that sends a crawler into an infinite loop. The book's example is an infinitely deep directory structure:</p>
+<pre><code>www.spidertrapexample.com/foo/bar/foo/bar/foo/bar/…</code></pre>
+<p>Setting a maximum length for URLs avoids this kind of trap. But no one-size-fits-all solution exists. Websites with spider traps are easy to identify, because an unusually large number of pages is discovered on them. Developing automatic algorithms to avoid traps is hard; a person can verify a trap by hand and then either exclude the website from the crawl or apply a customised URL filter.</p>
+<p>Not every trap has long URLs, and not every trap is malicious:</p>
+<table>
+  <thead><tr><th>Trap</th><th>Why it never ends</th><th>Defence</th></tr></thead>
+  <tbody>
+    <tr><td><b>Endless path</b> (the book's example; often a symbolic-link loop on the server)</td><td>Every page links one level deeper.</td><td>Maximum URL length, maximum depth.</td></tr>
+    <tr><td><b>Calendar</b></td><td>“Next month” always exists, and every URL is short.</td><td>A page budget per host; URL-pattern rules.</td></tr>
+    <tr><td><b>Session IDs in URLs</b></td><td>The same page shows up under a new URL on every visit.</td><td>Strip known session parameters when normalising; content fingerprints.</td></tr>
+    <tr><td><b>Generated link farms</b></td><td>A script invents pages and links on demand, sometimes to catch spam bots, sometimes to game search rankings.</td><td>Per-site budgets tied to reputation; a manual blocklist.</td></tr>
+  </tbody>
+</table>
+<p>The budget is the most general defence. The research crawler IRLbot gave every site a budget and pushed pages from sites that blew through it into ever lower-priority queues. A trap can then waste only a bounded amount of work, whatever shape it has.</p>
+
+<h4>3. Data noise</h4>
+<p>Some content has little or no value: advertisements, code snippets, spam URLs. It is not useful to the crawler and should be excluded if possible.</p>
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“I can't recognise every trap, so I bound the damage: a cap on URL length and depth, a page budget per host, and an alert when one host suddenly yields far more URLs than its peers. A human confirms and adds a filter.”</div>
+
+@topic ch09-whatif | must | What if the interviewer said otherwise? | whatif | nav=What if…?
+<p>The scoping dialogue closed six doors: purpose, scale, content types, new and edited pages, storage, duplicates. Here is each one reopened with the other answer.</p>
+
+<whatif title="What if… the crawler were for archiving or data mining, not a search index?" taken="Search engine indexing." other="Web archiving, or data mining.">
+<h5>What you'd be building instead</h5>
+<p>An <b>archive</b> wants a faithful, complete record of chosen sites over time. A <b>mining</b> or monitoring crawler wants a narrow slice of the web (annual reports, product pages, pirated copies) and cares about extraction, not coverage.</p>
+<h5>How the design changes</h5>
+<ul>
+  <li><b>The prioritizer's goal flips.</b> Indexing asks “which page matters most to searchers?”. Archiving asks “do I have every page in scope?”, so importance scores give way to completeness per site. Mining replaces PageRank with relevance: a classifier or a list of sources decides what enters the frontier (a <i>focused</i> crawl).</li>
+  <li><b>Storage keeps more.</b> An archive stores the full HTTP exchange plus the images, CSS and scripts needed to replay the page, usually in the WARC container format, and it keeps every version. The Internet Archive's Heritrix crawler and Common Crawl both write WARC.</li>
+  <li><b>Duplicates are recorded, not dropped.</b> “This URL returned the same bytes as last month” is a fact an archive wants. WARC has a <code>revisit</code> record for it, so the body is not stored twice.</li>
+  <li><b>Mining adds an extraction stage</b> after the parser and shrinks nearly everything else: thousands of hosts instead of millions, so one machine and an in-memory “URL Seen?” set may be enough.</li>
+</ul>
+<h5>Choose it or avoid it?</h5>
+<p>Decide by who consumes the result. People searching: the book's design. Historians and lawyers: an archive, with storage budgeted for all those versions. Analysts: a focused crawl, which is far cheaper than crawling the web and filtering afterwards.</p>
+</whatif>
+
+<whatif title="What if… the scale were 100 times bigger, or one single website?" taken="1 billion pages per month." other="100 billion pages a month. Or the other extreme: one site with 5 million pages.">
+<h5>100 times bigger</h5>
+<ul>
+  <li><b>Rate:</b> about 40,000 pages per second on average. At Common Crawl's 190 KB per page that is tens of gigabits per second of content before compression.</li>
+  <li><b>“URL Seen?” becomes the hard part.</b> Hundreds of billions of fingerprints no longer fit in the memory of a few machines. You partition the set by host across the fleet and move to disk-based structures that are updated in sorted batches instead of one seek per lookup. IRLbot's design is the classic example.</li>
+  <li><b>Politeness becomes the binding limit.</b> Hardware scales; other people's servers don't. Throughput is capped by how many distinct hosts you can keep in rotation, and the few giant sites at the tail of the crawl take as long as they take.</li>
+  <li><b>Storage:</b> 50 PB a month at the book's 500 KB. Compression and near-duplicate removal stop being optimisations.</li>
+</ul>
+<h5>One website</h5>
+<ul>
+  <li><b>Everything distributed disappears.</b> One process, an in-memory set of URLs, the site's sitemap as the seed.</li>
+  <li><b>The crawl takes as long as politeness says.</b> 5 million pages at one request per second is 58 days, and adding servers changes nothing, because the limit is per host. The fast path is social: ask the owner for a higher rate, a data dump or an API.</li>
+</ul>
+<h5>Choose it or avoid it?</h5>
+<p>Match the machinery to the number of <i>hosts</i>, not only the number of pages. Many hosts: parallelise freely. Few hosts: no architecture makes it faster.</p>
+</whatif>
+
+<whatif title="What if… “HTML only” were off the table?" taken="HTML only." other="PDFs, images and other content types as well.">
+<h5>How the design changes</h5>
+<ul>
+  <li><b>This is the fork the extensibility requirement was written for.</b> New types arrive as new modules behind “Content Seen?” (Figure 9-10), dispatched by the response's <code>Content-Type</code>, not by the file extension.</li>
+  <li><b>The URL filter relaxes</b> (it was dropping those extensions). The downloader needs size caps per type and has to stream large bodies straight to storage instead of holding them in memory.</li>
+  <li><b>Each type needs its own processing:</b> text extraction for PDFs, dimensions and metadata for images. For video you normally keep metadata and a thumbnail, not the file.</li>
+  <li><b>The storage estimate explodes.</b> HTML is under 1% of a typical page's bytes: roughly 22 KB out of 2.6 to 2.9 MB. Suddenly the book's 500 KB per page looks small.</li>
+  <li><b>Deduplication changes.</b> A content hash still finds identical files; “the same picture, resized” needs a perceptual hash, the image world's counterpart of a similarity fingerprint.</li>
+  <li><b>Politeness counts bytes too.</b> One 2 GB download is not “one request” in any sense the site's owner would accept.</li>
+</ul>
+<h5>And pages built by JavaScript?</h5>
+<p>“HTML only” quietly assumes the HTML contains the content. On JavaScript-heavy sites it doesn't, and the crawler needs a rendering stage. The <a href="#/ch/ch09/ch09-wrap">wrap-up</a> covers it.</p>
+<h5>Choose it or avoid it?</h5>
+<p>Add types one at a time, each with its own budget. A search engine needs PDFs and images; almost nobody needs to download whole videos.</p>
+</whatif>
+
+<whatif title="What if… new and edited pages had to show up within minutes?" taken="Yes, consider newly added or edited pages (no deadline given)." other="Changes must be picked up within minutes. Or the opposite: a one-off snapshot is enough.">
+<h5>If a one-off snapshot is enough</h5>
+<p>The design gets simpler: Figure 9-4 exactly as drawn. “URL Seen?” never forgets, nothing is recrawled, and the crawl ends when the frontier is empty or the budget is spent.</p>
+<h5>If minutes matter</h5>
+<ul>
+  <li><b>Polling alone cannot do it.</b> A billion fetches a month over a billion pages is one visit per page per month. To see a change within minutes you have to be <i>told</i> about it, or know where to look.</li>
+  <li><b>Take push signals.</b> Sitemaps with <code>&lt;lastmod&gt;</code>, RSS and Atom feeds, and ping protocols such as IndexNow, in which a site notifies search engines that a URL was added, updated or deleted. (IndexNow lists Bing, Yandex, Naver, Seznam and Yep as supporters; Google is not on that list.)</li>
+  <li><b>Watch the hubs.</b> New pages are mostly linked from a few old ones: a site's home page, its section fronts. One study found that monitoring a small, well-chosen set of old pages discovers about 90% of new pages. Poll those every few minutes.</li>
+  <li><b>Give it its own lane.</b> A “hot” tier of the frontier with reserved workers, so an urgent fetch never queues behind the bulk crawl, and a short path from fetch to index. Per-host politeness still applies.</li>
+</ul>
+<h5>What it costs you</h5>
+<p>Fetch capacity spent re-reading pages you already have (conditional requests make most of those cheap), and a second scheduling policy to operate.</p>
+<h5>Choose it or avoid it?</h5>
+<p>News and shopping search need the hot tier. An archive or a monthly research snapshot does not.</p>
+</whatif>
+
+<whatif title="What if… we did not have to store the pages?" taken="Yes, store the HTML for up to 5 years." other="No. Process each page, keep what you extracted, and discard it.">
+<h5>How the design changes</h5>
+<ul>
+  <li><b>The 30 PB line item disappears.</b> You keep derived data only: index entries or extracted fields, the content fingerprint, and fetch metadata (time, status, <code>ETag</code>).</li>
+  <li><b>“Content Seen?” still works.</b> It never needed the stored pages, only their fingerprints. Keep that set.</li>
+  <li><b>Content Storage shrinks</b> to a short-lived buffer between download and processing.</li>
+</ul>
+<h5>What it costs you</h5>
+<ul>
+  <li><b>No reprocessing.</b> When the parser or the extractor improves, the only way to apply it to old pages is to crawl them again: slow, and a second helping of load on everyone's servers.</li>
+  <li><b>No history.</b> You cannot diff versions, show a cached copy, or debug “why did we index this?”.</li>
+</ul>
+<h5>Choose it or avoid it?</h5>
+<p>Storing compressed HTML is cheap next to fetching it twice, so keep it unless law or contract forbids. The useful middle grounds: keep only the latest version, or keep 30 to 90 days close at hand and move the rest to cold storage. “Up to 5 years” is then a lifecycle rule, not an architecture.</p>
+</whatif>
+
+<whatif title="What if… duplicate pages had to be kept, not ignored?" taken="Pages with duplicate content should be ignored." other="Keep every page, duplicates included.">
+<h5>When someone would want that</h5>
+<p>Archiving (the record is “what did this URL return?”), piracy and plagiarism monitoring (the copies <i>are</i> the product), and link analysis (a link to a mirror still says something about the original).</p>
+<h5>How the design changes</h5>
+<ul>
+  <li><b>“Content Seen?” stops being a gate and becomes a label.</b> Every fetch is recorded as (URL, time, content fingerprint). The body is stored once, keyed by its fingerprint; a duplicate adds a pointer, not bytes.</li>
+  <li><b>Near-duplicates are clustered, not dropped.</b> SimHash groups them; one member is chosen as the canonical version and the others point to it.</li>
+  <li><b>Link extraction needs a decision.</b> Skipping the links of a duplicate is what keeps you out of mirrors. If you must expand duplicates, give their links low priority and a per-host budget.</li>
+</ul>
+<h5>What it costs you</h5>
+<p>Little storage, thanks to content addressing; a lot more crawl effort if you also follow the links of duplicates.</p>
+<h5>Choose it or avoid it?</h5>
+<p>Even a search engine wants the middle path: don't store or index the copy, but remember that it exists and which page it copies.</p>
+</whatif>
+
+@topic ch09-wrap | good | Step 4: wrap-up talking points | wrap | nav=Wrap-up
+<p>The chapter started from four qualities (scalability, politeness, extensibility, robustness) and built a design around them. The book admits that it still leaves out many relevant points, and lists six to mention if there is time.</p>
+<h4>1. Server-side rendering (really: rendering JavaScript)</h4>
+<p>Numerous websites use scripts such as JavaScript and AJAX to generate links on the fly. If you download and parse the raw HTML, you never see those links. The fix is to <b>render the page before parsing it</b>: load it in a headless browser, let the scripts run, and parse the resulting DOM.</p>
+<p>Rendering costs far more CPU and time than parsing HTML, so it gets its own queue and its own fleet. Google describes its pipeline as three phases (crawl, render, index): fetched pages wait in a render queue, a headless Chromium executes the JavaScript, and the rendered HTML is parsed for links a second time.</p>
+{{errata:ch09-e-rendering}}
+<h4>2. Filter out unwanted pages</h4>
+<p>Storage capacity and crawl resources are finite, so an anti-spam component that filters out low-quality and spam pages pays for itself.</p>
+<h4>3. Database replication and sharding</h4>
+<p>Replication and sharding improve the availability, scalability and reliability of the data layer: URL storage, content metadata, the seen-sets.</p>
+<h4>4. Horizontal scaling</h4>
+<p>A large crawl needs hundreds or even thousands of servers for downloading. The key, says the book, is to keep servers stateless. In practice the download workers are the stateless part; the crawl state (frontier partitions, seen-sets, robots.txt and DNS caches) is partitioned by host and checkpointed, as the robustness topic described.</p>
+<h4>5. Availability, consistency and reliability</h4>
+<p>These concepts are at the core of any large system's success. They were covered in <a href="#/ch/ch01">Chapter 1</a>; refresh them before the interview.</p>
+<h4>6. Analytics</h4>
+<p>Collecting and analysing data is part of any system, because data is the key ingredient for fine-tuning: fetch rates, error rates, duplicate rates, how fresh the collection is.</p>
+<div class="callout say"><span class="ctitle">🎙 The 30-second summary</span>“Seeds go into a URL frontier. Front queues order URLs by priority; back queues keep one queue per host and a heap of next-allowed times, so each site sees one request at a time with a delay. Downloaders, partitioned by host with consistent hashing, check a cached robots.txt, resolve DNS through a TTL cache, and fetch with timeouts. Pages are parsed, deduplicated by content fingerprint and stored; links are filtered, checked against a URL-seen set and fed back. Known URLs return to the frontier on a schedule for freshness. State is checkpointed, traps are bounded by per-host budgets, and JavaScript pages go through a rendering queue.”</div>
+
+@compare Four ways to order a crawl
+Strategy | Order of fetching | Polite to hosts? | Knows importance? | Reach for it when
+<b>DFS</b> | The newest link first, as deep as it goes | No | No | Almost never: the depth is unbounded and a trap swallows the crawl
+<b>Plain BFS</b> (one FIFO queue) | Order of discovery | No: long runs of URLs from one host | No | A school-project crawler, or one small site fetched with a fixed delay
+<b>Per-host queues</b> (Figure 9-6) | Order of discovery within a host; hosts take turns on a timer | Yes | No | Archiving a known list of sites where every page counts equally
+<b>Front + back queues</b> (Figure 9-8) | High-priority URLs first, then hosts take turns on a timer | Yes | Yes | A search-engine crawl: too many pages to fetch them all, so order matters
+
+@drill ch09-d1 | Reproduce the book's estimate, then test it against a real crawl
+<p>The crawler downloads <b>1 billion pages a month</b>. Assume <b>500 KB</b> per page and keep everything for <b>5 years</b>. Work out the average and peak fetch rate and the storage. Then redo the storage with a measured figure: Common Crawl stores about <b>44 KB</b> per page after compression.</p>
+@step
+<p><b>Seconds in a month.</b> 30 days × 24 hours × 3,600 seconds = 2,592,000 seconds.</p>
+@step
+<p><b>Average rate.</b> 1,000,000,000 ÷ 2,592,000 ≈ <b>386 pages per second</b>. The book rounds this to about 400.</p>
+@step
+<p><b>Peak rate.</b> Twice the average: <b>800 pages per second</b> from the rounded figure (772 if you double 386).</p>
+@step
+<p><b>Storage per month.</b> 10⁹ pages × 500 KB = 5 × 10¹⁴ bytes = <b>500 TB</b>.</p>
+@step
+<p><b>Five years.</b> 500 TB × 12 months × 5 years = 30,000 TB = <b>30 PB</b>.</p>
+@step
+<p><b>The same sum with a measured page size.</b> 10⁹ × 44 KB = 44 TB a month; × 60 months = 2,640 TB ≈ <b>2.6 PB</b>.</p>
+@answer
+<p><b>About 400 pages per second (800 at peak), 500 TB a month, 30 PB in five years</b> on the book's assumptions, and about 2.6 PB if pages are stored compressed at the size a real crawl reports. The arithmetic is the easy part. The answer moves by a factor of eleven with one assumption, so name the assumption out loud.</p>
+<calc title="Crawler storage: assumed vs measured page size">{"inputs":[{"id":"pages","label":"Pages per month","value":1000000000},
+ {"id":"kb","label":"Assumed page size","value":500,"unit":"KB"},
+ {"id":"real","label":"Measured stored size per page","value":44,"unit":"KB","hint":"Common Crawl, compressed"},
+ {"id":"years","label":"Years kept","value":5}],
+ "outputs":[{"label":"Average fetch rate","expr":"pages/(30*24*3600)","fmt":"num","unit":"pages/s"},
+ {"id":"a","label":"Storage with the assumed size","expr":"pages*kb*1000*12*years","fmt":"bytes","show":"pages × size × 12 × years"},
+ {"id":"b","label":"Storage with the measured size","expr":"pages*real*1000*12*years","fmt":"bytes"},
+ {"label":"Assumed ÷ measured","expr":"a/b","fmt":"num","unit":"×"}]}</calc>
+
+@drill ch09-d2 | How big is “URL Seen?”, and how busy?
+<p>The crawler has discovered <b>10 billion</b> distinct URLs. It fetches <b>400 pages per second</b>, and a page has on the order of <b>100 links</b>. Compare three ways to store the set, then work out how many membership checks per second it must answer.</p>
+@step
+<p><b>Full URL strings.</b> Assume 100 bytes per URL: 10¹⁰ × 100 bytes = <b>1 TB</b>.</p>
+@step
+<p><b>8-byte fingerprints.</b> 10¹⁰ × 8 bytes = <b>80 GB</b>. Collisions: the expected number of colliding pairs is n² ÷ (2 × 2⁶⁴) = 10²⁰ ÷ 3.7 × 10¹⁹ ≈ <b>2.7</b>. Two or three URLs lost out of 10 billion.</p>
+@step
+<p><b>Bloom filter at 1% false positives.</b> Bits per item = −ln(0.01) ÷ (ln 2)² ≈ 9.6, with about 7 hash functions. 10¹⁰ × 9.6 bits ≈ <b>12 GB</b>. But 1 in 100 new URLs is wrongly skipped.</p>
+@step
+<p><b>Lookups per second.</b> 400 pages × 100 links = <b>40,000 checks per second</b>.</p>
+@answer
+<p><b>1 TB of strings, 80 GB of fingerprints, or 12 GB of Bloom filter, queried 40,000 times a second.</b> The 80 GB of fingerprints, split across ten crawl machines by host, is 8 GB each and fits in memory with no false positives; that is the default choice. The Bloom filter saves another factor of seven and pays for it in pages that are never crawled.</p>
+<calc title="URL Seen?: size and lookup rate">{"inputs":[{"id":"urls","label":"Distinct URLs","value":10000000000},
+ {"id":"len","label":"Bytes per full URL","value":100},
+ {"id":"fp","label":"Bytes per fingerprint","value":8},
+ {"id":"p","label":"Bloom false-positive rate","value":1,"unit":"%"},
+ {"id":"pps","label":"Pages fetched per second","value":400},
+ {"id":"links","label":"Links per page","value":100}],
+ "outputs":[{"label":"Full URL strings","expr":"urls*len","fmt":"bytes"},
+ {"label":"Fingerprint set","expr":"urls*fp","fmt":"bytes"},
+ {"id":"bits","label":"Bloom filter bits per URL","expr":"-ln(p/100)/(ln(2)^2)","fmt":"num","show":"−ln(p) ÷ (ln 2)²"},
+ {"label":"Bloom filter size","expr":"urls*bits/8","fmt":"bytes"},
+ {"label":"Hash functions (optimal)","expr":"bits*ln(2)","fmt":"num"},
+ {"label":"Expected colliding fingerprint pairs","expr":"urls^2/(2*2^(8*fp))","fmt":"num","show":"n² ÷ (2 × 2^bits)"},
+ {"label":"Lookups per second","expr":"pps*links","fmt":"int"}]}</calc>
+
+@drill ch09-d3 | Politeness maths: one big site, and many small ones
+<p>(a) A site has <b>5 million pages</b> and you allow yourself <b>one request per second</b> to it. How long does a full crawl take, and what do extra crawler machines change? (b) Across the whole crawl you want <b>400 pages per second</b>, and each host is contacted once every <b>2 seconds</b> on average. How many hosts must be in rotation at any moment?</p>
+@step
+<p><b>One big site.</b> 5,000,000 requests × 1 second = 5,000,000 seconds. Divide by 86,400 seconds per day: about <b>58 days</b>.</p>
+@step
+<p><b>More machines?</b> The limit is one request per second <i>to that host</i>. A hundred machines still share that one request per second. Nothing changes.</p>
+@step
+<p><b>Many hosts.</b> A host contacted every 2 seconds yields 0.5 pages per second. 400 ÷ 0.5 = <b>800 hosts</b> being served at any moment (1,600 at the 800-per-second peak).</p>
+@step
+<p><b>Check it against the frontier.</b> If a fetch takes about a second, 400 pages per second needs about 400 workers. Mercator's rule of thumb of three back queues per worker gives 1,200 back queues: comfortably more than the 800 hosts required.</p>
+@answer
+<p><b>58 days for the single site, whatever hardware you own; at least 800 hosts in rotation for the whole crawl.</b> The lesson: crawl throughput = hosts in rotation ÷ per-host interval. A crawl that runs out of distinct hosts slows down however many servers you add, which is what happens at the tail of a crawl when only a few huge sites are left.</p>
+<calc title="Politeness maths">{"inputs":[{"id":"pages","label":"Pages on the big site","value":5000000},
+ {"id":"gap","label":"Seconds between requests to it","value":1},
+ {"id":"rate","label":"Target crawl rate","value":400,"unit":"pages/s"},
+ {"id":"interval","label":"Average seconds between requests per host","value":2}],
+ "outputs":[{"label":"Time to crawl the big site","expr":"pages*gap","fmt":"dur"},
+ {"label":"Hosts that must be in rotation","expr":"rate*interval","fmt":"int"}]}</calc>
+
+@card ch09-c1 | A site owner emails: “Your crawler took my site down.” What do you do now, and what had you built in advance for this moment? | operations
+<p><b>Now:</b> stop first, investigate second. I pause that host and its IP address with an operator switch, reply with what we fetched and when, and only then look for the cause.</p>
+<p><b>What makes that possible:</b></p>
+<ul>
+  <li><b>Identity.</b> A <code>User-Agent</code> that names the crawler and links to a page explaining it and how to reach us, so the owner writes to us instead of blocking an IP range. RFC 9309 asks crawlers to identify themselves this way.</li>
+  <li><b>A per-host kill switch and rate override</b> that take effect in seconds, not at the next deploy.</li>
+  <li><b>Per-host fetch logs:</b> request times, status codes, latency. They answer “how hard did we hit them?” with facts.</li>
+  <li><b>Automatic back-off.</b> Rising latency, 429 or 503 should already have slowed us down. If they did not, that is the bug.</li>
+</ul>
+<p><b>Usual root causes:</b> politeness keyed on host name while one server hosts hundreds of names; a trap or a search page that made the site generate expensive pages; several crawl clusters each applying the limit separately; a robots.txt that failed with 5xx and was treated as “allow everything”.</p>
+<p>The fix goes into the system (a per-IP limit, a shared limiter, a budget), not into a one-off blocklist entry.</p>
+
+@card ch09-c2 | A downloader machine dies halfway through the crawl. What is lost, and how does the crawl carry on? | failure modes
+<ul>
+  <li><b>What the node held:</b> the back queues, robots.txt cache and DNS cache for its slice of hosts, plus the URLs it had in flight.</li>
+  <li><b>Reassign.</b> With consistent hashing on the host name, only that node's hosts move, each to its successor on the ring. Every other host keeps its owner and its politeness timers.</li>
+  <li><b>Recover state.</b> The successor loads the dead node's last checkpoint of frontier and seen-set. Caches rebuild on demand. Work done since the checkpoint is redone.</li>
+  <li><b>In-flight URLs.</b> Hand URLs out with a lease. If no result arrives before the lease expires, the URL returns to its queue. That gives at-least-once fetching, and “Content Seen?” makes the second fetch harmless.</li>
+  <li><b>Don't stampede.</b> The successor must not treat inherited hosts as “never contacted”. Every moved host starts with a full delay.</li>
+</ul>
+<p>What I would not do is replicate every queue operation synchronously. A crawler's state can be rebuilt from the web itself; a few minutes of repeated fetching is cheaper than a consensus round per URL. The one thing that must be consistent is the pair “seen” and “queued”: if the seen-set survives and the queue does not, those pages are gone for good, so the two are checkpointed together.</p>
+
+@card ch09-c3 | Scale it by ten: 10 billion pages a month. What breaks first? | scale ×10
+<p>That is about 4,000 pages per second on average. In the order things start to hurt:</p>
+<ol>
+  <li><b>“URL Seen?”.</b> At roughly 100 links per page it answers 400,000 membership checks per second against tens of billions of fingerprints. It has to be partitioned by host across the fleet, and at this size it moves to disk with batched, sorted merges.</li>
+  <li><b>The frontier.</b> Billions of queued URLs: partition by host, keep only the heads and tails of queues in memory, and prioritise harder, because the gap between what you discover and what you can afford to fetch widens.</li>
+  <li><b>DNS.</b> Thousands of lookups per second for new host names will get you throttled by any shared resolver. Run your own recursive resolvers.</li>
+  <li><b>Politeness.</b> 4,000 pages per second at one request every two seconds per host needs about 8,000 hosts in rotation at every moment. Early in the crawl that is easy; at the tail it is not.</li>
+  <li><b>Storage.</b> 5 PB a month at the book's 500 KB; a few hundred TB compressed in practice.</li>
+</ol>
+<p>Downloaders are the easy part: they scale by adding machines. I would also revisit the goal. At this size, choosing <i>which</i> 10 billion pages to fetch is worth more than fetching them faster.</p>
+
+@card ch09-c4 | How do you decide when to recrawl a page? | freshness
+<p>I treat it as budget allocation: a fixed number of fetches per day, spent where staleness hurts most.</p>
+<ul>
+  <li><b>Estimate each page's change rate</b> from its own history: it changed on four of the last five visits, or on none. Past change rate is a decent predictor.</li>
+  <li><b>Weight by importance:</b> PageRank, traffic, or how often the page appears in search results. A stale news home page costs more than a stale forum thread.</li>
+  <li><b>Schedule:</b> next visit = now + interval, where the interval shrinks after a change and grows after “no change”, within a minimum and a maximum.</li>
+  <li><b>Know when to give up.</b> For equally important pages, revisiting in proportion to change rate is worse than revisiting uniformly; a page that changes faster than I can visit it is never fresh anyway. I cap the frequency and spend the budget on pages I can keep up with.</li>
+  <li><b>Make checks cheap:</b> conditional GET for a <code>304</code>, sitemap <code>lastmod</code>, feeds and pings where the site offers them.</li>
+  <li><b>Define “changed” sensibly:</b> compare similarity fingerprints, not raw bytes, or every rotating ad counts as an edit.</li>
+</ul>
+<p>The metric I would watch is staleness weighted by importance, not “pages recrawled per day”.</p>
+
+@card ch09-c5 | How would you detect a spider trap automatically, instead of waiting for a human to spot it? | traps
+<p>I would not try to prove that a site is a trap. I would score how trap-like a host looks and shrink its budget as the score rises.</p>
+<ul>
+  <li><b>Growth without novelty:</b> the host keeps yielding new URLs, but the pages are near-duplicates of each other (their SimHash distance is small), or one template with different numbers in it.</li>
+  <li><b>URL shape:</b> repeating path segments (<code>/foo/bar/foo/bar</code>), ever-growing length, a parameter that only ever increments, dates marching into the year 2090.</li>
+  <li><b>Depth:</b> pages hundreds of clicks away from the site's home page.</li>
+  <li><b>Outliers:</b> the host's count of discovered URLs is far above hosts of similar popularity.</li>
+  <li><b>No outside support:</b> nothing outside the host links to these pages.</li>
+</ul>
+<p>The response is graduated: lower the priority of that host's new URLs, cap pages per host and per URL pattern, and raise an alert when a cap is hit, so that a person can confirm and add a filter rule. That keeps the book's manual step, but as the exception path. Budgets tied to reputation are what IRLbot did, and they bound the damage even from a trap nobody has seen before.</p>
+
+@card ch09-c6 | The crawl is running. Which numbers tell you it is healthy? | analytics
+<ul>
+  <li><b>Throughput:</b> pages and bytes per second against the plan (about 400 pages per second here).</li>
+  <li><b>Outcome mix:</b> the share of 2xx, 3xx, 4xx, 5xx, timeouts and robots.txt denials. A jump in 5xx or 429 from one host means we are hurting it; a jump across all hosts means we are the ones who are broken.</li>
+  <li><b>Frontier health:</b> size per priority level, age of the oldest high-priority URL, how many back queues are waiting on their delay and how many are empty.</li>
+  <li><b>Duplication:</b> exact and near-duplicate rates. A rising rate says we are inside a mirror or a trap.</li>
+  <li><b>Concentration:</b> top hosts by pages fetched and by URLs discovered. One host far above the rest is the classic trap signature.</li>
+  <li><b>Freshness:</b> time since the last visit for important pages; share of recrawls answered with <code>304</code>.</li>
+  <li><b>Dependencies:</b> DNS latency and failure rate, storage write latency, age of the last checkpoint.</li>
+  <li><b>Politeness as seen from outside:</b> requests per host per minute at the 99th percentile, and complaints received.</li>
+</ul>
+<p>Two of these I would alert on instead of charting: error rate per host (automatic back-off should already have fired) and checkpoint age (it bounds how much work a crash can cost). This is the book's “analytics” talking point made specific.</p>
+
+@q ch09-q1 | calc | at=ch09-scope
+The interviewer changes one number: <b>3 billion</b> pages per month instead of 1 billion. Roughly what average fetch rate do you need?
+- About 400 pages per second :: That is the rate for 1 billion pages a month. Three times the pages needs three times the rate.
+* About 1,200 pages per second :: 3 × 10⁹ ÷ (30 × 24 × 3,600 s) ≈ 1,157, which rounds to about 1,200: three times the book's figure of about 400.
+- About 35,000 pages per second :: That divides by the seconds in a day (86,400) instead of the seconds in a month (2,592,000).
+- About 100 million pages per second :: That is pages per <i>day</i> (3 × 10⁹ ÷ 30), not per second.
+
+@q ch09-q2 | calc
+Using the book's method, how much storage do five years of crawling need if the average stored page is <b>100 KB</b> instead of 500 KB (still 1 billion pages a month)?
+- 600 TB :: That is six months' worth. 100 TB a month for 60 months is far more.
+- 30 PB :: That is the book's result for 500 KB pages.
+- 60 PB :: A factor of ten too high: 100 TB × 60 months = 6,000 TB.
+* 6 PB :: 10⁹ × 100 KB = 100 TB per month; × 12 × 5 = 6,000 TB = 6 PB. One fifth of the book's 30 PB, because the page is one fifth the size.
+
+@q ch09-q3 | concept | at=ch09-workflow
+A downloaded page turns out to have exactly the same content as a page already in Content Storage, fetched earlier from a different URL. In the book's workflow, what happens next?
+- It is stored again under the new URL, and its links are extracted. :: That is what “Content Seen?” exists to prevent: storing the same content twice and expanding it twice.
+- Its links are extracted, but the page itself is not stored. :: In Figure 9-4 a duplicate never reaches the Link Extractor.
+* The page is discarded, and its links are not extracted. :: Step 6: content already in storage means the same content was processed under another URL, so the page is dropped before link extraction. On mirrors this saves crawling the whole copy.
+- The URL is sent back to the frontier to be tried again later. :: Nothing failed. The fetch worked; the content was a repeat.
+
+@q ch09-q4 | concept | at=ch09-seen
+“URL Seen?” is implemented as a Bloom filter. For a URL that has never been crawled, the filter answers “seen”. What is the consequence?
+* The URL is not added to the frontier, so that page is never downloaded. :: A false positive means “skip”. For a crawler that is a silently missing page, which is why Mercator's authors preferred an exact set of URL checksums.
+- The page is downloaded twice, wasting one fetch. :: That would be a false negative, which a Bloom filter cannot produce.
+- The crawler stops with a hash-collision error and needs a restart. :: Nothing crashes. The filter returns a wrong “yes” and nobody notices.
+- One extra disk read is needed, after which the right answer is found. :: That is the cost in a database, where “maybe” is followed by a real lookup. In the book's design nothing double-checks a “yes”.
+
+@q ch09-q5 | tradeoff | at=ch09-bfs
+Why does the book reject a single FIFO queue (plain BFS) as the crawl order?
+- BFS visits pages in a random order, so results differ between runs. :: BFS order is deterministic: it is the order of discovery.
+* Links mostly point to the same host, so parallel downloads flood that host; and every URL is treated as equally important. :: Those are the book's two problems: impoliteness and no priority.
+- BFS needs more memory than DFS on every graph, and the frontier would not fit. :: Memory is not the book's argument, and the frontier lives mostly on disk anyway.
+- BFS can never reach pages that are more than a few links from the seeds. :: BFS reaches every reachable page eventually. Unbounded depth is DFS's problem.
+
+@q ch09-q6 | concept | at=ch09-politeness
+In the back half of the frontier, what guarantees that two workers never download from the same host at the same moment?
+* All URLs of a host sit in one back queue, and that queue is handed to one worker at a time. :: One host, one queue; one queue, one worker at a time. It returns to the schedule only after the download and the delay.
+- Every worker takes a global lock named after the host before each request. :: No lock is needed, and a global lock per request would become a bottleneck.
+- The prioritizer gives URLs of the same host different priorities, which spaces them out. :: Priority lives in the front queues and has nothing to do with spacing requests.
+- The DNS cache returns a different IP address to each worker. :: DNS does not schedule anything, and several IP addresses of one site are still one site.
+
+@q ch09-q7 | scenario | at=ch09-priority
+A breaking-news URL gets the highest priority. Its host was fetched 200 ms ago, and the politeness delay for that host is 2 seconds. What does the frontier do?
+- Fetch it immediately: the highest priority overrides the delay. :: Priority never overrides politeness in this design. That is how a crawler ends up hammering popular sites.
+- Send it to a different downloader that has not contacted the host recently. :: Politeness is per host across the whole crawler. Another machine fetching now is exactly the burst you promised to avoid.
+- Drop it, because the host is busy. :: Nothing is dropped. It waits about 1.8 seconds.
+* Move it into that host's back queue, and fetch it when the delay has run out. :: Front queues decide what reaches the back queues first; back queues decide when the host may be contacted.
+
+@q ch09-q8 | scenario
+You must crawl one website with 5 million pages. Its owner allows one request per second. Your manager offers 100 more crawler servers. What happens to the crawl time?
+- It drops from about 58 days to under a day. :: Only if you ignore the limit, and then you are running a denial-of-service attack with extra steps.
+* Nothing: it stays at about 58 days. :: 5 million requests at one per second is 5 million seconds, about 58 days, however many servers you own. More machines help only when there are more hosts to spread across.
+- It halves, because DNS lookups and parsing are no longer bottlenecks. :: They never were the bottleneck. One request per second is.
+- It gets much slower, because 100 servers have to coordinate. :: Coordination has a cost, but the per-host limit sets the pace either way.
+
+@q ch09-q9 | factcheck | at=ch09-robots
+Your crawler requests <code>https://shop.example/robots.txt</code> and gets <code>503 Service Unavailable</code>. According to RFC 9309, what may it do?
+- Crawl everything: no robots.txt means no rules. :: That is the rule for a 4xx answer such as 404 (“unavailable”). A 5xx is treated differently.
+- Crawl the home page only, as a compromise. :: The RFC has no such middle ground.
+- Retry the file every second until it answers. :: Hammering a server that is already answering 503 is the opposite of polite.
+* Assume the whole site is disallowed for now (a previously cached copy may still be used). :: A server or network error makes the file “unreachable”, and the crawler must assume complete disallow.
+src: https://www.rfc-editor.org/rfc/rfc9309.html
+
+@q ch09-q10 | factcheck
+The book says that to see JavaScript-generated links “we perform server-side rendering (also called dynamic rendering)”. Which statement is accurate?
+- It is correct as written: both are names for the crawler running a page's scripts. :: Both terms describe what a <i>website</i> does, not the crawler, and they are not synonyms.
+- Dynamic rendering is Google's recommended way for sites to serve JavaScript content. :: Google's documentation calls it a workaround and not a recommended solution.
+* The crawler renders pages itself in a headless browser; server-side and dynamic rendering are two different things a site may do. :: Server-side rendering: the site sends full HTML to everyone. Dynamic rendering: the site sends pre-rendered HTML to bots only. Googlebot, independently, runs pages through headless Chromium.
+- Crawlers cannot process JavaScript at all, so such pages are skipped. :: Google documents a crawl, render, index pipeline for exactly these pages.
+src: https://developers.google.com/search/docs/crawling-indexing/javascript/dynamic-rendering
+
+@q ch09-q11 | concept | at=ch09-perf
+Which DNS setup fits a crawler that fetches hundreds of pages per second from millions of hosts?
+- Call the operating system's resolver for every fetch; DNS is fast enough. :: A lookup can take 10 to 200 ms and precedes every fetch. Without a cache, DNS dominates.
+* A local cache whose entries expire with each record's TTL, plus a resolver that runs many lookups in parallel. :: Both halves are needed. Mercator found caching alone only partly effective; resolving in parallel cut DNS from 87% to 25% of thread time.
+- A cache that a nightly cron job rebuilds, with one lookup at a time for names that are not in it. :: The cron job ignores record TTLs, and one-at-a-time lookups are the very bottleneck Mercator hit in 1999.
+- Record each site's IP address when it is first seen and never look it up again. :: Addresses change. You would end up fetching from the wrong server.
+
+@q ch09-q12 | tradeoff
+Two pages carry the same news article. One has a different banner ad and a “last updated” timestamp. Which check recognises them as duplicates?
+- Comparing MD5 or SHA-256 hashes of the two pages. :: Any change, even one character, produces a completely different cryptographic hash.
+- Comparing 64-bit Rabin fingerprints of the two pages. :: Rabin fingerprints are cheaper to compute than MD5, but they are still exact-match fingerprints.
+* Comparing similarity fingerprints such as SimHash and accepting a small distance. :: These are built so that similar documents get similar fingerprints. Google used 64-bit SimHash with a threshold of 3 differing bits.
+- Putting both pages' URLs into a Bloom filter. :: A Bloom filter answers “is this item in the set?”. It knows nothing about how similar two documents are.
+
+@q ch09-q13 | scenario | at=ch09-problem
+A site has a calendar whose “next month” link works forever. Every URL is short, like <code>/cal?m=2091-07</code>. Which defence stops your crawler from wandering there indefinitely?
+- A maximum URL length. :: The URLs never get longer, so the cap never triggers. It only catches the growing-path kind of trap.
+* A page budget per host, with an alert when it is reached. :: A budget bounds the damage from any shape of trap, and the alert lets a person add a filter rule, which is the book's manual step.
+- A larger Bloom filter for “URL Seen?”. :: Every calendar URL really is new. Duplicate detection is working as intended.
+- A shorter download timeout. :: The pages load quickly. The trouble is that there is no end to them.
+
+@q ch09-q14 | tradeoff | at=ch09-fresh
+You can afford one million recrawls per day. Which pages should get most of them?
+- The pages that change most often, in proportion to their change rate. :: Proportional revisiting is known to do worse than uniform revisiting for average freshness: pages that change faster than you can visit soak up the budget and are still stale.
+- Every page equally often, whatever its history or importance. :: Better than proportional, but it ignores both strategies the book lists.
+- Only pages that have never changed, to confirm that they are still the same. :: Those are the pages least likely to be stale.
+* Important pages whose history shows that they change at a pace you can keep up with. :: That combines the book's two strategies (update history, importance) with the lesson from freshness research: don't chase pages you cannot keep fresh.
+
+@q ch09-q15 | scenario
+You add a tenth downloader machine to a nine-machine crawl. Which assignment rule keeps the crawl polite and moves the least state?
+- <code>hash(URL) mod N</code> :: Pages of one site scatter across all machines, so no machine can enforce that site's delay, and changing N remaps almost every URL.
+- <code>hash(host) mod N</code> :: Hosts stay together, which fixes politeness, but changing N from 9 to 10 still sends most hosts to a new machine.
+* Consistent hashing on the host name. :: Each site's queue, robots.txt rules and timers live on one machine, and adding a machine moves only about a tenth of the hosts.
+- Round-robin: give each new URL to the next machine in turn. :: The same scattering problem as hashing the URL, and no way to find a URL's owner afterwards.
+
+@q ch09-q16 | calc
+A Bloom filter needs about 9.6 bits per item for a 1% false-positive rate. How much memory does it take to cover <b>5 billion</b> URLs?
+* About 6 GB :: 5 × 10⁹ × 9.6 bits = 4.8 × 10¹⁰ bits = 6 × 10⁹ bytes. Compare 40 GB for 8-byte fingerprints.
+- About 600 MB :: That is 5 billion × 1 bit. You need 9.6 bits per URL.
+- About 48 GB :: That is the number of giga<i>bits</i>. Divide by 8 to get bytes.
+- About 500 GB :: That is what the full URL strings would cost at 100 bytes each.
+
+@q ch09-q17 | concept
+Why does the book keep most of the URL frontier on disk, with small buffers in memory?
+- Because disk is faster than memory for queue operations. :: It is not. That is why the buffers exist.
+- Because an operating system cannot hold a queue larger than its RAM. :: There is no such rule. This is a cost and durability decision.
+* Hundreds of millions of URLs are too many to hold durably in memory, and pure disk access is too slow. :: The hybrid gets disk's capacity and durability, with memory's speed at the two ends of each queue; the buffers are flushed to disk periodically.
+- So that the URLs can be kept sorted by priority in one disk file. :: Priority is handled by separate front queues, not by sorting a file.
+
+@errata ch09-e-dedup | A hash only catches exact copies, and the “29%” figure is not about exact copies
+book: “29% of the web pages are duplicated contents… An efficient way to accomplish this task is to compare the hash values of the two web pages” (p. 137), and later “nearly 30% of the web pages are duplicates. Hashes or checksums help to detect duplication [11]” (p. 147).
+truth: A hash, checksum or Rabin fingerprint only matches pages that are <b>byte-for-byte identical</b>. Measured rates of exact duplicates are closer to one page in ten: 8.5% in Mercator's 1999 crawl, 11% in Broder's AltaVista study. The figures near 29% use looser definitions: Broder found that 29% of pages were more than 50% similar to another page, and the book's own source [6] reports an SEO audit tool's finding that 29% of the pages it scanned “had duplicate content”. Pages that differ only by an ad, a timestamp or a session ID sail straight past a checksum; catching them takes a similarity fingerprint such as SimHash or MinHash. One more slip: reference [11] is the Bloom filter paper (a repeat of reference [8]), and a Bloom filter tests set membership; it does not detect duplicate content.
+src: Manku, Jain and Das Sarma: Detecting Near-Duplicates for Web Crawling (WWW 2007) :: https://research.google/pubs/detecting-near-duplicates-for-web-crawling/
+src: Olston and Najork: Web Crawling (2010), §3.2.1 :: https://marc.najork.org/papers/ftir2010.pdf
+src: Heydon and Najork: Mercator (1999), §5 :: https://marc.najork.org/papers/wwwmerc.pdf
+src: Raven Tools on-page SEO study (origin of the 29%) :: https://raventools.com/blog/on-page-seo-study/
+
+@errata ch09-e-selector | The back-queue selector is a timer heap, not “one queue per worker thread”
+book: “Queue selector: Each worker thread is mapped to a FIFO queue, and it only downloads URLs from that queue.” The delay appears only as “a delay can be added between two download tasks.” (pp. 141–142, Figures 9-6 and 9-8)
+truth: Figures 9-6 and 9-8 follow the frontier that Mercator's authors published in 2001, and in that design queues are <b>not</b> tied to threads. There are about three times as many back queues as worker threads; each queue holds one host's URLs; and a min-heap records, per queue, the earliest time at which its host may be contacted again. A free worker takes the queue at the top of the heap, waits until that time if necessary, fetches one URL and puts the queue back with a new time (they waited 10 times as long as the download took). The thread-bound scheme in the book's sentence was Mercator's <i>earlier</i> design. Its authors replaced it because it puts no pause between requests to a host and still drew complaints from site administrators. With a fixed binding there would also be nothing left for a “selector” to select.
+src: Najork and Heydon: High-Performance Web Crawling (Compaq SRC Research Report 173, 2001), §3.1 and Figure 3 :: https://marc.najork.org/papers/src173.pdf
+src: Olston and Najork: Web Crawling (2010), §2.3.1 :: https://marc.najork.org/papers/ftir2010.pdf
+
+@errata ch09-e-robots | robots.txt is an IETF standard now (RFC 9309), with rules the book leaves vague
+book: “Robots.txt, called Robots Exclusion Protocol, is a standard used by websites to communicate with crawlers… The file is downloaded and saved to cache periodically.” (p. 145)
+truth: When the book was written, the protocol was a 1994 convention with no formal specification. Since September 2022 it is <b>RFC 9309</b>, which pins down what “follow its rules” and “cache periodically” mean: the longest matching rule wins, and <code>Allow</code> wins a tie; a cached copy should not be used for more than 24 hours; a 4xx answer means the file is “unavailable” and the crawler may fetch anything; a 5xx answer or a network failure means “unreachable” and the crawler must assume complete disallow; at least five redirects should be followed; a parser must handle at least 500 KiB. The RFC also states that the rules “are not a form of access authorization”: robots.txt asks, it does not enforce. (And a naming detail: robots.txt is the file; the Robots Exclusion Protocol is the protocol.)
+src: RFC 9309: Robots Exclusion Protocol :: https://www.rfc-editor.org/rfc/rfc9309.html
+src: Google Search Central: How Google interprets the robots.txt specification :: https://developers.google.com/search/docs/crawling-indexing/robots/robots_txt
+
+@errata ch09-e-dns | DNS: “other threads are blocked” is a 1999 library quirk, and a cache alone was never the fix
+book: “Once a request to DNS is carried out by a crawler thread, other threads are blocked until the first request is completed. Maintaining our DNS cache to avoid calling DNS frequently is an effective technique… updated periodically by cron jobs.” (p. 146)
+truth: That sentence describes what the Mercator team ran into in 1999: Java's DNS interface and BIND's <code>gethostbyname</code> were synchronized, so “only one DNS request on an uncached name could be outstanding at once”. Their own verdict was that caching DNS results “was only partially effective”; the fix was a resolver that performs lookups in parallel, which cut DNS from 87% to 25% of each thread's elapsed time. Blocking is not a property of DNS: POSIX requires <code>getaddrinfo()</code> to be thread-safe, and asynchronous resolver libraries such as c-ares exist for exactly this job. The up-to-date design needs both parts: a cache whose entries expire with the record's TTL (not a cron job that rewrites it), and a parallel or non-blocking resolver.
+src: Heydon and Najork: Mercator: A Scalable, Extensible Web Crawler (1999), §3.7 :: https://marc.najork.org/papers/wwwmerc.pdf
+src: POSIX getaddrinfo(): “shall be thread-safe” :: https://pubs.opengroup.org/onlinepubs/9699919799/functions/getaddrinfo.html
+src: c-ares, an asynchronous DNS resolver library :: https://c-ares.org/
+src: Olston and Najork: Web Crawling (2010), §2.3.3 :: https://marc.najork.org/papers/ftir2010.pdf
+
+@errata ch09-e-rendering | “Server-side rendering (also called dynamic rendering)” mixes up two things, and neither is what a crawler does
+book: To retrieve dynamically generated links, “we perform server-side rendering (also called dynamic rendering) first before parsing a page”, citing Google's dynamic rendering page (wrap-up, p. 149).
+truth: Both terms describe something a <i>website</i> does. <b>Server-side rendering:</b> the site builds full HTML on its servers for every visitor. <b>Dynamic rendering:</b> the site detects crawlers (for example by user agent) and serves them a pre-rendered version, while people get the JavaScript app. Google's documentation now calls dynamic rendering “a workaround and not a recommended solution” and recommends server-side rendering, static rendering or hydration instead. What a <i>crawler</i> does about JavaScript is a third thing: it renders the page itself. Googlebot queues fetched pages for rendering, a headless Chromium executes the JavaScript, and the rendered HTML is parsed for links again. In an interview, say “the crawler renders the page in a headless browser”.
+src: Google Search Central: Dynamic rendering as a workaround :: https://developers.google.com/search/docs/crawling-indexing/javascript/dynamic-rendering
+src: Google Search Central: Understand the JavaScript SEO basics :: https://developers.google.com/search/docs/crawling-indexing/javascript/javascript-seo-basics
+
+@remember
+- A crawler is one loop: <b>frontier → download → parse → Content Seen? → extract links → filter → URL Seen? → frontier</b>.
+- The numbers: 1 billion pages a month ≈ <b>400 pages/s</b> (800 at peak); at 500 KB a page that is <b>500 TB a month and 30 PB in five years</b>. Real HTML is smaller, so call the figure a ceiling.
+- <b>BFS, not DFS</b>, but never one FIFO queue: it floods a single host and ignores importance.
+- The <b>URL frontier</b> has two halves. <b>Front queues</b> handle priority (PageRank, traffic, update frequency; a biased random pick). <b>Back queues</b> handle politeness: one host per queue, one request at a time, a delay enforced by a heap of next-allowed times.
+- <b>Content Seen?</b> is a fingerprint of the page: it catches exact copies only; near-duplicates need SimHash. <b>URL Seen?</b> is a set of URL fingerprints or a Bloom filter, whose false positives become pages you never crawl.
+- Fetch and cache <b>robots.txt</b> first (RFC 9309: cache for at most 24 hours; 4xx means no rules, 5xx means disallow everything). It is a request, not access control.
+- Downloader speed comes from <b>partitioning by host</b>, a <b>TTL-based DNS cache with parallel lookups</b>, locality and short timeouts.
+- To survive the web: <b>checkpoint</b> crawl state, use <b>consistent hashing</b> on hosts, cap URL length, depth and pages per host against <b>spider traps</b>, and render JavaScript pages in a headless browser.
+
+@glossary
+Web crawler :: A program (also called a robot or spider) that downloads web pages, extracts their links and follows them to collect new or updated content.
+Seed URLs :: The URLs a crawl starts from. Good seeds reach as much of the target part of the web as possible.
+URL frontier :: The data structure that holds the URLs still to be downloaded and decides their order: priority first, politeness second.
+Politeness :: Not overloading a website: at most one request at a time per host, with a delay between requests.
+Front queues :: The half of the frontier that handles priority: one FIFO queue per priority level, picked at random with a bias towards high priority.
+Back queues :: The half of the frontier that handles politeness: each queue holds the URLs of one host and is served on a timer.
+Prioritizer :: The component that scores a URL's usefulness (for example by PageRank, traffic and update frequency) and puts it into the matching front queue.
+PageRank :: Google's link-analysis score: a page is important if important pages link to it. One of the signals used to prioritise URLs.
+Content Seen? :: The check that drops a downloaded page whose content is already stored, usually by comparing fingerprints of page bodies.
+URL Seen? :: The check that stops a URL from entering the frontier twice, backed by a set of URL fingerprints or a Bloom filter.
+Fingerprint (checksum) :: A short hash of a URL or document, such as a 64-bit Rabin fingerprint. Equal fingerprints mean identical input, with a negligible chance of collision.
+SimHash :: A similarity-preserving fingerprint: near-duplicate documents get fingerprints that differ in only a few bits.
+robots.txt (Robots Exclusion Protocol) :: A text file at a site's root telling crawlers which paths they may fetch. Standardised as RFC 9309; advisory, not access control.
+Spider trap :: A site or URL pattern that produces an endless supply of pages, deliberately or by accident, and can keep a crawler busy forever.
+Freshness :: How up to date the crawler's stored copies are compared with the live web. It is maintained by recrawling.
+Headless browser rendering :: Loading a page in a browser without a screen so that its JavaScript runs, then parsing the resulting DOM for content and links.
+Checkpoint :: A saved snapshot of crawl state (frontier and seen-sets) from which an interrupted crawl can resume.
+
+@sources
+Heydon and Najork: Mercator: A Scalable, Extensible Web Crawler (1999) :: https://marc.najork.org/papers/wwwmerc.pdf
+Najork and Heydon: High-Performance Web Crawling (2001), the front-queue / back-queue frontier :: https://marc.najork.org/papers/src173.pdf
+Olston and Najork: Web Crawling (Foundations and Trends in Information Retrieval, 2010) :: https://marc.najork.org/papers/ftir2010.pdf
+Najork and Wiener: Breadth-First Search Crawling Yields High-Quality Pages (2001) :: https://marc.najork.org/papers/www2001.pdf
+Lee, Leonard, Wang and Loguinov: IRLbot: Scaling to 6 Billion Pages and Beyond (2008) :: https://irl.cs.tamu.edu/people/hsin-tsang/papers/www2008.pdf
+Manku, Jain and Das Sarma: Detecting Near-Duplicates for Web Crawling (2007) :: https://research.google/pubs/detecting-near-duplicates-for-web-crawling/
+RFC 9309: Robots Exclusion Protocol :: https://www.rfc-editor.org/rfc/rfc9309.html
+Google Search Central: Understand the JavaScript SEO basics (crawl, render, index) :: https://developers.google.com/search/docs/crawling-indexing/javascript/javascript-seo-basics
+Google Search Central: Crawl budget management for large sites :: https://developers.google.com/search/docs/crawling-indexing/large-site-managing-crawl-budget
+Google Search Central: Googlebot :: https://developers.google.com/search/docs/crawling-indexing/googlebot
+Common Crawl: November 2026 crawl archive :: https://commoncrawl.org/blog/november-2026-crawl-archive-now-available
+HTTP Archive Web Almanac 2025: Page Weight :: https://almanac.httparchive.org/en/2025/page-weight
+Sitemaps protocol :: https://www.sitemaps.org/protocol.html
+IndexNow :: https://www.indexnow.org/
+WARC file format 1.1 (IIPC) :: https://iipc.github.io/warc-specifications/specifications/warc-format/warc-1.1/
+Heritrix, the Internet Archive's crawler :: https://github.com/internetarchive/heritrix3

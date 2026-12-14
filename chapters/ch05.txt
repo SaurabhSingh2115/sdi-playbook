@@ -1,0 +1,862 @@
+@chapter
+id: ch05
+num: 5
+title: Design Consistent Hashing
+nav: Consistent hashing
+pages: 71–86
+summary: The book's first pure building block: how to decide which server owns which key so that adding or losing a server moves only a sliver of the data. You'll see why <code>hash % N</code> falls apart, how the hash ring and virtual nodes fix it, what the ring does <i>not</i> fix (hot keys, whatever the book's wrap-up says), and which relatives of the ring real systems reach for.
+
+@topic ch05-modn | must | The job: spread keys across servers with hash % N | nav=hash % N
+<div class="callout tip"><span class="ctitle">In one sentence</span>To scale out you need a rule that tells everyone which server owns which key, and the rule everybody reaches for first is <code>serverIndex = hash(key) % N</code>.</div>
+
+<div class="callout analogy"><span class="ctitle">Think of it like this</span>A cloakroom with four numbered rails. The attendant takes your ticket number, divides it by four, and the remainder says which rail your coat hangs on. No list to keep, no searching, and the coats spread out evenly. Hold that picture: in the next topic somebody removes a rail.</div>
+
+<p>The chapter opens with the sentence that frames everything: to scale horizontally, requests and data must be distributed <b>efficiently and evenly</b> across servers. Consistent hashing is the common technique for that. But first the book takes a close look at the problem, using a pool of cache servers.</p>
+
+<h4>The common way: hash, then modulo</h4>
+<p>If you have <i>N</i> cache servers, the usual way to balance the load is:</p>
+<pre><code>serverIndex = hash(key) % N        # N is the size of the server pool</code></pre>
+<p>The book's example has <b>4 servers</b> and <b>8 string keys</b>. Each key is hashed to a number, and the remainder after dividing by 4 picks the server.</p>
+<p><b>Table 5-1</b> · Eight keys, their hashes, and the server index each one gets</p>
+<table>
+  <thead><tr><th>key</th><th>hash</th><th>hash % 4</th></tr></thead>
+  <tbody>
+    <tr><td>key0</td><td class="num">18358617</td><td class="num">1</td></tr>
+    <tr><td>key1</td><td class="num">26143584</td><td class="num">0</td></tr>
+    <tr><td>key2</td><td class="num">18131146</td><td class="num">2</td></tr>
+    <tr><td>key3</td><td class="num">35863496</td><td class="num">0</td></tr>
+    <tr><td>key4</td><td class="num">34085809</td><td class="num">1</td></tr>
+    <tr><td>key5</td><td class="num">27581703</td><td class="num">3</td></tr>
+    <tr><td>key6</td><td class="num">38164978</td><td class="num">2</td></tr>
+    <tr><td>key7</td><td class="num">22530351</td><td class="num">3</td></tr>
+  </tbody>
+</table>
+<p>To fetch a key, a client does the same sum. <code>hash(key0) % 4 = 1</code>, so the client must contact <b>server 1</b> to get that cached value. Figure 5-1 shows where all eight keys end up.</p>
+<diagram caption="Figure 5-1 · serverIndex = hash % 4: the eight keys land two per server" cellw="140" cellh="64">
+server s0 "server 0\n~index 0" @0,0
+server s1 "server 1\n~index 1" @1,0
+server s2 "server 2\n~index 2" @2,0
+server s3 "server 3\n~index 3" @3,0
+box a1 "key1" @0,0.95 w=70 h=26
+box a3 "key3" @0,1.45 w=70 h=26
+box b0 "key0" @1,0.95 w=70 h=26
+box b4 "key4" @1,1.45 w=70 h=26
+box c2 "key2" @2,0.95 w=70 h=26
+box c6 "key6" @2,1.45 w=70 h=26
+box d5 "key5" @3,0.95 w=70 h=26
+box d7 "key7" @3,1.45 w=70 h=26
+</diagram>
+<p>Two keys on every server: a perfectly even split. The book's verdict is that this approach works well <b>when the size of the server pool is fixed and the data distribution is even</b>.</p>
+
+<h4>What you want from a placement rule</h4>
+<p>The book doesn't spell these out, but they are the yardstick for the rest of the chapter:</p>
+<ol>
+  <li><b>Even.</b> Every server gets about the same share of the keys.</li>
+  <li><b>Computable anywhere.</b> Any client can work out a key's server from the key and the server list alone, with no central directory to ask.</li>
+  <li><b>Stable.</b> When a server is added or removed, as few keys as possible change owner.</li>
+</ol>
+<p><code>hash % N</code> nails the first two. The third is where it falls apart.</p>
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“The simplest scheme is the hash of the key modulo the number of servers. It's even and it needs no state, and if the pool never changes I'd stop there. The trouble starts when N changes, so let me show what happens then.”</div>
+
+@topic ch05-rehash | must | The rehashing problem: lose one server, move most keys | nav=Rehashing problem
+<div class="callout tip"><span class="ctitle">In one sentence</span>Change <i>N</i> and the remainder changes for almost every key, so keys on perfectly healthy servers get reassigned too.</div>
+
+<p>Server 1 goes offline. The pool shrinks to 3, so the formula becomes <code>hash % 3</code>. Each key still has the same hash; it no longer has the same remainder. The three survivors are also renumbered: index 0 is still server 0, but index 1 now means server 2 and index 2 means server 3.</p>
+<p><b>Table 5-2</b> · The same eight keys under <code>hash % 3</code>. The first four columns are the book's two tables side by side; the last two spell out what they imply.</p>
+<table>
+  <thead><tr><th>key</th><th>hash</th><th>hash % 4</th><th>hash % 3</th><th>Server before → after</th><th>Moved?</th></tr></thead>
+  <tbody>
+    <tr><td>key0</td><td class="num">18358617</td><td class="num">1</td><td class="num">0</td><td class="nw">server 1 → server 0</td><td>Yes: its server died</td></tr>
+    <tr><td>key1</td><td class="num">26143584</td><td class="num">0</td><td class="num">0</td><td class="nw">server 0 → server 0</td><td>No</td></tr>
+    <tr><td>key2</td><td class="num">18131146</td><td class="num">2</td><td class="num">1</td><td class="nw">server 2 → server 2</td><td>No (new index, same server)</td></tr>
+    <tr><td>key3</td><td class="num">35863496</td><td class="num">0</td><td class="num">2</td><td class="nw">server 0 → server 3</td><td><b>Yes, for no reason</b></td></tr>
+    <tr><td>key4</td><td class="num">34085809</td><td class="num">1</td><td class="num">1</td><td class="nw">server 1 → server 2</td><td>Yes: its server died</td></tr>
+    <tr><td>key5</td><td class="num">27581703</td><td class="num">3</td><td class="num">0</td><td class="nw">server 3 → server 0</td><td><b>Yes, for no reason</b></td></tr>
+    <tr><td>key6</td><td class="num">38164978</td><td class="num">2</td><td class="num">1</td><td class="nw">server 2 → server 2</td><td>No (new index, same server)</td></tr>
+    <tr><td>key7</td><td class="num">22530351</td><td class="num">3</td><td class="num">0</td><td class="nw">server 3 → server 0</td><td><b>Yes, for no reason</b></td></tr>
+  </tbody>
+</table>
+<diagram caption="Figure 5-2 · Server 1 is offline and serverIndex = hash % 3. The five keys in red changed servers" cellw="140" cellh="64">
+server s0 "server 0\n~index 0" @0,0
+server s1 "server 1\n~offline" @1,0 bad dashed
+server s2 "server 2\n~index 1" @2,0
+server s3 "server 3\n~index 2" @3,0
+box a0 "key0" @0,0.95 w=70 h=26 bad
+box a1 "key1" @0,1.45 w=70 h=26
+box a5 "key5" @0,1.95 w=70 h=26 bad
+box a7 "key7" @0,2.45 w=70 h=26 bad
+box c2 "key2" @2,0.95 w=70 h=26
+box c4 "key4" @2,1.45 w=70 h=26 bad
+box c6 "key6" @2,1.95 w=70 h=26
+box d3 "key3" @3,0.95 w=70 h=26 bad
+note n1 "no keys here:\nthe pool is now\nservers 0, 2 and 3" @1,1.3
+</diagram>
+<p><b>Five of the eight keys</b> now live on a different server. Two had no choice: key0 and key4 were on the server that died. But key3, key5 and key7 sat on healthy servers and were reassigned anyway. In the book's words, most keys are redistributed, not just the ones that were stored on the offline server.</p>
+
+<h4>Why it hurts: a storm of cache misses</h4>
+<p>From the clients' point of view, most keys are suddenly “on the wrong server”. A client asks the server the new formula points to, the data isn't there, and the lookup is a miss. Nearly every request misses at the same moment, and all of those misses fall through to whatever the cache was protecting, usually the database. One cache server failed; the effect is as if the whole cache had been emptied.</p>
+
+<h4>How bad is it in general?</h4>
+<p>The book stops at the example. The rule behind it is worth carrying around: when a pool goes from <i>N</i> to <i>N</i> + 1 servers (or back), a key keeps its index only if its hash leaves the same remainder for both divisors, and that is true for just <b>1 key in every <i>N</i> + 1</b>.</p>
+<div class="kv">
+  <div><b>80%</b><span>of keys move when 4 servers become 5</span></div>
+  <div><b>90%</b><span>move when 9 become 10</span></div>
+  <div><b>99%</b><span>move when 99 become 100</span></div>
+</div>
+<p>The bigger the cluster, the closer you get to “everything moves”. (The book's eight keys got off lightly with 5 of 8; on average 75% move when a pool of 4 loses a server.) An ideal scheme would move only the keys that have to move: the dead server's share, or the share a newcomer should take over.</p>
+<div class="callout"><span class="ctitle">Real world</span>This is the bug that brought consistent hashing to memcached. Last.fm's clients used to pick a server with <code>serverlist[hash(key) % serverlist.length]</code>, so every time servers were added to or removed from the pool, keys hashed to different servers and the cache was effectively wiped. In 2007 they wrote <b>ketama</b>, a consistent-hashing library for memcached clients, to stop that. And if the servers hold database shards instead of cached copies, a miss storm is the mild version of the problem: you would have to physically copy most of your data.</div>
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“With hash mod N, changing N remaps roughly N out of every N + 1 keys. For a cache that is a miss storm that can take the database down with it; for a sharded store it is a full reshuffle. I want a scheme where a membership change moves only about one N-th of the keys.”</div>
+
+@topic ch05-def | must | Consistent hashing: only k/n keys move | nav=Only k/n keys move
+<div class="callout tip"><span class="ctitle">In one sentence</span>Consistent hashing is a way of mapping keys to servers so that resizing the pool remaps only about <b>k/n</b> keys (k keys, n servers) instead of nearly all of them.</div>
+
+<p>The book takes its definition from Wikipedia: consistent hashing is a special kind of hashing such that, when the hash table is resized, only <b>k/n keys need to be remapped on average</b>, where k is the number of keys and n is the number of slots. In most traditional hash tables, by contrast, a change in the number of slots causes nearly all keys to be remapped. For us a “slot” is a server.</p>
+
+<h4>What k/n looks like</h4>
+<p>Take 1,000,000 cached keys and grow the pool from 9 servers to 10:</p>
+<table>
+  <thead><tr><th>Scheme</th><th>Keys that change server</th><th>Why</th></tr></thead>
+  <tbody>
+    <tr><td><code>hash % N</code></td><td class="num">about 900,000</td><td>Only 1 key in 10 keeps its remainder.</td></tr>
+    <tr><td>Consistent hashing</td><td class="num">about 100,000</td><td>k/n = 1,000,000 / 10: the share the new server takes over.</td></tr>
+  </tbody>
+</table>
+<p>And k/n is not merely good, it is the <b>floor</b>. The tenth server ought to end up with a tenth of the keys, and those keys have to come from somewhere. Move fewer and the newcomer sits half empty; move more and you are shuffling keys between old servers for nothing.</p>
+
+<div class="callout warn"><span class="ctitle">“Consistent” is not the C in CAP</span>The name has nothing to do with replicas agreeing on a value. It means the key-to-server assignment stays consistent <i>while the set of servers changes</i>. The original paper's name for the core property is <b>monotonicity</b>: when a server is added, a key either stays where it is or moves to the new server. It never hops from one old server to another.</div>
+
+<h4>Where it comes from</h4>
+<p>The idea was introduced in 1997 by David Karger and colleagues at MIT, in a paper about keeping web caches useful while cache machines come and go. Two of the authors, Tom Leighton and Daniel Lewin, founded Akamai the following year. The trick was later reused for peer-to-peer lookup (Chord, 2001) and in Amazon's Dynamo, which made it standard equipment for distributed databases. The Stanford lecture notes the book cites for Akamai add a detail worth remembering on a bad day: the paper had earlier been rejected because a reviewer felt it had no hope of being practical.</p>
+
+<div class="callout"><span class="ctitle">One promise, several implementations</span>Notice that the definition never mentions a ring. “Only k/n keys move” is the <i>property</i>. The hash ring in the rest of this chapter is the classic way to get it. Rendezvous hashing and jump consistent hash get it differently (both appear in <a href="#/ch/ch05/ch05-whatif">What if the interviewer said otherwise?</a>), and Google's Maglev load balancer uses yet another construction (see the <a href="#/ch/ch05/ch05-wrap">wrap-up</a>).</div>
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Consistent hashing means that when the number of servers changes, only about k over n keys move, which is the minimum you can get away with. The standard implementation is a hash ring with virtual nodes.”</div>
+
+@topic ch05-ring | must | Hash space and hash ring: servers and keys on one circle | nav=The hash ring
+<div class="callout tip"><span class="ctitle">In one sentence</span>Treat the hash function's whole output range as a circle, then hash both the servers and the keys onto that circle with the same function.</div>
+
+<div class="callout analogy"><span class="ctitle">Think of it like this</span>A circular bus line. The stops are servers, standing wherever their hash happened to drop them. Each passenger (a key) appears at some point on the loop and rides clockwise to the next stop. Close a stop and only the passengers who were headed there ride on to the one after it; nobody else notices. Open a new stop and it only picks up people from the stretch of road just before it.</div>
+
+<h4>Step 1: the hash space</h4>
+<p>Assume the hash function <i>f</i> is SHA-1, and call its possible outputs x0, x1, x2, x3, …, xn. SHA-1 produces 160-bit values, so its hash space goes from 0 to 2<sup>160</sup> − 1: x0 is 0, xn is 2<sup>160</sup> − 1, and every other hash value falls somewhere in between.</p>
+<diagram caption="Figure 5-3 · The hash space: every possible output of f in a row, from x0 to xn">
+label lx "x0 = 0" @0,0 w=64
+box sp "x0 · x1 · x2 · x3 · … · … · … · xn" @1.6,0 w=320 h=30
+label rx "xn = 2^160 − 1" @3.3,0 w=128
+lx -> sp
+rx -> sp
+</diagram>
+
+<h4>Step 2: bend it into a ring</h4>
+<p>Connect the two ends, so that the value after xn is x0 again, and the line becomes a <b>hash ring</b>.</p>
+<diagram type="ring" caption="Figure 5-4 · Connect the two ends and the hash space becomes a hash ring">
+vnode seam "" @0 color=6
+note "xn | x0" @0 dist=24
+note "values grow\nclockwise" @90 dist=30
+center "hash ring\n0 … 2^160 − 1,\nthen back to 0"
+</diagram>
+
+<h4>Step 3: hash the servers onto the ring</h4>
+<p>Using the same function <i>f</i>, hash each server (its IP address or its name) to get its position. Figure 5-5 shows four servers placed this way.</p>
+<diagram type="ring" caption="Figure 5-5 · Four servers placed on the ring by hashing their IP or name with f">
+server s0 @45 color=1
+server s1 @135 color=2
+server s2 @225 color=3
+server s3 @315 color=4
+note "f(server 0)" @45 dist=28
+legend "s0 = server 0" "s1 = server 1" "s2 = server 2" "s3 = server 3"
+</diagram>
+
+<h4>Step 4: hash the keys onto the same ring</h4>
+<p>Keys go through the hash function as well. The book stresses two things here: this is not the toy hash from the rehashing example, and <b>there is no modulo operation</b>. Figure 5-6 shows four cache keys, key0 to key3, on the ring.</p>
+<diagram type="ring" caption="Figure 5-6 · Four cache keys hashed onto the same ring. No modulo anywhere">
+server s0 @45 color=1
+server s1 @135 color=2
+server s2 @225 color=3
+server s3 @315 color=4
+key k0 @350
+key k1 @105
+key k2 @195
+key k3 @260
+legend "s0–s3 = server 0–3" "k0–k3 = key0–key3"
+</diagram>
+
+<div class="callout"><span class="ctitle">Why dropping the modulo is the whole trick</span>In <code>hash % N</code> the number of servers is baked into every key's answer. On the ring, a key's position depends only on the key and a server's position only on the server. <i>N</i> has left the formula, so changing <i>N</i> can only disturb the neighbourhood where a server appears or disappears.</div>
+<div class="callout"><span class="ctitle">Real world: which hash function?</span>SHA-1 is only the book's example. Dynamo hashes keys with MD5 (a 128-bit ring), Cassandra's default partitioner uses Murmur3, and ketama places memcached servers on a 32-bit circle. This job doesn't need cryptographic strength; it needs speed and an even spread. What it does need is that every participant uses exactly the same function and the same server names. Two clients that hash differently will look for the same key on different servers.</div>
+
+@topic ch05-lookup | must | Server lookup: walk clockwise to the first server | nav=Lookup
+<div class="callout tip"><span class="ctitle">In one sentence</span>A key belongs to the first server you meet going clockwise from the key's position on the ring.</div>
+
+<diagram type="ring" caption="Figure 5-7 · Lookup: from each key, go clockwise until you hit a server">
+server s0 @45 color=1
+server s1 @135 color=2
+server s2 @225 color=3
+server s3 @315 color=4
+key k0 @350 -> s0
+key k1 @105 -> s1
+key k2 @195 -> s2
+key k3 @260 -> s3
+legend "k0 → server 0" "k1 → server 1" "k2 → server 2" "k3 → server 3"
+</diagram>
+<p>Going clockwise, key0 is stored on server 0, key1 on server 1, key2 on server 2 and key3 on server 3.</p>
+<p>The same thing said from the server's side: each server owns the stretch of ring between the previous server and itself. That stretch is the server's <b>partition</b>, a word the book introduces a few pages later.</p>
+
+<h4>How you would code it</h4>
+<p>The book stops at the picture. In code nobody walks a ring of 2<sup>160</sup> positions. You keep the server positions in a sorted array (or a balanced tree), hash the key, and binary-search for the first server position at or after that value. If you run off the end of the array, wrap around to the first entry. That is <code>O(log n)</code> per lookup.</p>
+<pre><code>ring = sorted((f(server), server) for server in servers)   # rebuilt only when membership changes
+
+def lookup(key):
+    h = f(key)
+    i = index of the first entry with position >= h        # binary search
+    return ring[i % len(ring)].server                      # past the end? wrap to ring[0]</code></pre>
+
+<h4>Who holds the ring?</h4>
+<ul>
+  <li><b>The client library.</b> memcached clients with ketama hashing work this way: the cache servers know nothing about each other, and every client must have the same server list.</li>
+  <li><b>A proxy or load balancer.</b> Envoy's “ring hash” policy, HAProxy's <code>hash-type consistent</code> and NGINX's <code>hash … consistent</code> keep the ring in the proxy.</li>
+  <li><b>Every node of the store.</b> Dynamo and Cassandra nodes share the ring's membership by gossip, so any node can route a request straight to the owner.</li>
+</ul>
+<div class="callout"><span class="ctitle">Real world</span>Discord finds the node that hosts a guild (a Discord “server”) with a consistent hash ring. During reconnect storms the lookup itself became the bottleneck: one session node can hold 500,000 sessions, each interested in about 5 guilds, which is 2.5 million ring lookups after a restart. At 12 µs per lookup (asking a ring process) that took 30 seconds. After they moved the ring into read-only memory shared by all processes, a lookup cost 0.3 µs and the total dropped to 750 ms. The lesson travels well: the ring is read constantly and changed rarely, so keep it somewhere every thread can read it without locks or copies.</div>
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Lookup is a binary search over a sorted list of server positions: hash the key, find the next position clockwise, wrap around at the end. The ring is tiny and read-mostly, so every client or node keeps a copy in memory.”</div>
+
+@topic ch05-addremove | must | Add a server, remove a server | nav=Add &amp; remove
+<div class="callout tip"><span class="ctitle">In one sentence</span>A membership change disturbs one stretch of the ring only: the keys between the server that changed and the server just before it.</div>
+
+<h4>Add a server</h4>
+<p>Server 4 joins, and its hash puts it between key0 and server 0. Before, key0 went clockwise and stopped at server 0. Now the first server it meets is server 4, so key0 moves there. key1, key2 and key3 still meet the same servers as before, so they are not redistributed.</p>
+<diagram type="ring" caption="Figure 5-8 · Server 4 is added: only key0 is redistributed">
+server s0 @45 color=1
+server s1 @135 color=2
+server s2 @225 color=3
+server s3 @315 color=4
+server s4 @18 color=5 new
+key k0 @350 -> s4 moved
+key k1 @105
+key k2 @195
+key k3 @260
+legend "s4 = server 4 (new)" "k0: was server 0, now server 4" "k1, k2, k3: unchanged"
+</diagram>
+
+<h4>Remove a server</h4>
+<p>Server 1 is removed. key1, which used to stop at server 1, keeps going clockwise and lands on server 2. The rest of the keys are unaffected.</p>
+<diagram type="ring" caption="Figure 5-9 · Server 1 is removed: only key1 is remapped, to server 2">
+server s0 @45 color=1
+server s1 @135 color=2 removed
+server s2 @225 color=3
+server s3 @315 color=4
+key k0 @350
+key k1 @105 -> s2 moved
+key k2 @195
+key k3 @260
+legend "s1 = server 1 (removed)" "k1: was server 1, now server 2" "k0, k2, k3: unchanged"
+</diagram>
+<table>
+  <thead><tr><th>Change</th><th>Keys that move</th><th>Keys that stay</th></tr></thead>
+  <tbody>
+    <tr><td>Add server 4 (Figure 5-8)</td><td>key0: server 0 → server 4</td><td>key1, key2, key3</td></tr>
+    <tr><td>Remove server 1 (Figure 5-9)</td><td>key1: server 1 → server 2</td><td>key0, key2, key3</td></tr>
+  </tbody>
+</table>
+<p>Compare that with the cloakroom, where removing one server of four moved five keys out of eight, three of them off healthy servers. On the ring, every key that moves is a key that had to: either it belongs to the newcomer now, or its server is gone. That is the monotonicity property at work.</p>
+<div class="callout warn"><span class="ctitle">Don't over-read the tiny example</span>One key in four moved, which happens to equal k/n. That is luck of the drawing. With a single position per server, how many keys move depends entirely on how long the affected stretch of ring is, and that length is random. This is exactly the weakness the next topic picks apart.</div>
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“A new node takes over part of its clockwise neighbour's range and nothing else moves. A removed node's range falls to its clockwise neighbour. Only neighbours are involved, which is why the cost is about one N-th of the keys instead of nearly all of them.”</div>
+
+@topic ch05-issues | must | Two issues in the basic approach | nav=Two issues
+<p>The algorithm as Karger and his MIT colleagues introduced it has just two steps:</p>
+<ol class="flow">
+  <li>Map servers and keys onto the ring using a uniformly distributed hash function.</li>
+  <li>To find out which server a key maps to, go clockwise from the key's position until the first server on the ring is found.</li>
+</ol>
+<p>Simple. And the book identifies two problems with it.</p>
+
+<h4>Issue 1: partitions can't stay the same size</h4>
+<p>A <b>partition</b> is the hash space between adjacent servers. Because servers can be added or removed at any time, it is impossible to keep every server's partition the same size: some end up very small, others fairly large. In Figure 5-10, s1 is removed and s2 inherits its range. s2's partition is now <b>twice as large</b> as s0's or s3's.</p>
+<diagram type="ring" caption="Figure 5-10 · With s1 gone, s2's partition (from s0 round to s2) is twice the size of s0's or s3's">
+server s0 @45 color=1
+server s1 @135 color=2 removed
+server s2 @225 color=3
+server s3 @315 color=4
+arc 45 135 "s2" color=3
+arc 135 225 "s2" color=3
+arc 225 315 "s3" color=4
+arc 315 45 "s0" color=1
+center "s1 removed:\ns2 now owns\nhalf the ring"
+</diagram>
+
+<h4>Issue 2: keys can pile up on one server</h4>
+<p>Even without any failure, server positions come out of a hash function, and nothing forces them to be evenly spaced. If the servers land where Figure 5-11 puts them, most of the keys are stored on server 2, while server 1 and server 3 have no data at all.</p>
+<diagram type="ring" caption="Figure 5-11 · Unlucky positions: four of the five keys land on s2, while s1 and s3 hold nothing">
+server s0 @45 color=1
+server s1 @73 color=2
+server s2 @296 color=3
+server s3 @334 color=4
+key a "" @14
+key b "" @142
+key c "" @226
+key d "" @240
+key e "" @272
+arc 73 296 "s2" color=3
+arc 296 334 "s3" color=4
+arc 334 45 "s0" color=1
+arc 45 73 "s1" color=2
+legend "coloured arc = the server's partition" "s2 owns most of the ring" "s1 and s3 own slivers with no keys"
+</diagram>
+<div class="callout warn"><span class="ctitle">How uneven does random placement get?</span>More than intuition suggests, and the book doesn't put a number on it. Drop <i>N</i> servers on a ring at random and the largest partition is, on average, about ln <i>N</i> times the fair share: roughly 3× for 10 servers and 5× for 100. Now look at Figure 5-10 again: when a server dies, its entire load lands on a single neighbour, which makes that neighbour the server most likely to fall over next.</div>
+<p>The Dynamo paper describes the basic algorithm's weakness in almost the same terms, and adds one more: random positions lead to non-uniform data and load distribution, and the algorithm is oblivious to the fact that some machines are more capable than others.</p>
+<p>The fix for all of this is a technique called <b>virtual nodes</b>.</p>
+
+@topic ch05-vnodes | must | Virtual nodes | nav=Virtual nodes
+<div class="callout tip"><span class="ctitle">In one sentence</span>Give every server many positions on the ring instead of one; lots of small partitions average out, so each server ends up close to its fair share.</div>
+<div class="callout analogy"><span class="ctitle">Think of it like this</span>Cut a pizza for four people with four random cuts and somebody gets a sliver. Cut it into 400 random slivers and deal them out, 100 each, and every pile weighs nearly the same. No two slices are equal. The piles are.</div>
+
+<h4>How it works</h4>
+<p>A virtual node refers back to a real server, and each server is represented by several virtual nodes on the ring. In Figure 5-12, server 0 and server 1 have three each. Instead of one point s0, server 0 appears as s0_0, s0_1 and s0_2; server 1 appears as s1_0, s1_1 and s1_2. (Three is arbitrary. Real systems use many more.) Each server is now responsible for several partitions: the arcs labelled s0 are managed by server 0, the arcs labelled s1 by server 1.</p>
+<diagram type="ring" r="126" caption="Figure 5-12 · Two servers with three virtual nodes each: six partitions, labelled with the server that manages them">
+vnode s1_0 @46 color=2
+vnode s0_0 @75 color=1
+vnode s1_1 @135 color=2
+vnode s0_1 @169 color=1
+vnode s1_2 @225 color=2
+vnode s0_2 @316 color=1
+arc 316 46 "s1" color=2
+arc 46 75 "s0" color=1
+arc 75 135 "s1" color=2
+arc 135 169 "s0" color=1
+arc 169 225 "s1" color=2
+arc 225 316 "s0" color=1
+legend "s0_0, s0_1, s0_2 = server 0" "s1_0, s1_1, s1_2 = server 1"
+</diagram>
+<p>Lookup barely changes: go clockwise from the key to the first <i>virtual</i> node, then follow it to its real server. In Figure 5-13, k0 goes clockwise, meets s1_1, and is therefore stored on server 1.</p>
+<diagram type="ring" r="126" caption="Figure 5-13 · k0 goes clockwise to the first virtual node, s1_1, which refers to server 1">
+vnode s1_0 @46 color=2
+vnode s0_0 @75 color=1
+vnode s1_1 @135 color=2
+vnode s0_1 @169 color=1
+vnode s1_2 @225 color=2
+vnode s0_2 @316 color=1
+key k0 @110 -> s1_1
+legend "k0 → s1_1 → server 1"
+</diagram>
+<p>In practice a server's virtual nodes are made by hashing its name with a counter attached: <code>f("server0#0")</code>, <code>f("server0#1")</code> and so on. And notice that three points per server is a teaching number, not a working one: in Figure 5-12 as drawn here, server 1's three arcs add up to 206° of the 360°, about 57% of the ring.</p>
+<p>The book says the technique is called “virtual nodes or replicas”. Stick with the first name. Dynamo calls the positions <b>tokens</b>, Cassandra says <b>vnodes</b>, ketama talks about points on the continuum.</p>
+{{errata:ch05-e-replicas}}
+
+<h4>How many virtual nodes?</h4>
+<p>As the number of virtual nodes goes up, the distribution of keys gets more balanced, because the standard deviation of the servers' loads gets smaller. (Standard deviation measures how spread out values are; here, how far servers stray from the average load.) The book quotes an experiment published online: with one or two hundred virtual nodes per server, the standard deviation is about 5–10% of the mean. More virtual nodes shrink it further, but more space is needed to store them. That is the trade-off, and you tune the number to fit your system.</p>
+<p>The rule behind those numbers is worth knowing, because it tells you what tuning costs. The spread shrinks with the <b>square root</b> of the number of virtual nodes, roughly 1/√V:</p>
+<table>
+  <thead><tr><th>Virtual nodes per server (V)</th><th>Typical spread of load (standard deviation, % of the mean)</th></tr></thead>
+  <tbody>
+    <tr><td class="num">1</td><td class="num">about 100%</td></tr>
+    <tr><td class="num">10</td><td class="num">about 32%</td></tr>
+    <tr><td class="num">100</td><td class="num">about 10%</td></tr>
+    <tr><td class="num">200</td><td class="num">about 7%</td></tr>
+    <tr><td class="num">400</td><td class="num">about 5%</td></tr>
+    <tr><td class="num">1,000</td><td class="num">about 3%</td></tr>
+  </tbody>
+</table>
+<p>So going from 100 to 200 virtual nodes does not halve the imbalance. Getting from 10% down to 5% takes 400. Every halving costs four times the ring.</p>
+{{errata:ch05-e-stddev}}
+
+<widget name="hash-ring"/>
+<p>In the widget, start with 1 virtual node per server and look at how lopsided the bars are. Step up through 10, 50, 100 and 200 and watch them level out. They don't improve perfectly smoothly, because each setting is one particular random ring, and that is a lesson in itself: the table above gives averages, and any single ring is one roll of the dice. Then add or remove a server and compare the share of keys that moved with what plain <code>hash % N</code> would have moved.</p>
+
+<h4>What virtual nodes buy you besides balance</h4>
+<p>The Dynamo paper lists three advantages, and the first two answer the “one neighbour gets everything” problem from the previous topic:</p>
+<ul>
+  <li><b>A failed server's load is dispersed.</b> Its many small partitions fall to many different servers, instead of one neighbour's load doubling.</li>
+  <li><b>A new server takes a little from everyone.</b> It picks up a roughly equal amount of load from each of the other servers.</li>
+  <li><b>Capacity can be expressed.</b> A bigger machine can be given more virtual nodes and so a bigger share.</li>
+</ul>
+
+<h4>What they cost</h4>
+<ul>
+  <li><b>Space and lookup time</b> (the book's point). The ring now holds N × V entries, every client or node keeps a copy, and a lookup searches all of them: 100 servers × 200 virtual nodes is a 20,000-entry sorted array.</li>
+  <li><b>More neighbours</b> (beyond the book). Every extra position gives a server more ring neighbours. In a replicated store that means each server shares data with more peers, so more combinations of two failed servers hurt some range, and repairs involve more machines. Cassandra's documentation gives exactly this reason for moving its default from 256 randomly placed tokens per node to 16 tokens placed by an allocation algorithm.</li>
+</ul>
+<proscons>
++ Load spread drops from “about 100%” to within about 10% of the mean at 100 virtual nodes.
++ A failed or new server exchanges keys with all the others, not with a single neighbour.
++ Heterogeneous servers: more virtual nodes for bigger machines.
+- More memory for the ring and a slightly longer search on every lookup.
+- Diminishing returns: 4× the virtual nodes for half the imbalance.
+- In replicated stores, more tokens couple each server to more peers.
+</proscons>
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“I'd give each server 100 to 200 virtual nodes. That brings the load spread to within roughly 10%, spreads a failed node's keys over all the survivors instead of one neighbour, and lets me weight bigger machines with more points. The price is a larger ring to store and search.”</div>
+
+@topic ch05-affected | must | Find affected keys | nav=Affected keys
+<div class="callout tip"><span class="ctitle">In one sentence</span>When a server joins or leaves, the keys that must be redistributed are exactly those on the stretch of ring between that server and the previous server anticlockwise.</div>
+
+<p>When a server is added or removed, a fraction of the data has to be redistributed. The practical question is: which range, exactly? The book answers it with the same two rings as before. (It literally reprints the pictures from Figures 5-8 and 5-9; the versions here shade the range in question.)</p>
+
+<h4>A server is added</h4>
+<p>In Figure 5-14, server 4 is added to the ring. The affected range starts at s4, the new node, and runs <b>anticlockwise</b> around the ring until a server is found: s3. So the keys located between s3 and s4 need to be redistributed to s4. They come from s0, s4's clockwise neighbour, which owned that whole stretch until a moment ago.</p>
+<diagram type="ring" caption="Figure 5-14 · s4 is added: the affected range runs from s4 anticlockwise to s3 (shaded). Keys in it move to s4">
+server s0 @45 color=1
+server s1 @135 color=2
+server s2 @225 color=3
+server s3 @315 color=4
+server s4 @18 color=5 new
+key k0 @350 -> s4 moved
+key k1 @105
+key k2 @195
+key k3 @260
+arc 315 18 "to s4" color=5
+legend "shaded: keys between s3 and s4" "they move from s0 to s4"
+</diagram>
+
+<h4>A server is removed</h4>
+<p>When s1 is removed, as in Figure 5-15, the affected range starts at s1, the removed node, and runs anticlockwise until a server is found: s0. So the keys located between s0 and s1 must be redistributed to s2.</p>
+<diagram type="ring" caption="Figure 5-15 · s1 is removed: the affected range runs from s1 anticlockwise to s0 (shaded). Keys in it move to s2">
+server s0 @45 color=1
+server s1 @135 color=2 removed
+server s2 @225 color=3
+server s3 @315 color=4
+key k0 @350
+key k1 @105 -> s2 moved
+key k2 @195
+key k3 @260
+arc 45 135 "to s2" color=3
+legend "shaded: keys between s0 and s1" "they move from s1 to s2"
+</diagram>
+<table>
+  <thead><tr><th>Event</th><th>Affected range</th><th>Keys in the range move</th></tr></thead>
+  <tbody>
+    <tr><td>Server X is added</td><td>From X anticlockwise to the previous server</td><td>From X's clockwise neighbour to X</td></tr>
+    <tr><td>Server X is removed</td><td>From X anticlockwise to the previous server</td><td>From X to X's clockwise neighbour</td></tr>
+  </tbody>
+</table>
+
+<h4>With virtual nodes: the same rule, many times over</h4>
+<p>The book's pictures use one position per server. With virtual nodes you apply the rule once per virtual node: a server with 200 of them has 200 small affected ranges, and the server on the other side of each range is whoever happens to come next on the ring. That is the mechanism behind “takes a little from everyone”.</p>
+
+<h4>What “redistribute” means depends on what the servers hold</h4>
+<ul>
+  <li><b>A cache:</b> nothing is copied. Keys in the affected range miss once on their new server and are refilled from the source of truth. The stale copies on the old server are never asked for again and age out.</li>
+  <li><b>A data store:</b> the range has to be streamed to its new owner before that owner can answer for it, and the old owner keeps the data until the hand-off is done. Finding every key in an arbitrary hash range means scanning, and it must not hurt live traffic. The Dynamo team reported that bootstrapping a new node this way took almost a day during the busy shopping season, which is one reason they later switched to fixed, equal-sized partitions (see <a href="#/ch/ch05/ch05-whatif">the last what-if</a>).</li>
+</ul>
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“To find what moves, go anticlockwise from the node that changed to the previous node: that range changes owner, and nothing else does. With virtual nodes it is many small ranges, one per token, each exchanged with a different neighbour.”</div>
+
+@topic ch05-hotkeys | good | What the ring does not fix: hot keys | nav=Hot keys
+<div class="callout tip"><span class="ctitle">In one sentence</span>Consistent hashing balances <i>how many keys</i> each server owns. It has no idea <i>how often</i> each key is used.</div>
+
+<p>The book's wrap-up credits consistent hashing with mitigating the “hotspot key problem”: imagine the data for Katy Perry, Justin Bieber and Lady Gaga all ending up on the same shard, and consistent hashing helping by distributing the data more evenly. Of the three benefits the book lists, this is the one not to repeat in an interview. Three reasons:</p>
+<ol>
+  <li><b>One hot key is still one key.</b> A celebrity's data sits under one key, on one server (plus its replicas). No arrangement of servers on a ring splits a single key in two.</li>
+  <li><b>The ring scatters no better than modulo.</b> Both place keys pseudo-randomly, so three celebrities colliding on one shard is exactly as likely on a ring as with <code>hash % 4</code>. What the ring adds is stability when servers change. On evenness it is, if anything, slightly worse (that 10% wobble).</li>
+  <li><b>Even key counts are not even load.</b> The Dynamo paper says so itself: a uniform key distribution gives a uniform load only if access to keys is not highly skewed. Facebook's memcached team reports that a single key can account for 20% of one server's requests, and for exactly that reason they do <i>not</i> let a failed server's keys rehash onto the remaining servers: the server that inherits the hot key might be the next to fall over. A small spare pool (they call it Gutter, about 1% of the servers) takes over instead.</li>
+</ol>
+{{errata:ch05-e-hotspot}}
+
+<h4>What actually helps with hot keys</h4>
+<p>First measure: keep per-key or per-partition request counters (or sample the top keys) so you know which keys are hot. Then pick from this toolbox:</p>
+<table>
+  <thead><tr><th>Technique</th><th>How it works</th><th>What it costs</th></tr></thead>
+  <tbody>
+    <tr><td><b>Cache it closer</b></td><td>Keep the few hottest items in a small in-process or edge cache, so most reads never reach the shard.</td><td>Staleness; one more cache to invalidate.</td></tr>
+    <tr><td><b>Read from replicas</b></td><td>Keep the key on several servers (for example the next ones clockwise) and spread reads across them.</td><td>Every write or invalidation must reach all copies.</td></tr>
+    <tr><td><b>Split the key</b></td><td>Append a small suffix (<code>#0</code> … <code>#9</code>) so one logical key becomes ten keys that hash to different servers.</td><td>Readers must gather the pieces; only practical for keys you already know are hot.</td></tr>
+    <tr><td><b>Load-aware routing</b></td><td>Consistent hashing with bounded loads: when a server is above, say, 125% of the average, the request spills to the next server clockwise.</td><td>Routing now depends on live load. Fine for caches and load balancers, not for deciding where stored data lives.</td></tr>
+    <tr><td><b>Isolate the whale</b></td><td>An explicit override table sends known heavy tenants or celebrities to a dedicated shard or pool.</td><td>A table to maintain, and someone has to decide who is a whale.</td></tr>
+  </tbody>
+</table>
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Consistent hashing gives me even key counts and cheap rebalancing. It does nothing for a single hot key, so I'd track per-key load and treat the whales separately: cache them closer, read from replicas, split the key or give them their own shard.”</div>
+
+@topic ch05-whatif | must | What if the interviewer said otherwise? | whatif | nav=What if…?
+<p>This chapter has no candidate-and-interviewer dialogue, but it quietly makes six choices: the pool changes size, all servers are equal, the mapping lives in a ring, servers have arbitrary names, balance is only statistical, and partition boundaries fall wherever the hashes land. A good interviewer pokes at each one, so here is every choice replayed with the other answer.</p>
+
+<whatif title="What if… the number of servers never changed?" taken="Servers are added and removed, so the mapping has to survive a change in N." other="The pool (or the number of partitions) is fixed, or changes so rarely that a full reshuffle is acceptable.">
+<h5>What you'd be building instead</h5>
+<p>Plain <code>hash(key) % N</code>. No ring, no virtual nodes, nothing to keep in memory but the number N.</p>
+<h5>Why it is often the right call</h5>
+<ul>
+  <li><b>It is perfectly even</b>, or at least as even as the hash function. A ring with 100 virtual nodes still wobbles by about 10%.</li>
+  <li><b>It is one line of code</b> and one division. Clients only have to agree on N and on the order of the server list.</li>
+  <li><b>Stateless tiers don't care.</b> If any web server can handle any request, nothing is lost when requests land somewhere new. You may not need hashing at all; round robin will do.</li>
+</ul>
+<h5>Where you'll meet it</h5>
+<p>Kafka's documentation describes data “partitioned by <code>hash(key) % number_of_partitions</code>” and warns that adding partitions shuffles that mapping without moving any existing data. Elasticsearch documents its routing formula as <code>shard_num = hash(_routing) % num_primary_shards</code>, and the number of primary shards can only be set when the index is created. Both systems make N a number of <i>logical</i> partitions that stays put, and move whole partitions between machines when the cluster grows.</p>
+<h5>If you must grow it</h5>
+<p>Double it. Going from N to 2N moves half the keys, and every old partition splits cleanly in two: a key in partition i either stays in i or goes to i + N. Any other step is far worse (N to N + 1 moves N out of every N + 1 keys).</p>
+<h5>Choose it or avoid it?</h5>
+<p>Choose modulo when N is a constant you control, or when the tier is stateless. Avoid it for caches and stores whose machine count follows load and failures; that is the rehashing problem this chapter started with.</p>
+</whatif>
+
+<whatif title="What if… the servers were not all the same size?" taken="All servers are equal, so each one gets the same number of virtual nodes." other="Some machines have twice the memory, disk or CPU of others.">
+<h5>How the design changes</h5>
+<ul>
+  <li><b>Weighted virtual nodes.</b> Make the number of virtual nodes proportional to capacity: a machine twice as big gets twice as many points and therefore about twice the keys. Nothing else in the algorithm changes.</li>
+  <li><b>This is not a bolt-on.</b> It is one of the reasons virtual nodes exist. The Dynamo paper lists heterogeneity as a design goal and says the number of virtual nodes a node is responsible for can be decided by its capacity. Cassandra's <code>num_tokens</code> setting works the same way (more tokens relative to other nodes means a larger proportion of the data), and Envoy's ring-hash load balancer puts each host on the ring a number of times proportional to its weight.</li>
+</ul>
+<h5>What it costs you</h5>
+<ul>
+  <li><b>Weights are only as fine as your point count.</b> With 1 point against 2 the ratio is mostly noise. Envoy's documentation makes exactly this point and suggests something like 100 entries against 200.</li>
+  <li><b>Changing a weight moves keys</b>, just like adding or removing part of a server. Only the difference moves, but it is not free.</li>
+  <li><b>“Capacity” is not one number.</b> A node can be big on disk and small on CPU. Weight by the resource that actually runs out.</li>
+  <li><b>Configuration drift.</b> Every client must agree on the weights, or they disagree about where keys live.</li>
+</ul>
+<h5>Choose it or avoid it?</h5>
+<p>Expect to need it. Real fleets are always mixed: hardware generations, different instance types, a canary taking a tenth of the traffic. Weights also give you a slow start: bring a new node in with a low weight and ramp it up, which HAProxy's consistent hashing supports while servers are live.</p>
+</whatif>
+
+<whatif title="What if… you did not want to keep a ring at all?" taken="Keep a sorted ring of server positions in memory and binary-search it." other="No ring: decide from the key and the list of servers alone.">
+<h5>What you'd be building instead</h5>
+<p><b>Rendezvous hashing</b>, also called highest random weight (HRW) hashing, invented by David Thaler and Chinya Ravishankar at the University of Michigan in 1996, a year before the ring was published. For a given key, compute a score <code>hash(key, server)</code> for every server and pick the server with the highest score.</p>
+<pre><code>def lookup(key):
+    return max(servers, key=lambda s: hash(key, s))</code></pre>
+<h5>How the design changes</h5>
+<ul>
+  <li><b>The same k/n promise, with no virtual nodes.</b> Remove a server and only the keys it was winning change hands. Each goes to its own runner-up, so the load spreads over all the remaining servers automatically. Add a server and it wins about 1/n of the keys.</li>
+  <li><b>No state beyond the server list.</b> Nothing to build, sort or tune.</li>
+  <li><b>Replicas come for free.</b> The two or three highest scores give you a primary and its backups. GitHub's load balancer fills each of the roughly 65,000 rows of its forwarding table with a primary and a secondary proxy chosen exactly this way.</li>
+</ul>
+<h5>What it costs you</h5>
+<p>Every lookup hashes the key against every server: O(n) instead of O(log n). With 20 servers nobody notices. With thousands of servers and a per-packet time budget you would, which is why GitHub computes the answers once into a table instead of scoring servers for every packet.</p>
+<h5>Choose it or avoid it?</h5>
+<p>A strong default for small and medium pools, and whenever the question is “which k servers for this key?”. Prefer a ring or a precomputed table when the pool is very large and the lookup sits on a hot path.</p>
+</whatif>
+
+<whatif title="What if… the servers were numbered shards that only grow at the end?" taken="Servers have arbitrary names, and any one of them can disappear." other="Buckets are numbered 0 to N − 1, and you only ever add or retire the last one.">
+<h5>What you'd be building instead</h5>
+<p><b>Jump consistent hash</b> (John Lamping and Eric Veach, Google, 2014): a function that takes a key and the number of buckets and returns a bucket number. About five lines of code, no memory at all, and an expected running time that grows only with the logarithm of the number of buckets.</p>
+<h5>How the design changes</h5>
+<ul>
+  <li><b>Balance is essentially perfect</b>, with no virtual nodes to tune. Growing from N to N + 1 buckets moves the ideal share and nothing more, all of it into the new bucket.</li>
+  <li><b>No ring to store or distribute.</b> Clients only need the current bucket count.</li>
+  <li><b>But buckets are just numbers.</b> You cannot remove bucket 3 of 10; only the highest-numbered bucket can go. The authors themselves say this makes it more suitable for data storage than for distributed web caching.</li>
+</ul>
+<h5>How failures are handled, then</h5>
+<p>By not changing N. If the machine behind shard 3 dies, a replica takes over shard 3; the shard number never disappears. As the paper puts it, server death does not cause reallocation of data, only capacity changes do.</p>
+<h5>Choose it or avoid it?</h5>
+<p>Choose it for sharded storage where each shard is a replicated group with a stable number. Avoid it for cache fleets, where any node may vanish and you want its keys to fall to the survivors.</p>
+</whatif>
+
+<whatif title="What if… no server were ever allowed to exceed its capacity?" taken="Balance is statistical: a key goes wherever the ring says, and a spread of 5–10% is acceptable." other="A hard cap: no server above, say, 125% of the average load.">
+<h5>What you'd be building instead</h5>
+<p><b>Consistent hashing with bounded loads</b> (Mirrokni, Thorup and Zadimoghaddam, Google, 2016). Give every server a capacity of (1 + ε) times the average load. A request walks clockwise as usual, but if the server it reaches is full, it keeps walking to the next one with room.</p>
+<h5>How the design changes</h5>
+<ul>
+  <li><b>The router needs live load numbers</b>: requests or connections in flight per server. Placement is no longer a pure function of the key and the member list.</li>
+  <li><b>A key can be served by more than one server over time.</b> For a cache that means a slightly lower hit rate for the keys that spill. For stored data it is a non-starter: you must know where a record lives.</li>
+  <li><b>ε is the dial.</b> A small ε gives tight balance but more spilling and more movement when anything changes; a large ε drifts back towards plain consistent hashing.</li>
+</ul>
+<h5>Who uses it</h5>
+<p>HAProxy ships it as <code>hash-balance-factor</code>: a value of 150 means no server may carry more than 1.5 times the average load, and the documentation calls 125 to 200 reasonable. Google's write-up says the algorithm went into Cloud Pub/Sub, and that an engineer at Vimeo, who added it to HAProxy, cut their cache bandwidth by a factor of almost 8.</p>
+<h5>Choose it or avoid it?</h5>
+<p>Choose it for load balancers in front of caches, where a few popular objects would otherwise swamp one node. It is the one member of this family that actually helps with hot keys. Avoid it when the location of data must be a pure function of the key, as in a sharded database.</p>
+</whatif>
+
+<whatif title="What if… you fixed the partitions up front and kept a lookup table?" taken="Partition boundaries fall wherever the server hashes land, and shift whenever servers change." other="Cut the key space into a fixed number of slots once; servers own whole slots.">
+<h5>What you'd be building instead</h5>
+<p>A two-level mapping. Level one never changes: <code>slot = hash(key) % 16384</code>. Level two is a small table, slot → server, that the cluster maintains. This is Redis Cluster, whose documentation says in so many words that it does not use consistent hashing but a different form of sharding, with 16,384 hash slots.</p>
+<h5>How the design changes</h5>
+<ul>
+  <li><b>You choose exactly what moves.</b> Adding a server means reassigning some slots to it: as many as you like, taken from whichever servers you like. Balance is as good as your assignment.</li>
+  <li><b>Data moves in whole slots.</b> A slot can be stored, copied, repaired and archived as a unit, with no scanning for “all keys in this hash range”.</li>
+  <li><b>Someone must own the table.</b> The cluster has to agree on the slot map and get it to clients. A Redis node that receives a request for a slot it does not serve answers with a <code>MOVED</code> redirect naming the node that does.</li>
+  <li><b>The slot count is forever.</b> It caps the number of servers and cannot change without rehashing everything, so it is chosen far larger than any cluster you expect to run.</li>
+</ul>
+<h5>Dynamo went this way too</h5>
+<p>The Dynamo paper describes moving from random tokens (the scheme in this chapter) to dividing the hash space into Q equal-sized partitions and giving each of the S nodes Q/S of them. The reported gains: partitioning decoupled from placement, faster bootstrapping and recovery, easier archiving, and membership metadata smaller by three orders of magnitude.</p>
+<h5>Choose it or avoid it?</h5>
+<p>Choose it for clustered databases, where moving data is expensive and you want a controller or an operator to decide what moves and when. Avoid it where there is no coordinator, such as client-side sharding of a cache fleet: a ring or rendezvous hashing can be computed by anyone who has the member list.</p>
+</whatif>
+
+@topic ch05-wrap | good | Wrap-up: the benefits, and where it runs in production | wrap | nav=Wrap-up
+<p>The book closes by listing three benefits of consistent hashing and five well-known systems that use it. Here are both lists, with one correction and some detail on the systems.</p>
+<h4>The benefits</h4>
+<ol>
+  <li><b>Minimal redistribution.</b> When servers are added or removed, only a small fraction of the keys move: about k/n.</li>
+  <li><b>Easy horizontal scaling.</b> The book's reason is that data are more evenly distributed. The fuller version: rebalancing is cheap, so you can add servers whenever you need them, and virtual nodes keep every server's share close to even.</li>
+  <li><b>Fewer lopsided shards, but no cure for hot keys.</b> The book's third bullet says consistent hashing mitigates the hotspot key problem. It evens out key <i>counts</i>; it does nothing for a key that is simply popular. The details are in <a href="#/ch/ch05/ch05-hotkeys">What the ring does not fix</a>.</li>
+</ol>
+<h4>Where it is used</h4>
+<table>
+  <thead><tr><th>System (the book's list)</th><th>What consistent hashing does there</th><th>The flavour, worth knowing</th></tr></thead>
+  <tbody>
+    <tr><td><b>Amazon's Dynamo</b></td><td>The partitioning component: decides which storage nodes hold each key.</td><td>A ring over MD5 hashes with virtual nodes (“tokens”); later, fixed equal-sized partitions.</td></tr>
+    <tr><td><b>Apache Cassandra</b></td><td>Data partitioning across the cluster.</td><td>A token ring. The 2009 paper the book cites gave each node one position and moved lightly loaded nodes along the ring; today's Cassandra uses vnodes, 16 tokens per node by default.</td></tr>
+    <tr><td><b>Discord</b></td><td>Finds which node hosts a given guild, so that sessions can reach it.</td><td>A ring consulted on every lookup, kept in read-only shared memory for speed.</td></tr>
+    <tr><td><b>Akamai CDN</b></td><td>Decides which cache server holds which piece of content.</td><td>The original application: the company was founded by two of the paper's authors.</td></tr>
+    <tr><td><b>Maglev</b>, Google's network load balancer</td><td>Sends a connection to the same backend no matter which load-balancer machine receives the packet.</td><td>Not a ring. “Maglev hashing” fills a lookup table (65,537 entries by default) so that backends get almost exactly equal shares, and accepts slightly more disruption than a ring when backends change.</td></tr>
+  </tbody>
+</table>
+<h4>Where it comes back in this book</h4>
+<ul>
+  <li><a href="#/ch/ch01">Chapter 1</a> points here as the answer to resharding a database.</li>
+  <li><a href="#/ch/ch06">Chapter 6</a> builds a key-value store on this ring: partitioning, and replication by walking clockwise from a key and taking the first N distinct physical servers.</li>
+  <li><a href="#/ch/ch09">Chapter 9</a> uses it to spread crawl work over downloader servers that come and go.</li>
+  <li><a href="#/ch/ch11">Chapter 11</a> repeats the hot-key claim for the news feed; the same correction applies there.</li>
+</ul>
+<div class="callout say"><span class="ctitle">🎙 The 30-second summary</span>“Hash mod N remaps almost every key when the server count changes. Consistent hashing puts servers and keys on a ring, and a key belongs to the first server clockwise, so adding or removing a server only moves the keys in one range: about k over n of them. One position per server gives uneven partitions, so each server gets 100 to 200 virtual nodes, which brings the load spread to within about 10% and spreads a failed node's keys over all the survivors. It balances key counts, not traffic, so hot keys need separate treatment. Dynamo and Cassandra use the ring; Redis Cluster uses fixed hash slots, and Maglev a lookup table.”</div>
+
+
+@compare Key-placement schemes at a glance
+Scheme | Keys moved on resize | State to keep | Lookup time | Load balance | Reach for it when
+<b><code>hash % N</code></b> | About N/(N+1) (nearly all) | Just N and ordered list | O(1) | Nearly exact | N is fixed (logical partitions, static pools) or the tier is stateless
+<b>Hash ring (1 point/server)</b> | About k/n on average, high variance | N sorted points | O(log N) | Poor (~100% spread; max ~ln N × mean) | Never in production; teaching step only
+<b>Hash ring + virtual nodes</b> | About k/n, spread over all nodes | N × V sorted points | O(log(NV)) | Good (~1/√V: ~10% at 100 vnodes) | Dynamic cache pools, distributed KV stores, mixed hardware weights
+<b>Rendezvous (HRW) hashing</b> | Exactly k/n | Server list only (no ring) | O(N) | Excellent (no vnodes needed) | Small/medium pools, or when you need primary + k backups with zero ring state
+<b>Jump consistent hash</b> | Exactly k/n (append/pop end only) | Just N (no memory) | O(ln N) | Virtually exact | Numbered storage shards where dead machines are replaced inside their shard
+<b>Bounded-load consistent hashing</b> | About k/n + spillovers when busy | Ring + live per-server load | O(log(NV)) + probe | Hard cap at (1 + ε) × average | Load balancers in front of caches with hot objects (HAProxy, Vimeo, Pub/Sub)
+<b>Fixed hash slots + map</b> | Chosen by operator/controller | Slot → server table (e.g. 16,384) | O(1) | As even as the slot assignment | Clustered databases (Redis Cluster, later Dynamo) where moving data is expensive
+
+@drill ch05-d1 | How many keys move: hash % N vs. consistent hashing
+<p>You run a cache pool of <b>10 servers</b> holding <b>10 million keys</b>. Traffic is <b>100,000 QPS</b> with a 99% cache hit rate (so only 1,000 QPS normally hits the database). Now <b>1 server dies</b>, shrinking the pool to 9. Compare how many keys are remapped under <code>hash % N</code> versus consistent hashing, and estimate the sudden read spike hitting the database immediately after the failure.</p>
+@step
+<p><b>Under <code>hash % N</code>.</b> Moving from 10 servers to 9 changes the remainder for every key except the 1 in 10 where <code>h % 10 == h % 9</code> (assuming the surviving list isn't even renumbered; renumbering makes it worse). About <b>90%</b> of keys remap: 10,000,000 × 0.9 = <b>9,000,000 keys</b> are suddenly looked up on the wrong server.</p>
+@step
+<p><b>Under consistent hashing.</b> Only the dead server's share moves to its clockwise neighbours: <code>k / n = 10,000,000 / 10</code> = <b>1,000,000 keys</b> (<b>10%</b>). The other 9 million keys keep hitting their warm cache servers.</p>
+@step
+<p><b>What hits the database right away.</b> Before the failure, 1% of 100,000 QPS missed = <b>1,000 QPS</b> to the database. Right after the failure, every remapped key misses until refilled:</p>
+<ul>
+  <li>With <code>hash % N</code>: ~90% of requests miss → <b>~90,000 QPS</b> slams the database (a <b>90× spike</b>).</li>
+  <li>With consistent hashing: ~10% of requests miss → <b>~10,000 QPS</b> plus the baseline 1% ≈ <b>~11,000 QPS</b> (still an 11× spike you should plan for, but nearly an order of magnitude smaller, and with virtual nodes the refill load is spread across all 9 survivors).</li>
+</ul>
+@answer
+<p><b>9 million keys (90%) move under <code>hash % N</code> vs. 1 million (10%) under consistent hashing.</b> The database sees roughly a 90× miss storm instead of an 11× bump. Play with larger cluster sizes below: at 100 servers, the gap widens from 9× to 99×.</p>
+<calc title="Cache resize: keys moved on losing 1 server">{"inputs":[{"id":"keys","label":"Total cached keys","value":10000000},{"id":"n","label":"Servers before failure","value":10,"hint":"pool shrinks from N to N - 1"},{"id":"qps","label":"Total cache QPS","value":100000}],"outputs":[{"id":"mod_pct","label":"hash % N: % keys moved","expr":"(n-1)/n*100","fmt":"pct","show":"(N - 1) / N"},{"id":"mod_keys","label":"hash % N: keys moved","expr":"keys*(n-1)/n","fmt":"si"},{"id":"ch_pct","label":"Consistent hashing: % keys moved","expr":"1/n*100","fmt":"pct","show":"1 / N"},{"id":"ch_keys","label":"Consistent hashing: keys moved","expr":"keys/n","fmt":"si","show":"k / N"},{"id":"mod_miss","label":"Immediate DB miss QPS (hash % N)","expr":"qps*(n-1)/n","fmt":"int","unit":"QPS"},{"id":"ch_miss","label":"Immediate DB miss QPS (consistent)","expr":"qps/n","fmt":"int","unit":"QPS"}],"note":"Assumes uniform key access and ignores the 1% steady-state miss rate. At N = 100, hash % N moves 99% while consistent hashing moves 1%."}</calc>
+
+@drill ch05-d2 | Size a virtual-node ring: spread, memory, and lookup cost
+<p>You operate a cluster of <b>200 cache servers</b> and want the standard deviation of key counts across servers to be roughly <b>5% of the mean</b>. Assume each ring entry takes <b>24 bytes</b> in memory (an 8-byte hash position, an 8-byte server reference, plus alignment/overhead). How many virtual nodes per server do you need, how much memory does the ring take per client, and how many binary-search comparisons does each lookup perform?</p>
+@step
+<p><b>Find virtual nodes per server (V).</b> Relative standard deviation shrinks as roughly <code>1 / √V</code>. Setting <code>1 / √V = 0.05</code> gives <code>√V = 20</code>, so <b>V = 400 virtual nodes per server</b>. (Note: the book's 200 virtual nodes actually gives ~7.1%, not 5%.)</p>
+@step
+<p><b>Total ring entries and memory.</b> 200 servers × 400 virtual nodes = <b>80,000 entries</b>. At 24 bytes each, the sorted array is 80,000 × 24 = <b>1,920,000 bytes (≈ 1.92 MB)</b> per client or proxy process. That fits comfortably inside modern CPU L3 cache.</p>
+@step
+<p><b>Lookup cost.</b> Binary search over 80,000 sorted entries takes at most <code>⌈log₂(80,000)⌉</code> comparisons. Since 2<sup>16</sup> = 65,536 and 2<sup>17</sup> = 131,072, every lookup takes at most <b>17 comparisons</b> — well under a microsecond in memory.</p>
+@answer
+<p><b>400 virtual nodes/server, 80,000 entries, ~1.92 MB of RAM, and 17 comparisons per lookup.</b> That is why 100–400 virtual nodes is cheap for a cache client or proxy, whereas pushing to 10,000 virtual nodes (1% spread) would bloat the ring to 48 MB per client and couple every node in a replicated database to far more peers.</p>
+<calc title="Virtual-node ring sizing">{"inputs":[{"id":"servers","label":"Physical servers (N)","value":200},{"id":"vnodes","label":"Virtual nodes per server (V)","value":400},{"id":"entry","label":"Bytes per ring entry","value":24,"hint":"hash + server pointer + overhead"}],"outputs":[{"id":"stddev","label":"Expected load spread (std dev)","expr":"100/sqrt(vnodes)","fmt":"pct","show":"1 / √V"},{"id":"entries","label":"Total ring entries","expr":"servers*vnodes","fmt":"int","show":"N × V"},{"id":"mem","label":"Ring memory per client","expr":"entries*entry","fmt":"bytes","show":"entries × bytes"},{"id":"comps","label":"Max binary-search comparisons","expr":"ceil(log2(entries))","fmt":"int","show":"⌈log₂(N × V)⌉"}],"note":"Expected spread assumes independent uniform random placement on the ring and N large enough that a server's own vnodes rarely collide."}</calc>
+
+@drill ch05-d3 | Trace lookups and membership changes on a ring by hand
+<p>Suppose a toy hash ring runs from <b>0 to 99</b> (wrapping from 99 back to 0). Three servers sit on the ring: <b>A at 15</b>, <b>B at 45</b>, and <b>C at 80</b>. Four keys hash to: <b>k1 = 10</b>, <b>k2 = 30</b>, <b>k3 = 75</b>, <b>k4 = 92</b>.</p>
+<ol>
+  <li>Which server owns each key initially?</li>
+  <li>A new server <b>D joins at 60</b>. What is the affected range, and which of the four keys move?</li>
+  <li>Next, <b>A (at 15) is removed</b>. What is the affected range, and where do the affected keys go?</li>
+</ol>
+@step
+<p><b>Initial clockwise lookup.</b> Walk clockwise (increasing numbers, wrapping 99 → 0) to the first server:</p>
+<ul>
+  <li><b>k1 (10)</b> → <b>A (15)</b></li>
+  <li><b>k2 (30)</b> → <b>B (45)</b></li>
+  <li><b>k3 (75)</b> → <b>C (80)</b></li>
+  <li><b>k4 (92)</b> → wraps past 99 to 0 → <b>A (15)</b></li>
+</ul>
+@step
+<p><b>Server D joins at 60.</b> Walk <i>anticlockwise</i> from D (60) to the previous server: <b>B (45)</b>. So the affected range is <b>(45, 60]</b>, and keys in it move from D's clockwise neighbour <b>C (80)</b> to <b>D (60)</b>. Check our four keys: k3 is at 75, which is <i>after</i> 60, so k3 still walks clockwise to C. <b>None of k1–k4 move</b> in this step.</p>
+@step
+<p><b>Server A (at 15) is removed.</b> Walk anticlockwise from A (15) to the previous server: wrapping past 0 hits <b>C (80)</b>. So the affected range is <b>(80, 99] ∪ [0, 15]</b>. Keys in that wrap-around range move from A to A's clockwise neighbour, <b>B (45)</b>. Both <b>k4 (92)</b> and <b>k1 (10)</b> lie in that range, so both move to <b>B</b>. k2 (30) and k3 (75) stay put.</p>
+@answer
+<p><b>(1)</b> k1 → A, k2 → B, k3 → C, k4 → A. <b>(2)</b> Affected range (45, 60]; none of the four keys move (k3 at 75 stays on C). <b>(3)</b> Affected range (80, 99] ∪ [0, 15]; k1 and k4 move from A to B. Notice the two common interview mistakes this catches: forgetting the wrap-around at 0, and moving keys <i>clockwise</i> of a newly added server instead of <i>anticlockwise</i>.</p>
+
+@card ch05-c1 | Two clients briefly disagree on the server list while a new cache node is being added. What breaks, and how do you handle it? | membership drift
+<p>During a rolling config update, client 1 already sees the new server <code>s4</code> on the ring while client 2 does not. For any key in the affected range <code>(s3, s4]</code>, client 1 reads and writes <code>s4</code> while client 2 still reads and writes <code>s0</code>. The immediate consequence is <b>stale reads and split writes</b> (for a cache) or <b>split-brain ownership</b> (for a database).</p>
+<ul>
+  <li><b>For a cache:</b> short TTLs limit how long stale values survive, and a brief drop in hit rate during deployment is usually acceptable. To tighten it, push membership updates from a single config service (ZooKeeper, etcd, Consul) or put the ring in a central proxy layer (Envoy, Twemproxy, Mcrouter) so there are far fewer ring holders to keep in sync.</li>
+  <li><b>For a stateful store:</b> you cannot let two nodes act as owner at once. You need an explicit hand-off protocol: the new node streams the range while the old owner still serves reads (and dual-writes or replays a delta), then membership flips atomically via a coordinator or gossip epoch, and any node receiving a request for a range it no longer owns rejects or forwards it.</li>
+</ul>
+<p>The sharp takeaway: consistent hashing minimizes <i>how many</i> keys are affected by a view mismatch, not whether a mismatch causes inconsistency.</p>
+
+@card ch05-c2 | One celebrity key is generating 30% of all reads and melting its shard. Your ring has 200 virtual nodes per server. Why didn't that help, and how do you fix it? | hot keys
+<p>Virtual nodes only smooth out the <b>number of keys</b> per server. A single key still hashes to a single point on the ring and lands on one server. Whether each server has 1 virtual node or 10,000, that celebrity's key still sends 30% of cluster traffic to one machine.</p>
+<p>My fix is layered, starting with visibility:</p>
+<ol>
+  <li><b>Detect hot keys automatically:</b> run a lightweight heavy-hitter sketch (Count-Min Sketch or top-k sampling) at the proxy or cache nodes so you spot the whale before it pages you.</li>
+  <li><b>Absorb reads closer to the caller:</b> put a tiny L1 in-process cache (even a 1–5 second TTL) on app servers or CDN edges. A 1-second TTL collapses 30,000 QPS to 1 QPS per app server.</li>
+  <li><b>Spread reads across replicas or split keys:</b> for a cache, replicate the hot key to the next <i>r</i> distinct servers clockwise (or append a random suffix <code>key#0..key#9</code>) and pick one at random on read; writes/invalidations update all <i>r</i> copies.</li>
+  <li><b>Cap per-node load at the router:</b> if this is a cache or stateless tier behind a proxy, enable bounded-load consistent hashing (e.g., HAProxy <code>hash-balance-factor</code>) so excess traffic spills clockwise once a node hits 125–150% of average load.</li>
+</ol>
+
+@card ch05-c3 | You are replacing a 50-node cache fleet with new machines that have 2× the RAM. How do you roll them in without a miss storm or overloading cold nodes? | heterogeneous migration
+<p>Two hazards here: a cold new machine takes a wave of misses the moment it joins, and a 2× machine should eventually hold 2× the keys without doubling traffic on day one.</p>
+<ul>
+  <li><b>Use weighted virtual nodes:</b> if old nodes have 100 virtual nodes, give the new 2× RAM nodes a target of 200 virtual nodes so their steady-state share matches their capacity.</li>
+  <li><b>Slow-start (ramp the weight):</b> don't drop a new node in at 200 virtual nodes all at once. Start it at 20, then step to 50, 100, 200 over minutes (or let the proxy's slow-start ramp it), so its cache warms gradually and the database never sees a cliff of misses.</li>
+  <li><b>Warm before cutting over (if misses are very expensive):</b> shadow/mirror read traffic or copy hot keys into the new node while it is still at weight 0, or use a dual-read fallback (check new node; on miss, check old node before hitting the DB) during the migration window.</li>
+  <li><b>Drain old nodes gradually:</b> step old nodes' weights down before removing them rather than yanking 10 nodes at once, keeping the miss rate inside your database's headroom.</li>
+</ul>
+
+@card ch05-c4 | You run a replicated key-value store (N = 3 replicas) on a hash ring with 256 random virtual nodes per server. Ops says too many vnodes hurt durability and repair times. Why? | replication &amp; blast radius
+<p>With a hash ring and replication factor 3, a key's replicas live on the next 3 distinct physical servers clockwise. With 1 token per server, each server shares ranges with only a handful of neighbours. With <b>256 random vnodes per server</b>, almost every server in a 50-node cluster is now a clockwise neighbour of almost every other server.</p>
+<ul>
+  <li><b>Higher copyset probability (worse durability):</b> if any 3 servers fail simultaneously, the chance that those exact 3 servers are the sole holders of <i>some</i> small vnode range approaches 100%. More vnodes means smaller blast radius per failure, but far more combinations of failures that lose data.</li>
+  <li><b>Expensive repairs and streaming:</b> repairing or bootstrapping a node now means coordinating anti-entropy (Merkle trees) and streaming small slices from nearly every machine in the cluster instead of a few peers, multiplying overhead and tail latency.</li>
+</ul>
+<p>This is why Apache Cassandra lowered its default from 256 random tokens to <b>16 tokens</b> placed by an allocation algorithm: you keep good load balance without coupling every node to the entire fleet.</p>
+
+@card ch05-c5 | Why did Redis Cluster and later versions of Amazon Dynamo move away from a random-token hash ring to fixed hash slots? | ring vs fixed slots
+<p>A random-token ring couples <b>partitioning</b> (where boundaries fall) to <b>membership</b> (which servers exist). Every time a node joins or leaves, hash boundaries shift, which is cheap for a cache but painful for a terabyte-scale database:</p>
+<ul>
+  <li><b>Expensive range scans on rebalance:</b> to hand off <code>(s3, s4]</code>, the old owner must scan its storage engine to extract just the keys in that arbitrary hash interval while serving live traffic. The Dynamo paper noted this made bootstrapping a node take nearly a day during peak season.</li>
+  <li><b>Simpler unit of movement with fixed slots:</b> divide the key space once into <i>Q</i> fixed slots (Redis Cluster uses 16,384; Dynamo's strategy 3 uses <i>Q</i> equal partitions with <code>Q &gt;&gt; S</code>). Each slot can be stored, snapshotted, replicated, and streamed as a self-contained file or partition.</li>
+  <li><b>Explicit operator control:</b> moving load is just reassigning slot IDs in a cluster map, with zero random wobble.</li>
+</ul>
+<p>The trade-off is that fixed slots require a coordinator or gossiped slot table (and redirects like Redis's <code>MOVED</code>) and lock in an upper bound on cluster size (<i>Q</i>). For stateless client-side cache routing with no coordinator, a hash ring or rendezvous hashing still wins.</p>
+
+@card ch05-c6 | Pick the right consistent-hashing variant for three systems: (a) a 15-node cache pool, (b) a 500-shard database, and (c) a video CDN edge cluster. | algorithm selection
+<p>Consistent hashing is a property (only ~k/n keys move), not one algorithm. I'd match the variant to the operational constraints:</p>
+<ul>
+  <li><b>(a) 15-node cache pool → Rendezvous (HRW) hashing.</b> With only 15 nodes, scoring all 15 takes nanoseconds. You get exact k/n movement, virtually perfect balance with zero virtual-node tuning, no ring data structure to build, and top-2 scoring gives you a backup node for free.</li>
+  <li><b>(b) 500-shard database → Fixed hash slots + slot map (or Jump Consistent Hash if shards are numbered 0..N-1).</b> Databases care about clean data migration, backups, and predictable placement; random ring boundaries make range extraction slow. If each shard is a replicated group whose ID never disappears, Jump Consistent Hash gives O(1) memory and perfect balance; if you want arbitrary rebalancing between nodes, use fixed hash slots.</li>
+  <li><b>(c) Video CDN edge cluster → Consistent hashing with bounded loads.</b> A single viral video can saturate one edge server's NIC. Bounding each server to, say, 125–150% of average load spills excess requests clockwise while keeping cache locality high for the long tail.</li>
+</ul>
+
+@q ch05-q1 | concept | at=ch05-modn
+When does plain <code>serverIndex = hash(key) % N</code> work well without needing consistent hashing?
+- Whenever you have more than 100 servers, because the remainder averages out. :: More servers make the rehashing problem worse, not better: changing N from 100 to 101 remaps ~99% of keys.
+* When the size of the server pool N is fixed and the key distribution is even. :: Exactly the book's condition. If N never changes (or represents a fixed number of logical partitions), modulo is O(1), stateless, and perfectly balanced.
+- Whenever you use a cryptographic hash function like SHA-1 instead of MD5. :: The hash function doesn't fix modulo's dependency on N; changing the divisor still changes almost every remainder.
+- Whenever keys are strings rather than integers. :: String keys are hashed to integers first; the rehashing problem happens after hashing, at the <code>% N</code> step.
+
+@q ch05-q2 | calc | at=ch05-rehash
+You have 1,000,000 cached keys distributed with <code>hash(key) % N</code> across 9 servers. You add a 10th server so the formula becomes <code>hash(key) % 10</code>. Roughly how many keys change server?
+- About 100,000 (10%) :: 10% (k/n) is what <i>consistent hashing</i> moves. Modulo moves almost everything.
+- About 500,000 (50%) :: 50% happens when you <i>double</i> N (for example 5 to 10), not when you go from 9 to 10.
+* About 900,000 (90%) :: A key keeps its index only when <code>h % 9 == h % 10</code>, which holds for 1 key in 10 (those with <code>h % 90 &lt; 9</code>). The other 9 in 10 remap.
+- All 1,000,000 (100%) :: Keys whose hash mod 90 falls in 0..8 happen to keep the same remainder, so roughly 10% stay put.
+
+@q ch05-q3 | concept | at=ch05-def
+What does the word “consistent” mean in <i>consistent hashing</i>?
+- All replicas always return the latest write (linearizability, the C in CAP). :: Consistent hashing has nothing to do with CAP consistency or replica agreement.
+- The hash function is deterministic and never produces collisions. :: Any hash function used for routing is deterministic, and collisions are always mathematically possible in a finite space.
+* Most keys keep mapping to the same server when the server set changes (monotonicity: only ~k/n keys move). :: When a server joins, keys either stay on their current server or move to the newcomer; they never shuffle between existing servers.
+- Every server is guaranteed to hold the exact same number of keys. :: Basic consistent hashing can be very uneven; virtual nodes reduce the spread to ~5–10%, not exact equality.
+
+@q ch05-q4 | concept | at=ch05-lookup
+In production code, how do you look up which server owns a key on a hash ring of <i>N</i> servers with <i>V</i> virtual nodes each, and what is the time complexity?
+- Walk the 2<sup>160</sup> positions of the ring one by one until a server is found: O(2<sup>160</sup>). :: Nobody walks the hash space literally; that would take longer than the age of the universe.
+* Keep the N × V server positions in a sorted array or balanced tree, hash the key, binary-search for the first position ≥ hash(key), and wrap to index 0 if past the end: O(log(NV)). :: That's the standard implementation: small sorted array in memory, fast binary search, wrap-around via <code>i % len(ring)</code>.
+- Compute <code>hash(key) % (N × V)</code> to index directly into the array: O(1). :: Putting modulo back in reintroduces the rehashing problem whenever N changes.
+- Ask every server whether it owns the key and wait for the first reply: O(N) network calls. :: The whole point of consistent hashing is computing the owner locally without broadcasting to the fleet.
+
+@q ch05-q5 | concept | at=ch05-addremove
+Four servers sit on a basic ring in clockwise order: <code>s0 → s1 → s2 → s3 → s0</code>. A new server <code>s4</code> is added between <code>s3</code> and <code>s0</code>. Which keys move?
+- Keys between <code>s4</code> and <code>s0</code> move from <code>s0</code> to <code>s4</code>. :: Keys between <code>s4</code> and <code>s0</code> walk clockwise and still hit <code>s0</code> first, so they do not move.
+* Keys between <code>s3</code> and <code>s4</code> move from <code>s0</code> to <code>s4</code>. :: Previously those keys walked clockwise past <code>s3</code> to <code>s0</code>; now they hit <code>s4</code> first.
+- Keys between <code>s3</code> and <code>s4</code> move from <code>s3</code> to <code>s4</code>. :: <code>s3</code> never owned keys clockwise of itself; <code>s3</code> owns keys anticlockwise of <code>s3</code> (between <code>s2</code> and <code>s3</code>).
+- Keys on all four existing servers shift clockwise by one server. :: Only <code>s0</code> loses keys to <code>s4</code>; <code>s1</code>, <code>s2</code>, and <code>s3</code> are completely untouched.
+
+@q ch05-q6 | tradeoff | at=ch05-vnodes
+You increase virtual nodes per server on your hash ring. Which pair of effects do you actually get?
+- Smaller load spread across servers, and smaller ring metadata. :: Ring metadata grows linearly with virtual nodes (N × V entries), not smaller.
+- Faster lookups, and fewer neighbours per node in a replicated store. :: Lookups get slightly slower (<code>log(NV)</code>) and each node shares ranges with <i>more</i> neighbours.
+* Smaller load spread and better failover dispersion, at the cost of a larger ring and more peer coupling in replicated stores. :: More vnodes shrink standard deviation (~1/√V) and spread a dead node's keys across all survivors, but cost memory, slightly deeper binary searches, and more neighbours.
+- Exact 0% load imbalance once you pass 200 virtual nodes per server. :: Balance improves with <code>1/√V</code> but never reaches 0% under random placement (200 vnodes is still ~7% spread).
+
+@q ch05-q7 | calc | at=ch05-vnodes
+With 100 random virtual nodes per server, the load standard deviation is roughly 10% of the mean. Because the spread scales as <code>1/√V</code>, roughly how many virtual nodes per server do you need to cut that spread in half, to 5%?
+- 150 :: That only cuts the spread to about 8.2%.
+- 200 :: Doubling V only divides the spread by √2 (to ~7.1%), not by 2.
+* 400 :: To halve <code>1/√V</code>, you must multiply V by 4 (<code>1/√400 = 1/20 = 5%</code>).
+- 1,000 :: 1,000 virtual nodes brings the spread down to about 3.2%.
+
+@q ch05-q8 | concept | at=ch05-affected
+Server <code>s1</code> is removed from a hash ring whose clockwise order is <code>s0 → s1 → s2 → s3</code>. How do you find the affected key range, and where do those keys go?
+- Walk clockwise from <code>s1</code> to <code>s2</code>; those keys move to <code>s0</code>. :: Keys between <code>s1</code> and <code>s2</code> already belonged to <code>s2</code>, not <code>s1</code>.
+- Walk anticlockwise from <code>s1</code> to <code>s0</code>; those keys move to <code>s0</code>. :: The range is right, but the destination is wrong: keys move <i>clockwise</i> to <code>s2</code>, not anticlockwise to <code>s0</code>.
+* Walk anticlockwise from <code>s1</code> to <code>s0</code>; those keys move from <code>s1</code> to <code>s2</code>. :: <code>s1</code> owned the range from <code>s0</code> up to <code>s1</code>; once <code>s1</code> is gone, walking clockwise from any key in that range lands on <code>s2</code>.
+- Walk clockwise from <code>s0</code> to <code>s2</code>; all keys in that double range are rehashed across all servers. :: Keys between <code>s1</code> and <code>s2</code> stay on <code>s2</code> without moving.
+
+@q ch05-q9 | factcheck | at=ch05-hotkeys
+The book's wrap-up says consistent hashing mitigates the “hotspot key problem” (e.g., Katy Perry, Justin Bieber, and Lady Gaga landing on one shard). Why shouldn't you repeat that claim in an interview?
+- Because SHA-1 hashes celebrity names to the same bucket. :: SHA-1 distributes strings uniformly; celebrity names don't collide in SHA-1.
+* Because consistent hashing only balances <i>key counts</i>; a single popular key still hashes to one server, and three celebrities are just as likely to collide on one shard as under <code>hash % N</code>. :: Traffic skew on one key needs caching closer to callers, read replicas, key splitting, bounded loads, or dedicated shards—not a hash ring.
+- Because virtual nodes put every key on every server automatically. :: Virtual nodes put each <i>server</i> at multiple ring positions; each <i>key</i> still hashes to one point.
+- Because consistent hashing only works for numeric keys, not user names. :: Consistent hashing works on any byte string.
+
+@q ch05-q10 | factcheck
+The book introduces virtual nodes as “virtual nodes or replicas”. Why is “replicas” a risky word to use in a system design interview?
+- Because virtual nodes are deprecated in modern databases. :: Virtual nodes (vnodes/tokens) are standard in Cassandra, Envoy, ketama, and many caches.
+- Because “replicas” only applies to relational databases, not caches. :: Distributed caches and NoSQL stores both use replication.
+* Because “replicas” means redundant copies of data stored on separate servers for fault tolerance, whereas virtual nodes are extra ring positions pointing back to the <i>same</i> server. :: Mixing the two makes it sound like adding virtual nodes gives you durability, when it does not.
+- Because virtual nodes copy each key onto V different servers. :: Each key still maps to one virtual node (and therefore one physical server) unless you explicitly add replication on top.
+
+@q ch05-q11 | factcheck
+The book says an online experiment showed “5% (200 virtual nodes) and 10% (100 virtual nodes)” standard deviation. What is actually true?
+- Both numbers are backwards: 100 virtual nodes gives 5% and 200 gives 10%. :: More virtual nodes always reduce spread, never increase it.
+* Tom White's 2007 post gave “roughly between 5% and 10%” for “one or two hundred” points as a ballpark; mathematically <code>1/√V</code> gives ~10% at 100, ~7.1% at 200, and ~5% at 400. :: The book paired the two endpoints of White's rough range into a false exact rule that implies doubling V halves the spread.
+- The standard deviation is independent of virtual nodes and depends only on the hash function. :: A good hash function alone leaves ~100% spread at V = 1; increasing V is what shrinks it.
+- Standard deviation shrinks linearly as <code>1/V</code>, so 200 virtual nodes really is 5%. :: Random interval sums shrink by the square root of the sample count (<code>1/√V</code>), not linearly.
+
+@q ch05-q12 | scenario
+You have a pool of 16 cache servers. You want minimal remapping when a server dies, almost exact load balance with no virtual-node tuning, zero ring data structure in memory, and an easy way to pick a primary and a backup server for each key. Which scheme fits best?
+- Plain <code>hash(key) % 16</code> :: Loses ~94% of keys when one server dies and gives no natural backup server.
+- Hash ring with 1 virtual node per server :: Terrible load balance (~100% spread) and still requires maintaining a ring.
+* Rendezvous (highest random weight) hashing :: Scoring <code>hash(key, server)</code> across 16 servers is trivial in CPU, needs no ring or vnodes, moves exactly k/n keys, and the top two scores give primary + backup directly.
+- Jump consistent hash :: Cannot remove an arbitrary middle server (like server 5 of 16) when a cache node dies.
+
+@q ch05-q13 | scenario
+You run an edge load balancer in front of a fleet of video cache servers. Normally you want requests for the same video chunk to hit the same cache server, but when a video goes viral it swamps one server's NIC. Which algorithm directly solves this?
+- Hash ring with 1,000 virtual nodes per server :: Even 1,000 vnodes still sends every request for that viral chunk to the one server that owns its hash.
+- Jump consistent hash :: Still maps the viral key deterministically to a single bucket regardless of live load.
+* Consistent hashing with bounded loads :: Caps each server at <code>(1 + ε)</code> times the average load; once the owning server hits its cap, excess requests spill clockwise to the next server with capacity.
+- Plain round robin :: Spreads the viral video, but destroys cache locality for every other video on the platform.
+
+@q ch05-q14 | scenario
+You are designing a sharded database where each shard is a 3-node Raft group numbered <code>0..N−1</code>. When a machine dies, its Raft group heals without removing the shard number; you only scale out by appending new shard numbers at the end. You want O(1) memory in every client and near-perfect balance. Which scheme?
+* Jump consistent hash :: Built for numbered storage buckets that only grow at the end: ~5 lines of code, zero memory, O(ln N) time, and near-exact balance.
+- Hash ring with 200 virtual nodes :: Works, but requires storing and syncing a 200N-entry ring in every client and still has ~7% load wobble.
+- Consistent hashing with bounded loads :: Unsuitable for a database because placement depends on live load, so writes and reads wouldn't agree on where a record lives.
+- Plain <code>hash(key) % N</code> :: Adding a new shard at the end would force you to migrate nearly all existing data across every shard.
+
+@q ch05-q15 | tradeoff
+Why did Redis Cluster choose 16,384 fixed hash slots (and why did Amazon's Dynamo later move to fixed equal-sized partitions) instead of keeping a random-token hash ring?
+- Because random-token rings cannot use SHA-1 or MD5. :: Dynamo's original ring used MD5; the hash function wasn't the issue.
+- Because fixed hash slots require zero coordination or metadata between nodes. :: Fixed slots actually require <i>more</i> explicit metadata management (a slot-to-node map and <code>MOVED</code> redirects).
+* Because fixed slots decouple partitioning from membership: each slot can be stored, streamed, and reassigned as a whole unit without scanning for keys in arbitrary hash ranges. :: That fixes slow node bootstrapping and lets operators control exact placement, at the cost of maintaining a slot map and fixing the maximum slot count up front.
+- Because fixed hash slots eliminate the hotspot key problem. :: A hot key still hashes to one slot on one server.
+
+@errata ch05-e-replicas | Calling virtual nodes “replicas” invites confusion with data replication
+book: “A technique called virtual nodes or replicas is used to solve these problems.” (p. 80)
+truth: In distributed systems (including Chapter 6 of this same book), <b>replicas</b> means redundant copies of data stored on separate servers for fault tolerance and read scaling. Virtual nodes do not copy data at all; they are simply multiple positions on the ring pointing back to the <i>same</i> physical server. The alternate name comes from Tom White's 2007 blog post (“replicas of cache points”). In an interview, call them <b>virtual nodes</b> (or <b>vnodes</b> / <b>tokens</b>) and reserve “replicas” for copies of data.
+src: Amazon Dynamo paper (SOSP 2007), §4.2 Partitioning :: https://www.allthingsdistributed.com/files/amazon-dynamo-sosp2007.pdf
+src: Apache Cassandra documentation: Data distribution (vnodes) :: https://cassandra.apache.org/doc/latest/cassandra/architecture/dynamo.html
+
+@errata ch05-e-stddev | 200 virtual nodes gives ~7% standard deviation, not 5%
+book: “The outcome of an experiment carried out by online research [2] shows that with one or two hundred virtual nodes, the standard deviation is between 5% (200 virtual nodes) and 10% (100 virtual nodes) of the mean.” (p. 82)
+truth: Tom White's cited 2007 post actually wrote that “one or two hundred replicas achieves an acceptable balance (a standard deviation that is roughly between 5% and 10% of the mean)”—a rough range, not a 1-to-1 pairing. Under uniform random placement, the relative standard deviation shrinks as <b>1/√V</b>: 100 virtual nodes gives about <b>10%</b>, 200 gives about <b>7.1%</b>, and reaching <b>5%</b> takes <b>400</b> virtual nodes. Doubling virtual nodes does not halve the imbalance; every halving costs 4× the points.
+src: Tom White: Consistent Hashing (2007) :: https://tom-e-white.com/2007/11/consistent-hashing.html
+
+@errata ch05-e-hotspot | Consistent hashing does not solve the hotspot key problem
+book: “Mitigate hotspot key problem. Excessive access to a specific shard could cause server overload. Imagine data for Katy Perry, Justin Bieber, and Lady Gaga all end up on the same shard. Consistent hashing helps to mitigate the problem by distributing the data more evenly.” (p. 85)
+truth: Consistent hashing balances the <b>count of keys</b> per server, not request traffic. A single celebrity key still hashes to one point on the ring and hits one server, and the odds of three celebrities landing on the same shard are no lower on a hash ring than with <code>hash % N</code>. The Dynamo paper notes explicitly that uniform key placement gives uniform load only when access is not highly skewed, and Facebook's memcache paper describes using a separate Gutter pool rather than rehashing hot keys onto surviving servers. Real fixes for hot keys are local/edge caching, read replicas, key splitting, bounded-load routing, or dedicated shards.
+src: Amazon Dynamo paper (SOSP 2007), §4.2 :: https://www.allthingsdistributed.com/files/amazon-dynamo-sosp2007.pdf
+src: Nishtala et al.: Scaling Memcache at Facebook (NSDI 2013) :: https://www.usenix.org/conference/nsdi13/technical-sessions/presentation/nishtala
+
+@remember
+- Plain <code>hash(key) % N</code> remaps roughly <b>N/(N+1)</b> of all keys when N changes—a cache miss storm or full database reshuffle.
+- <b>Consistent hashing</b> guarantees only about <b>k/n</b> keys move on average (monotonicity: keys stay put or move to/from the changed node).
+- Map both servers and keys onto a <b>hash ring</b> with the same hash function (no modulo). Lookup walks <b>clockwise</b> via binary search in <b>O(log(NV))</b>.
+- To find <b>affected keys</b> when server X joins or leaves, walk <b>anticlockwise</b> from X to the previous server; that range changes owner with X's clockwise neighbour.
+- Give each server <b>100–200 virtual nodes</b>: load spread shrinks as <b>1/√V</b> (~10% at 100, ~7% at 200, ~5% at 400), failover load disperses across all survivors, and weights match machine capacity.
+- Consistent hashing balances <b>key counts, not traffic</b>. It does <i>not</i> fix a single hot key; handle hot keys with local caching, read replicas, key splitting, bounded loads, or dedicated shards.
+- Know the relatives: <b>rendezvous hashing</b> (no ring, O(N)), <b>jump consistent hash</b> (numbered shards, O(1) memory), <b>bounded loads</b> (hard load cap for caches), and <b>fixed hash slots</b> (Redis Cluster, later Dynamo).
+
+@glossary
+Consistent hashing :: A hashing strategy where adding or removing a server remaps only about k/n keys on average (k keys, n servers), instead of nearly all keys.
+Rehashing problem :: The cascade of key remappings (and cache misses) that happens when the divisor N changes in <code>hash(key) % N</code>.
+Hash space :: The full range of integer outputs a hash function can produce, such as 0 to 2<sup>160</sup> − 1 for SHA-1.
+Hash ring :: A hash space bent into a circle by connecting its maximum value back to 0, onto which both servers and keys are hashed.
+Partition (hash ring) :: The stretch of hash space between two adjacent servers (or virtual nodes) on the ring, owned by the clockwise server.
+Monotonicity :: The core consistent-hashing property: adding a server only moves keys to the new server and never shuffles keys between existing servers.
+Virtual node (vnode / token) :: One of multiple positions on the hash ring that all map back to the same physical server, used to smooth load balance, disperse failover, and support weighted capacities.
+Standard deviation (load spread) :: A measure of how far individual servers' key counts stray from the average; on a random ring with V virtual nodes per server it shrinks roughly as 1/√V.
+Hot key (hotspot key) :: A single key that receives a disproportionate share of requests and can overload its owning server even when key counts are perfectly balanced.
+Rendezvous hashing (HRW) :: Highest Random Weight hashing: score every server with <code>hash(key, server)</code> and pick the highest. Same k/n stability with no ring or virtual nodes, at O(N) lookup cost.
+Jump consistent hash :: A zero-memory, ~5-line consistent hash algorithm for numbered buckets 0..N−1 that only supports adding or removing the last bucket.
+Bounded-load consistent hashing :: A ring variant that caps each server at (1 + ε) times average load, spilling excess requests clockwise to the next server with room.
+Fixed hash slots :: A two-level sharding scheme (used by Redis Cluster with 16,384 slots) that hashes keys to a fixed set of logical slots and maintains a cluster map from slots to servers.
+
+@sources
+Amazon Dynamo: Highly Available Key-value Store (SOSP 2007) :: https://www.allthingsdistributed.com/files/amazon-dynamo-sosp2007.pdf
+Tom White: Consistent Hashing (2007) :: https://tom-e-white.com/2007/11/consistent-hashing.html
+Apache Cassandra documentation: Data distribution and vnodes :: https://cassandra.apache.org/doc/latest/cassandra/architecture/dynamo.html
+Discord Engineering: How Discord Scaled Elixir to 5,000,000 Concurrent Users :: https://discord.com/blog/how-discord-scaled-elixir-to-5-000-000-concurrent-users
+Google Maglev: A Fast and Reliable Software Network Load Balancer (NSDI 2016) :: https://static.googleusercontent.com/media/research.google.com/en//pubs/archive/44824.pdf
+Lamping & Veach: A Fast, Minimal Memory, Consistent Hash Algorithm (Jump Consistent Hash, 2014) :: https://arxiv.org/abs/1406.2294
+Google Research: Consistent Hashing with Bounded Loads :: https://research.google/blog/consistent-hashing-with-bounded-loads/
+Mirrokni, Thorup & Zadimoghaddam: Consistent Hashing with Bounded Loads (arXiv 2016) :: https://arxiv.org/abs/1608.01350
+Nishtala et al.: Scaling Memcache at Facebook (NSDI 2013) :: https://www.usenix.org/conference/nsdi13/technical-sessions/presentation/nishtala
+Redis Cluster specification (16,384 hash slots) :: https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/
+Envoy proxy documentation: Ring hash load balancing :: https://www.envoyproxy.io/docs/envoy/latest/intro/arch_overview/upstream/load_balancing/load_balancers

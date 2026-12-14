@@ -1,0 +1,1036 @@
+@chapter
+id: ch08
+num: 8
+title: Design a URL Shortener
+nav: URL shortener
+pages: 119–131
+summary: The classic warm-up design. You'll size a TinyURL-style service, learn what 301 and 302 really do to your traffic, compare “hash and resolve collisions” with base-62 conversion, and walk the write and read paths end to end. Four of the book's claims get corrected along the way, starting with a storage estimate that is ten times too big.
+
+@topic ch08-why | must | What a URL shortener really is | nav=What it is
+<div class="callout tip"><span class="ctitle">In one sentence</span>A URL shortener stores a long URL under a short key and answers every visit to that key with an HTTP redirect to the original address.</div>
+
+<div class="callout analogy"><span class="ctitle">Think of it like this</span>A coat check. You hand over a bulky coat and get ticket 42. The ticket is tiny because none of the coat is in it: it is a number that only means something at that cloakroom's rack. Short links work the same way. The seven characters contain nothing of the long URL; they are a claim ticket, and the service has to keep the rack for as long as anyone might come back.</div>
+
+<p>The book introduces the problem in one line: design a URL shortening service like TinyURL. Two operations make up the whole product:</p>
+<ul>
+  <li><b>Shorten</b> (the write): <code>https://www.systeminterview.com/q=chatsystem&amp;c=loggedin&amp;v=v3&amp;l=long</code> goes in, <code>https://tinyurl.com/y7keocwj</code> comes out.</li>
+  <li><b>Redirect</b> (the read): someone opens the short link and lands on the original page.</li>
+</ul>
+<p>People use short links because they fit in a text message or on a poster, and because the owner can count the clicks. Keep the second reason in mind; it returns in the 301 vs 302 debate.</p>
+
+<h4>Why it can't be compression</h4>
+<p>It is tempting to think the service “compresses” the URL. It can't. Seven characters drawn from 62 symbols give about 3.5 trillion combinations, roughly 42 bits. A 100-character URL carries hundreds of bits. No function squeezes that into 42 bits and gets it back out. So the short code has to be a <b>key into a table</b> that the service keeps: lose the table and every link is dead. That turns “design a URL shortener” into three concrete questions: how do you mint unique keys, how long must they be, and how do you look them up fast?</p>
+
+<div class="callout"><span class="ctitle">Real world: the rack has to outlive the party</span>Google deprecated goo.gl in 2018 and stopped taking new links. In 2024 it announced that the existing ones would stop responding after 25 August 2025; after feedback it narrowed that, in August 2025, to links that had shown no activity in late 2024. The episode shows what a shortener promises: every link ever issued is a small debt that stays open. That is why “high availability” and a ten-year horizon sit in the requirements.</div>
+
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“A shortener is a key-value lookup with a redirect in front. Writes are rare, reads dominate, and a link has to keep working for years. So the interesting decisions are how I mint the key, how long it is, and which redirect I send.”</div>
+
+@topic ch08-scope | must | Step 1: scope it with the interviewer | scope | nav=Scope
+<p>The question sounds small, which is exactly why it gets asked: the scoping decides whether you are building a weekend project or a multi-terabyte storage system. The book's candidate asks five questions. The dashed notes mark the branches each answer closed off; all of them are replayed with the other answer in <a href="#/ch/ch08/ch08-whatif">What if the interviewer said otherwise?</a></p>
+
+<dialogue>
+C: Can you give an example of how a URL shortener works?
+I: Say <code>https://www.systeminterview.com/q=chatsystem&amp;c=loggedin&amp;v=v3&amp;l=long</code> is the original URL. Your service creates a shorter alias, <code>https://tinyurl.com/y7keocwj</code>. If you click the alias, it redirects you to the original URL.
+C: What is the traffic volume?
+I: 100 million URLs are generated per day.
+fork: Road not taken → a small internal tool, or 100× more traffic
+C: How long is the shortened URL?
+I: As short as possible.
+fork: Road not taken → long, unguessable codes for private links
+C: What characters are allowed in the shortened URL?
+I: A combination of numbers (0–9) and characters (a–z, A–Z).
+fork: Road not taken → a case-insensitive or look-alike-free alphabet
+C: Can shortened URLs be deleted or updated?
+I: For simplicity, let us assume shortened URLs cannot be deleted or updated.
+fork: Road not taken → links can be edited, deleted or expire
+</dialogue>
+
+<h4>The three use cases the book writes down</h4>
+<ol>
+  <li><b>URL shortening:</b> given a long URL, return a much shorter URL.</li>
+  <li><b>URL redirecting:</b> given a shorter URL, redirect to the original URL.</li>
+  <li><b>High availability, scalability and fault tolerance</b> considerations.</li>
+</ol>
+
+<h4>What each answer pins down</h4>
+<table>
+  <thead><tr><th>Answer</th><th>What it decides in the design</th></tr></thead>
+  <tbody>
+    <tr><td><b>100 million new URLs per day</b></td><td>Every number in the next topic: about 1,160 writes per second, 365 billion records in ten years, and therefore the length of the code.</td></tr>
+    <tr><td><b>As short as possible</b></td><td>You look for the <i>smallest</i> code length that still covers the whole keyspace. Nothing in this answer asks for codes to be hard to guess.</td></tr>
+    <tr><td><b>0–9, a–z, A–Z</b></td><td>62 symbols, so the natural encoding is base 62, and codes are case-sensitive: <code>/abc</code> and <code>/ABC</code> are different links.</td></tr>
+    <tr><td><b>No delete, no update</b></td><td>The mapping is write-once. Rows never change, cache entries never go stale, and a “permanent” redirect is an honest description.</td></tr>
+  </tbody>
+</table>
+
+<div class="callout warn"><span class="ctitle">Questions the book's candidate never asks</span>Three more answers change the design, so ask them. <b>Can users choose their own alias?</b> <b>Do we need click analytics?</b> <b>If the same long URL is submitted twice, do we return the same short URL?</b> The book quietly assumes no, no (analytics only appears in the wrap-up) and yes (its write path checks whether the long URL already exists). The first two are replayed in the what-if topic; the third comes back in the write path.</div>
+
+@topic ch08-estimate | must | Back-of-the-envelope estimation (corrected) | nav=Estimates
+<div class="callout tip"><span class="ctitle">In one sentence</span>The traffic is modest (about 1,160 writes and 11,600 reads per second); what makes the system big is keeping 365 billion small records for ten years.</div>
+
+<div class="kv"><div><b>~1,160 / s</b><span>writes (new short URLs)</span></div><div><b>~11,600 / s</b><span>reads (redirects), at 10:1</span></div><div><b>365 billion</b><span>records after 10 years</span></div><div><b>36.5 TB</b><span>of long-URL bytes (not 365 TB)</span></div></div>
+
+<ol class="flow">
+  <li><b>Writes.</b> 100 million URLs per day ÷ 24 ÷ 3,600 = 1,157 per second, which the book rounds to <b>1,160</b>.</li>
+  <li><b>Reads.</b> Assume a read-to-write ratio of 10:1: 1,160 × 10 = <b>11,600 redirects per second</b>.</li>
+  <li><b>Records.</b> Assume the service runs for 10 years: 100 million × 365 × 10 = <b>365 billion records</b>.</li>
+  <li><b>Record size.</b> Assume the average URL is 100 characters long, so about 100 bytes.</li>
+  <li><b>Storage.</b> 365 billion × 100 bytes = 36.5 trillion bytes = <b>36.5 TB</b>.</li>
+</ol>
+{{errata:ch08-e-storage}}
+
+<calc title="URL shortener: traffic, records, storage">{"inputs":[
+ {"id":"writes","label":"New URLs per day","value":100000000},
+ {"id":"ratio","label":"Reads per write","value":10},
+ {"id":"years","label":"Years in service","value":10},
+ {"id":"size","label":"Bytes per stored URL","value":100,"hint":"the book counts only the long URL"},
+ {"id":"copies","label":"Copies kept","value":1,"hint":"try 3 for replication"}],
+ "outputs":[
+ {"id":"wps","label":"Writes per second","expr":"writes/86400","fmt":"int","show":"URLs per day ÷ 86,400"},
+ {"label":"Reads per second","expr":"wps*ratio","fmt":"int","show":"writes per second × ratio"},
+ {"id":"n","label":"Records at the end","expr":"writes*365*years","fmt":"si","show":"per day × 365 × years"},
+ {"label":"Storage","expr":"n*size*copies","fmt":"bytes","show":"records × bytes × copies"},
+ {"label":"Base-62 characters needed","expr":"ceil(ln(n)/ln(62))","fmt":"int","show":"smallest k with 62^k ≥ records"}],
+ "note":"The years go in once, inside the record count. Multiply by them a second time and you get the book's 365 TB. Unrounded, the read rate is 11,574 per second; the book's 11,600 uses the rounded 1,160."}</calc>
+
+<h4>What the numbers tell you</h4>
+<ul>
+  <li><b>Throughput is not the hard part.</b> About 12,000 requests per second in total is a load that a handful of stateless web servers and a cache can carry. Don't spend your interview on exotic write scaling.</li>
+  <li><b>Retention is.</b> 365 billion rows will not sit on one database node, so partitioning shows up in the wrap-up whichever database you pick.</li>
+  <li><b>Read-heavy means cache.</b> Ten reads per write on average, and popular links draw far more than that. This is why the read path gets a cache in the deep dive.</li>
+  <li><b>The estimate is a floor.</b> “100 bytes” counts only the long URL. A real row also holds the ID, the code, a timestamp and index entries, and you keep more than one copy. Three copies of 36.5 TB are already about 110 TB of disk, before indexes.</li>
+</ul>
+<p>The book closes the estimate with advice that matters more than any of the digits: walk through the assumptions and the calculations with your interviewer so that both of you are on the same page. Said aloud, a slip like “times 10 years, twice” gets caught in seconds.</p>
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“100 million a day is about 1,200 writes per second; at 10 reads per write, 12,000 redirects per second. Ten years of that is 365 billion records, around 36 TB at 100 bytes each. So this is a small-traffic, large-storage, read-heavy system.”</div>
+
+@topic ch08-api | must | Step 2: two API endpoints | nav=API endpoints
+<div class="callout tip"><span class="ctitle">In one sentence</span>The service needs exactly two REST-style endpoints: a <code>POST</code> that creates a short URL and a <code>GET</code> that turns a short URL into a redirect.</div>
+
+<p>Clients and servers talk through API endpoints, and the book designs them REST-style. (If REST is rusty, the book points to a tutorial; it is listed in the sources.)</p>
+<table>
+  <thead><tr><th>Use case</th><th>Endpoint</th><th>Input</th><th>Output</th></tr></thead>
+  <tbody>
+    <tr><td><b>URL shortening</b></td><td class="nw"><code>POST api/v1/data/shorten</code></td><td>One request parameter: <code>{longUrl: longURLString}</code></td><td>The <code>shortURL</code></td></tr>
+    <tr><td><b>URL redirecting</b></td><td class="nw"><code>GET api/v1/shortUrl</code></td><td>The short URL being visited</td><td>The <code>longURL</code>, for HTTP redirection</td></tr>
+  </tbody>
+</table>
+
+<h4>What that looks like on the wire</h4>
+<p>The book stops at the table. Here is one plausible concrete shape. The status codes and JSON layout are this playbook's choice, not the book's:</p>
+<pre><code>POST /api/v1/data/shorten HTTP/1.1
+Content-Type: application/json
+
+{"longUrl": "https://en.wikipedia.org/wiki/Systems_design"}
+
+HTTP/1.1 201 Created
+Content-Type: application/json
+
+{"shortUrl": "https://tinyurl.com/zn9edcu"}</code></pre>
+<pre><code>GET /zn9edcu HTTP/1.1
+Host: tinyurl.com
+
+HTTP/1.1 301 Moved Permanently
+Location: https://en.wikipedia.org/wiki/Systems_design</code></pre>
+
+<div class="callout"><span class="ctitle">Where the redirect endpoint really lives</span>The book writes the read endpoint as <code>GET api/v1/shortUrl</code>, with <code>shortUrl</code> standing for the code. Its own Figure 8-8 shows the request users actually send: <code>GET https://tinyurl.com/zn9edcu</code>. The public redirect sits at the <b>root of the short domain</b>, because every character of path prefix makes the “short” URL longer. Keep <code>/api/v1/…</code> for the management API: create now; statistics, edit and delete if the scope grows.</div>
+
+<h4>What a production API adds</h4>
+<ul>
+  <li><b>Validation.</b> Accept only well-formed <code>http</code> and <code>https</code> URLs and cap their length. HTTP itself sets no maximum; RFC 9110 only recommends that software cope with URIs of at least 8,000 octets. Pick a limit and answer <code>400</code> beyond it.</li>
+  <li><b>No loops.</b> Refuse long URLs that point back at your own short domain.</li>
+  <li><b>Who is calling.</b> Creation is the endpoint people abuse. Put an API key or login and a rate limiter in front of it (the book's first wrap-up point) and answer <code>429</code> when a client overdoes it.</li>
+  <li><b>Clear misses.</b> An unknown code gets <code>404 Not Found</code>, not a redirect to the home page.</li>
+</ul>
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Two endpoints. POST creates and returns the short URL; it is authenticated and rate limited. GET on the code answers with a redirect; it is anonymous, read-only and has to be fast, because it carries ten times the traffic.”</div>
+
+@topic ch08-redirect | must | URL redirecting: one click, two requests, and 301 vs 302 | nav=301 vs 302
+<div class="callout tip"><span class="ctitle">In one sentence</span>The shortener never serves the page: it answers with a 3xx status and a <code>Location</code> header, and the browser makes a second request to the real site.</div>
+
+<div class="callout analogy"><span class="ctitle">Think of it like this</span>A hotel concierge. You ask for the restaurant and get an address, not dinner. A 301 is the concierge saying “they moved there for good”; a 302 is “they are there for now”. Whether you bother to ask again tomorrow depends less on those words than on a second line of the answer: how long the directions stay valid.</div>
+
+<h4>What the browser sees (Figure 8-1)</h4>
+<p>The book opens a TinyURL link with the browser's developer tools. These are the lines of that capture that matter; it was taken on 10 April 2020:</p>
+<table>
+  <thead><tr><th>Field</th><th>Value in the book's capture</th><th>What it tells you</th></tr></thead>
+  <tbody>
+    <tr><td class="nw">Request URL</td><td><code>https://tinyurl.com/qtj5opu</code></td><td>The short link. The code is the path.</td></tr>
+    <tr><td class="nw">Request method</td><td><code>GET</code></td><td>An ordinary page visit.</td></tr>
+    <tr><td class="nw">Status code</td><td><code>301</code></td><td>“Moved Permanently”: a redirect, not a page.</td></tr>
+    <tr><td class="nw"><code>location</code></td><td><code>https://www.amazon.com/dp/B017V4NTFA?pLink=63eaef76-979c-4d&amp;ref=adblp13nvvxx_0_2_im</code></td><td>Where to go instead: the long URL.</td></tr>
+    <tr><td class="nw"><code>cache-control</code></td><td><code>max-age=0, no-cache, private</code></td><td>The line the book does not comment on. Hold that thought.</td></tr>
+  </tbody>
+</table>
+<p>The rest of the capture is plumbing from the CDN in front of TinyURL (<code>alt-svc</code>, <code>cf-ray</code>, <code>cf-cache-status: DYNAMIC</code>, <code>expect-ct</code>) plus <code>content-type: text/html</code>.</p>
+
+<diagram type="seq" caption="Figure 8-2 · The shortener hands out directions; the destination serves the page">
+actors: Client | tinyurl server | Amazon server
+Client -> tinyurl server: visit short URL
+tinyurl server --> Client: status code 301, location: long URL
+Client -> Amazon server: visit long URL
+</diagram>
+<p>In the book's figure the short URL is <code>https://tinyurl.com/qtj5opu</code> and the long URL is the Amazon address from the table. Two round trips, to two different servers.</p>
+
+<h4>301 or 302? The book's version</h4>
+<ul>
+  <li><b>301 Moved Permanently.</b> The short URL has “permanently” moved to the long URL. The browser caches the redirect, so later visits to the same short link skip the shortener and go straight to the long URL's server.</li>
+  <li><b>302 Found.</b> The short URL has “temporarily” moved, so later visits come back to the shortener first and are redirected again.</li>
+</ul>
+<p>From that the book derives a clean trade-off: choose <b>301 to reduce server load</b> (only the first click reaches you), choose <b>302 when analytics matter</b> (you see every click and where it came from).</p>
+
+<h4>The more exact version</h4>
+<p>That is the right instinct with a simplified mechanism. HTTP gives you two separate knobs:</p>
+<ul>
+  <li><b>The status code states the meaning.</b> 301: the move is permanent, update your references. 302: use the other address for now and keep asking the original one.</li>
+  <li><b>The caching headers decide whether the browser asks again.</b> By default a 301 is “heuristically cacheable”: a browser <i>may</i> store it and reuse it without contacting you, for as long as it sees fit. A 302 is not reused unless the response carries explicit freshness (<code>Cache-Control: max-age=…</code> or <code>Expires</code>). Either default can be overridden. A <code>301</code> with <code>Cache-Control: no-store</code> reaches your servers on every click. A <code>302</code> with <code>max-age=3600</code> does not come back for an hour.</li>
+</ul>
+<p>Now look back at Figure 8-1. TinyURL's 301 came with <code>cache-control: max-age=0, no-cache, private</code>: the browser must check with TinyURL before reusing the redirect. In the book's own example the 301 was not saving TinyURL any load. Shorteners behave the same way today (checked in December 2026):</p>
+<table>
+  <thead><tr><th>Short link</th><th>Status</th><th><code>Cache-Control</code> sent</th><th>Effect</th></tr></thead>
+  <tbody>
+    <tr><td><code>tinyurl.com/qtj5opu</code> in the book's capture, April 2020</td><td class="num">301</td><td><code>max-age=0, no-cache, private</code></td><td>Must be revalidated: every click reaches TinyURL.</td></tr>
+    <tr><td><code>tinyurl.com/y7keocwj</code>, the dialogue's example link, today</td><td class="num">301</td><td><code>no-store, no-cache, must-revalidate</code></td><td>Never stored: every click reaches TinyURL.</td></tr>
+    <tr><td><code>tinyurl.com/qtj5opu</code> today</td><td class="num">302</td><td><code>max-age=0, must-revalidate, no-cache, no-store, private</code></td><td>The same link now answers with a different status and a different target (a third-party redirect service that receives the Amazon URL as a parameter).</td></tr>
+    <tr><td>A <code>bit.ly</code> link cited in the book's Chapter 16, today</td><td class="num">301</td><td><code>private, max-age=90</code></td><td>A browser may reuse it for 90 seconds, then it asks again.</td></tr>
+    <tr><td>A <code>goo.gl</code> link cited in Chapter 16, today</td><td class="num">302</td><td><code>no-cache, no-store, max-age=0, must-revalidate</code></td><td>Never stored: every click reaches Google.</td></tr>
+  </tbody>
+</table>
+<p>The third row is the strongest evidence. Six years on, TinyURL changed where a “permanent” redirect points, and that change reaches returning visitors only because their browsers had been told not to keep the old answer.</p>
+{{errata:ch08-e-301}}
+
+<h4>So what do you choose?</h4>
+<table>
+  <thead><tr><th>You want</th><th>Send</th><th>What you give up</th></tr></thead>
+  <tbody>
+    <tr><td>Minimum load. Links never change and nobody needs analytics (the book's scope).</td><td><code>301</code> that browsers may cache: no caching header, or a long <code>max-age</code></td><td>Visibility and control. Repeat clicks from a browser that kept the redirect never reach you, and you cannot take the redirect back from that browser.</td></tr>
+    <tr><td>Every click counted. Links may be edited, expire or be taken down.</td><td><code>302</code> (or <code>301</code>) with <code>Cache-Control: no-store</code></td><td>Load: every click is a request to you, for the life of the link.</td></tr>
+    <tr><td>Most clicks counted, bursts of repeat clicks absorbed.</td><td><code>301</code> with a short <code>private, max-age</code>, like the bit.ly row</td><td>A few repeat clicks inside the window go uncounted.</td></tr>
+  </tbody>
+</table>
+<p>Why would anyone send a 301 and then forbid browsers to keep it? Because the status code also talks to crawlers. Google's documentation treats a permanent redirect as a signal that the <i>target</i> is the canonical page, the one to show in search results; a temporary redirect keeps the source page. A shortener usually wants the destination to get the credit.</p>
+<p>If you are asked about <b>307</b> and <b>308</b>: they are the temporary and the permanent redirect that forbid changing the request method, so a POST stays a POST. For a GET-only redirect service they behave like 302 and 301.</p>
+
+<h4>The lookup behind the redirect</h4>
+<p>At this level the book keeps the server side as simple as it can be: a hash table of <code>&lt;shortURL, longURL&gt;</code> pairs.</p>
+<ul>
+  <li>Get the long URL: <code>longURL = hashTable.get(shortURL)</code>.</li>
+  <li>Once you have the <code>longURL</code>, perform the URL redirect.</li>
+</ul>
+<p>The deep dive replaces the in-memory hash table with a database and a cache. The logic stays one key lookup.</p>
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“I'd treat it as two decisions. The status code says what the link means: these mappings are permanent, so 301. The caching header says how many clicks I see. With no analytics I let browsers cache and save the load. The moment analytics, editing or takedowns are in scope I send <code>no-store</code> or a short max-age, and I accept that every click becomes a request.”</div>
+
+@topic ch08-mapping | must | URL shortening at a high level: the function f(x) | nav=The mapping f(x)
+<div class="callout tip"><span class="ctitle">In one sentence</span>Shortening needs a function that turns each long URL into a short <code>hashValue</code>, the part after the slash, such that no two long URLs ever share one.</div>
+
+<p>The book assumes the short URL looks like <code>www.tinyurl.com/{hashValue}</code>. To support shortening you must find a hash function <i>f(x)</i> that maps a long URL to that <code>hashValue</code>:</p>
+<diagram caption="Figure 8-3 · A function maps the long URL to the hashValue at the end of the short URL">
+box long "longURL" @0,0
+box fx "f(x)\n~hash function" @1.5,0 accent
+box short "https://tinyurl.com/qtj5opu\n~hashValue = qtj5opu" @3.4,0
+long -> fx
+fx -> short "hash"
+</diagram>
+<p>The function must satisfy two requirements:</p>
+<ul>
+  <li>Each <code>longURL</code> must be hashed to one <code>hashValue</code>.</li>
+  <li>Each <code>hashValue</code> can be mapped back to the <code>longURL</code>.</li>
+</ul>
+
+<h4>Read the second requirement carefully</h4>
+<p>“Mapped back” does not mean running the function in reverse. A hash function throws information away; nobody recovers a 100-character URL from 7 characters. It means: given a <code>hashValue</code>, the service can find the one long URL it stands for <b>by looking it up</b> among the stored <code>&lt;shortURL, longURL&gt;</code> pairs. For that lookup to have a single answer, two different long URLs must never end up with the same <code>hashValue</code>. So the real job of <i>f(x)</i> is <b>uniqueness</b>, and “hash function” is a loose name for “whatever mints the code”.</p>
+<p>That leaves two families of answers, and the deep dive compares them:</p>
+<table>
+  <thead><tr><th>Where the code comes from</th><th>Idea</th><th>Problem to solve</th></tr></thead>
+  <tbody>
+    <tr><td><b>The content of the URL</b></td><td>Hash the long URL and keep a few characters.</td><td>Different URLs can produce the same characters: collisions.</td></tr>
+    <tr><td><b>A counter</b></td><td>Give each URL a unique number and write that number compactly.</td><td>Somebody has to hand out unique numbers across many servers.</td></tr>
+  </tbody>
+</table>
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“I need a mapping in which every code points to exactly one long URL. I can derive the code from a hash of the URL and deal with collisions, or from a unique ID and deal with ID generation. Let me size the code first, then compare the two.”</div>
+
+@topic ch08-data | must | Step 3: the data model | nav=Data model
+<div class="callout tip"><span class="ctitle">In one sentence</span>The hash table from the high-level design becomes one narrow table in a database, because 365 billion entries do not fit in memory at a sane price.</div>
+
+<p>Keeping every <code>&lt;shortURL, longURL&gt;</code> pair in an in-memory hash table is a good starting point and, as the book says, not feasible for a real system: memory is limited and expensive, and ten years of URLs come to 36.5 TB before any overhead. The better option is to store the mapping in a relational database. The book's simplified table has three columns.</p>
+<h4>Figure 8-4: the url table</h4>
+<table>
+  <thead><tr><th>Column</th><th>Key</th><th>Holds</th></tr></thead>
+  <tbody>
+    <tr><td><code>id</code></td><td>Primary key, auto increment</td><td>A unique number per row</td></tr>
+    <tr><td><code>shortURL</code></td><td></td><td>The code, for example <code>zn9edcu</code></td></tr>
+    <tr><td><code>longURL</code></td><td></td><td>The original address</td></tr>
+  </tbody>
+</table>
+
+<h4>What the simplified table needs before it works</h4>
+<p>The book calls this a simplified version. These are the pieces an interviewer will expect you to add (they are not in the book's figure):</p>
+<ul>
+  <li><b>An index for the read path.</b> Redirects look rows up by <code>shortURL</code>, not by <code>id</code>, so <code>shortURL</code> needs a unique index. That index is also what turns “this code is already taken” from a hope into a database guarantee.</li>
+  <li><b>An index for the duplicate check.</b> The write path asks “have we stored this long URL before?”. Long URLs make poor index keys: they are long and vary in size. Store a fixed-size hash of the URL in its own column, index that, and compare the full URL on a match.</li>
+  <li><b>A creation timestamp</b>, plus an owner and an expiry time the moment the scope grows.</li>
+</ul>
+<div class="callout"><span class="ctitle">A shortcut that base 62 gives you</span>If the code is the base-62 spelling of <code>id</code>, which is the approach the book ends up choosing, then <code>shortURL</code> and <code>id</code> are the same number written two ways. Decode the code from the request, fetch the row by primary key, and you need neither the <code>shortURL</code> column nor its index.</div>
+
+<h4>Relational, as the book says, or key-value?</h4>
+<p>The book picks a relational database and moves on. The workload is two point lookups (by code, and by long-URL hash) and never a join or a range scan, so a distributed key-value store fits as well and brings partitioning and replication with it. Either answer is fine if you give the reason; at 365 billion rows both end up spread over many nodes.</p>
+<div class="callout warn"><span class="ctitle">Watch the words “auto increment”</span>Figure 8-4 labels the key “auto increment”, which is a feature of a single database. Later the book generates the same <code>id</code> with a <i>distributed</i> unique ID generator. Once the table lives on many nodes only the second version can be true, so that is the one to say in the interview.</div>
+
+@topic ch08-length | must | How long does the code have to be? | nav=Code length
+<div class="callout tip"><span class="ctitle">In one sentence</span>With 62 possible characters, 7 is the smallest length whose keyspace (about 3.5 trillion) covers 365 billion URLs.</div>
+
+<p>The <code>hashValue</code> is built from <code>[0-9, a-z, A-Z]</code>: 10 + 26 + 26 = <b>62</b> possible characters. A code of length <i>n</i> can take 62<sup>n</sup> different values, so the question is: what is the smallest <i>n</i> with 62<sup>n</sup> ≥ 365 billion?</p>
+<table>
+  <thead><tr><th>n</th><th>Maximal number of URLs: 62<sup>n</sup></th><th>Used up, at 100 million new URLs per day, after</th></tr></thead>
+  <tbody>
+    <tr><td class="num">1</td><td class="num">62</td><td>0.05 seconds</td></tr>
+    <tr><td class="num">2</td><td class="num">3,844</td><td>3 seconds</td></tr>
+    <tr><td class="num">3</td><td class="num">238,328</td><td>3.4 minutes</td></tr>
+    <tr><td class="num">4</td><td class="num">14,776,336</td><td>3.5 hours</td></tr>
+    <tr><td class="num">5</td><td class="num">916,132,832</td><td>9 days</td></tr>
+    <tr><td class="num">6</td><td class="num">56,800,235,584</td><td>568 days (1.6 years)</td></tr>
+    <tr><td class="num"><b>7</b></td><td class="num"><b>3,521,614,606,208 ≈ 3.5 trillion</b></td><td><b>96 years</b></td></tr>
+  </tbody>
+</table>
+<p>The first two columns are the book's Table 8-1; the third is added here to make the jump visible. Six characters give 56.8 billion codes, gone in a year and a half. Seven give about 3.5 trillion, more than enough for 365 billion URLs, so <b>the length of the <code>hashValue</code> is 7</b>.</p>
+
+<h4>Three things worth noticing</h4>
+<ul>
+  <li><b>Each character multiplies the space by 62.</b> That is about 5.95 bits per character, so a 7-character code holds a little under 42 bits. Remember that number: it decides which ID generators can feed a 7-character code.</li>
+  <li><b>The headroom is about 10×.</b> After ten years 365 billion of 3.5 trillion codes are used: 10.4%. For codes handed out by a counter that is plenty of room. For codes picked by hashing it means one new code in ten lands on a slot that is already taken.</li>
+  <li><b>Seven is the size to plan for, not the size of every link.</b> Codes that come from a counter start at one character and grow; they only reach seven characters after the first 56.8 billion links.</li>
+</ul>
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“62 symbols. 62 to the sixth is 57 billion, too small for 365 billion. 62 to the seventh is 3.5 trillion. So seven characters, with about ten times headroom.”</div>
+
+@topic ch08-hash | must | Approach 1: hash + collision resolution | nav=Hash + collisions
+<div class="callout tip"><span class="ctitle">In one sentence</span>Run the long URL through a standard hash function, keep 7 characters of the result, and when those 7 are already taken, change the input and hash again.</div>
+<div class="callout analogy"><span class="ctitle">Think of it like this</span>A website suggesting a username from your real name. “jsmith” is taken, so it feeds a slightly altered version of your name into the same recipe and tries again. The recipe is deterministic, clashes are normal, and every attempt costs a question to the database.</div>
+
+<h4>Start with a well-known hash function</h4>
+<p>The straightforward idea is to use CRC32, MD5 or SHA-1. Here is what they produce for <code>https://en.wikipedia.org/wiki/Systems_design</code>. This is the book's Table 8-2 with a size column added; all three values check out when recomputed.</p>
+<table>
+  <thead><tr><th>Hash function</th><th>Hash value (hexadecimal)</th><th>Size</th></tr></thead>
+  <tbody>
+    <tr><td>CRC32</td><td><code>5cb54054</code></td><td>32 bits, 8 hex characters</td></tr>
+    <tr><td>MD5</td><td><code>5a62509a84df9ee03fe1230b9df8b84e</code></td><td>128 bits, 32 hex characters</td></tr>
+    <tr><td>SHA-1</td><td><code>0eeae7916c06853901d9ccbefbfcaf4de57ed85b</code></td><td>160 bits, 40 hex characters</td></tr>
+  </tbody>
+</table>
+<p>Even the shortest of them is longer than 7 characters. So how do you make it shorter?</p>
+
+<h4>Truncate, check, retry</h4>
+<p>The book's first approach: collect the first 7 characters of the hash value. Cutting a hash down means that sooner or later two different URLs share the same 7 characters: a <b>hash collision</b>. To resolve it, append a predefined string to the long URL and hash again, and repeat until the result is not in the database yet.</p>
+<p><b>Seven characters of what, though?</b> The table is printed in hexadecimal, and a hex character can take only 16 values. Seven of them give 16<sup>7</sup> ≈ 268 million codes, which 100 million URLs a day use up in under three days. To get the 3.5 trillion codes that the length calculation promised, take about 42 bits of the hash and write <i>that number</i> in base 62, so that each of the seven characters uses all 62 symbols. This also rules out CRC32, for a different reason than the book gives. It is not too long; it is too small. All of CRC32 is 32 bits, about 4.3 billion values: 43 days of URLs.</p>
+{{errata:ch08-e-hex7}}
+<diagram caption="Figure 8-5 · Hash, check the database, and on a collision retry with a predefined string appended">
+circle start "start" @0,0
+box in "input: longURL" @1.1,0
+box hash "hash function" @2.4,0
+box short "shortURL" @3.7,0
+decision exist "exists\nin DB?" @3.7,1.3
+box salt "longURL +\npredefined string" @2.0,1.3
+box save "save to DB" @3.7,2.5
+circle end "end" @3.7,3.5
+start -> in
+in -> hash
+hash -> short
+short -> exist
+exist -> salt "yes: has collision" bad
+salt -> in bend=hv bad
+exist -> save "no" ok
+save -> end
+</diagram>
+<div class="callout warn"><span class="ctitle">A duplicate is not a collision</span>Figure 8-5 asks one question, “does this shortURL exist in the DB?”, and treats every yes as a collision. There are two ways to get a yes. If the stored row holds a <i>different</i> long URL, it is a true collision: retry. If it holds the <i>same</i> long URL, somebody shortened this address before: return the existing code. Follow the figure literally and a popular URL gets a fresh code on every submission. Compare the stored long URL before you retry. And whatever you appended, store the original URL, not the altered one.</div>
+
+<h4>Collisions are routine, not rare</h4>
+<p>With 3.5 trillion possible codes it feels as if collisions should take years to show up. The birthday paradox says otherwise. Among random values from a space of size <i>N</i>, the first repeat is expected after about √(π<i>N</i>/2) draws. For <i>N</i> = 62<sup>7</sup> that is roughly <b>2.4 million URLs, about 34 minutes of traffic</b> at 1,160 writes per second. After one year about 1 new code in 100 lands on a taken slot; after ten years, 1 in 10. The retry loop is part of the normal write path, not an edge case.</p>
+
+<h4>The cost, and the Bloom filter</h4>
+<p>This method can eliminate collisions, but it pays with a database query on every request to check whether the short URL already exists. The book's remedy is a <b>Bloom filter</b>: a space-efficient probabilistic technique for testing whether an element is a member of a set. It answers either “definitely not in the set” or “possibly in the set”; false positives happen, false negatives do not. Put every issued code into the filter and most new codes get a “definitely not” straight from memory, with no database read. Only a “possibly” needs the real lookup. (<a href="#/ch/ch06">Chapter 6</a> has a Bloom filter you can play with.)</p>
+<p>The book stops there. Two things to add if the interviewer pushes:</p>
+<ul>
+  <li><b>It is not small.</b> About 9.6 bits per element buys a 1% false-positive rate. For 365 billion codes that is around 440 GB of filter, so it has to be partitioned and shared like the data itself.</li>
+  <li><b>It is not the safety net.</b> Two requests can pass the filter in the same instant with the same new code. Only a unique index on the code column stops the second insert. With that index in place the simplest correct loop is: try the insert, and treat a “duplicate key” error as the collision signal.</li>
+</ul>
+
+<proscons>
++ Fixed code length: always 7 characters.
++ No unique ID generator to build and operate.
++ The next code cannot be worked out from the previous one.
++ The same long URL hashes to the same code, so the existence check doubles as the duplicate check.
+- Collisions are possible and must be resolved, with extra reads and sometimes several attempts.
+- Every write needs an existence check: the database, or a very large Bloom filter plus the database.
+- The fuller the keyspace, the more retries: 1 in 10 first attempts fails by year ten.
+</proscons>
+
+@topic ch08-base62 | must | Approach 2: base-62 conversion | nav=Base 62
+<div class="callout tip"><span class="ctitle">In one sentence</span>Give every new URL a unique number, then write that number in base 62: its digits are the short code.</div>
+<div class="callout analogy"><span class="ctitle">Think of it like this</span>A car odometer whose wheels carry 62 symbols instead of 10. It still counts 0, 1, 2 and so on, but each wheel takes 62 clicks to roll over, so the same mileage needs far fewer wheels. The number has not changed; only the way it is written got shorter.</div>
+
+<p>Base conversion turns a number into its representation in another number system. Base 62 is the natural choice because the <code>hashValue</code> may use 62 characters. Each digit value gets one character:</p>
+<table>
+  <thead><tr><th>Digit value</th><th>0 … 9</th><th>10 … 35</th><th>36 … 61</th></tr></thead>
+  <tbody><tr><td>Character</td><td><code>0</code> … <code>9</code></td><td><code>a</code> … <code>z</code></td><td><code>A</code> … <code>Z</code></td></tr></tbody>
+</table>
+<p>So <code>a</code> stands for 10 and <code>Z</code> stands for 61.</p>
+
+<h4>Tiny example: 11157 in base 62</h4>
+<p>Divide by 62 again and again and note the remainders. This is the book's Figure 8-6 as a table:</p>
+<table>
+  <thead><tr><th>Divide</th><th>Quotient</th><th>Remainder</th><th>Representation in base 62</th></tr></thead>
+  <tbody>
+    <tr><td class="num">11157 ÷ 62</td><td class="num">179</td><td class="num">59</td><td><code>X</code></td></tr>
+    <tr><td class="num">179 ÷ 62</td><td class="num">2</td><td class="num">55</td><td><code>T</code></td></tr>
+    <tr><td class="num">2 ÷ 62</td><td class="num">0</td><td class="num">2</td><td><code>2</code></td></tr>
+  </tbody>
+</table>
+<p>Read the remainders from the last one up: 2, 55, 59, which spells <code>2TX</code>. As a check, 2 × 62<sup>2</sup> + 55 × 62<sup>1</sup> + 59 × 62<sup>0</sup> = 7,688 + 3,410 + 59 = 11,157. The short URL is <code>https://tinyurl.com/2TX</code>.</p>
+
+<widget name="base62"/>
+
+<h4>In code</h4>
+<pre><code>ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+def encode(n):                  # 11157 -&gt; "2TX"
+    code = ""
+    while n &gt; 0:
+        n, r = divmod(n, 62)
+        code = ALPHABET[r] + code
+    return code or "0"
+
+def decode(code):               # "2TX" -&gt; 11157
+    n = 0
+    for ch in code:
+        n = n * 62 + ALPHABET.index(ch)
+    return n</code></pre>
+
+<h4>What you get</h4>
+<ul>
+  <li><b>No collisions, by construction.</b> Two different numbers never share a base-62 spelling. If the IDs are unique, the codes are unique, and nothing has to be checked.</li>
+  <li><b>The length follows the ID.</b> IDs below 62 take one character, IDs below 3,844 take two, and so on up to seven characters for IDs below 3.5 trillion.</li>
+  <li><b>It runs both ways.</b> Decoding returns the ID. That is the primary-key shortcut from the data model.</li>
+  <li><b>The next code is predictable</b> when IDs go up by one. The book flags this as a security concern, and the what-if topic shows why.</li>
+</ul>
+<div class="callout"><span class="ctitle">Real world</span>Flickr builds its photo short links exactly this way. Every photo has the short URL <code>https://flic.kr/p/{base58-photo-id}</code>: the photo's numeric ID written in base 58, an alphabet that leaves out the look-alike characters <code>0</code>, <code>O</code>, <code>I</code> and <code>l</code>. No lookup table is involved, because the ID already exists.</div>
+
+<proscons>
++ Collisions are impossible while the IDs are unique: no existence check, no retries.
++ The write path is one ID, one conversion, one insert.
++ Codes start short and grow only as the ID grows.
++ Decoding returns the ID, so the code needs no column or index of its own.
+- It depends on a unique ID generator: one more component to run.
+- The code is as long as the ID is large. A 64-bit ID gives 11 characters, not 7.
+- With IDs that go up by one, the next code is easy to work out, which can be a security concern.
+</proscons>
+
+@topic ch08-compare | must | Head to head: hashing vs base 62 | nav=Hash vs base 62
+<p>The book sets the two approaches side by side in Table 8-3. Here it is with the criterion spelled out in the first column:</p>
+<table>
+  <thead><tr><th></th><th>Hash + collision resolution</th><th>Base-62 conversion</th></tr></thead>
+  <tbody>
+    <tr><td><b>Length of the short URL</b></td><td>Fixed.</td><td>Not fixed. It grows as the ID grows.</td></tr>
+    <tr><td><b>Unique ID generator</b></td><td>Not needed.</td><td>Required.</td></tr>
+    <tr><td><b>Collisions</b></td><td>Possible; they must be resolved.</td><td>Impossible, because every ID is unique.</td></tr>
+    <tr><td><b>Guessing the next short URL</b></td><td>Not possible: the code does not depend on an ID.</td><td>Easy if the ID goes up by 1 for each new entry. This can be a security concern.</td></tr>
+  </tbody>
+</table>
+
+<h4>Reading the four rows like an engineer</h4>
+<ul>
+  <li><b>Length.</b> “Not fixed” is harmless, even pleasant: early links are shorter. The catch is in the second sentence. The code is as long as the ID is big, so your choice of ID generator decides whether you get 7 characters or 11.</li>
+  <li><b>ID generator.</b> One more component to build and keep alive. In exchange the write path makes no “is it taken?” round trips.</li>
+  <li><b>Collisions.</b> Hashing pays a check on every write and a retry on some. Base 62 pays nothing, ever.</li>
+  <li><b>Predictability.</b> Decode a code, add one, encode: that is the next customer's link. Fine for public marketing links, dangerous when the link is the only thing protecting a document.</li>
+</ul>
+<p>The book's verdict: <b>base-62 conversion is used in the design</b>, because it keeps the shortening flow logically simple.</p>
+
+<h4>Two options the book does not list</h4>
+<ul>
+  <li><b>Random codes.</b> Draw 7 or more random base-62 characters, insert, and retry if the unique index complains. The collision arithmetic is the same as for hashing, there is no ID generator, and there is nothing to enumerate.</li>
+  <li><b>A pre-generated key pool.</b> A background job fills a table with unused codes and application servers take them in batches. Collisions are paid for offline; the write path only pops a key. Interview folklore calls this a key generation service.</li>
+</ul>
+<p>Both appear in the comparison table at the end of the chapter.</p>
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“For a public shortener I'd take base 62 over a dense counter: no collisions and a single write. Its weakness is that codes can be enumerated. If links guard private content I'd switch to long random codes and pay for a uniqueness check instead.”</div>
+
+@topic ch08-shorten-flow | must | URL shortening deep dive: the write path | nav=Write path
+<div class="callout tip"><span class="ctitle">In one sentence</span>Check whether the long URL is already stored; if it is not, get a new unique ID, write it in base 62, and save the row.</div>
+<p>The book wants this flow to be logically simple and functional, and uses base-62 conversion to get there:</p>
+<diagram caption="Figure 8-7 · The URL shortening flow with base-62 conversion">
+box in "1. input: longURL" @0,0
+decision q "2. longURL\nin DB?" @1.7,0
+box ret "3. return shortURL" @3.4,0 ok
+box gen "4. generate a new ID" @1.7,1.3
+box conv "5. convert ID to shortURL" @1.7,2.3
+db save "6. save ID, shortURL,\nlongURL in DB" @1.7,3.4
+in -> q
+q -> ret "yes" ok
+q -> gen "no"
+gen -> conv
+conv -> save
+</diagram>
+<ol class="flow">
+  <li>The <code>longURL</code> is the input.</li>
+  <li>The system checks whether the <code>longURL</code> is in the database.</li>
+  <li>If it is, the URL was shortened before: fetch its <code>shortURL</code> from the database and return it to the client.</li>
+  <li>If it is not, the URL is new. The unique ID generator produces a new unique ID, which becomes the primary key.</li>
+  <li>Convert the ID to a <code>shortURL</code> with base-62 conversion.</li>
+  <li>Create a new database row with the ID, the <code>shortURL</code> and the <code>longURL</code>.</li>
+</ol>
+
+<h4>Tiny example</h4>
+<p>The input is <code>https://en.wikipedia.org/wiki/Systems_design</code>. The unique ID generator returns <b>2009215674938</b>. Base-62 conversion turns that ID into <code>zn9edcu</code>. The row that gets saved is the book's Table 8-4:</p>
+<table>
+  <thead><tr><th>id</th><th>shortURL</th><th>longURL</th></tr></thead>
+  <tbody><tr><td class="num">2009215674938</td><td><code>zn9edcu</code></td><td><code>https://en.wikipedia.org/wiki/Systems_design</code></td></tr></tbody>
+</table>
+<p>The conversion is correct. Notice the size of that ID: about 2 trillion, comfortably below the 3.5 trillion that 7 characters can hold. That detail matters in a moment.</p>
+
+<h4>The distributed unique ID generator</h4>
+<p>Its job is to produce globally unique IDs, which then become short URLs. In a highly distributed environment that is a challenge of its own, and the book sends you back to <a href="#/ch/ch07">Chapter 7</a> for the solutions. But not every generator from that chapter can feed a 7-character code:</p>
+<table>
+  <thead><tr><th>ID source</th><th>How large the IDs get</th><th>Length in base 62</th><th>Seven characters?</th></tr></thead>
+  <tbody>
+    <tr><td>A counter that starts at 1: database auto-increment, ticket server, leased ranges</td><td>365 billion after 10 years</td><td>Grows from 1 to 7</td><td>Yes, up to ID 3.5 trillion</td></tr>
+    <tr><td>A Snowflake-style 64-bit ID, the design Chapter 7 settles on</td><td>Passes 62<sup>9</sup> within six weeks of its epoch and 62<sup>10</sup> after about six years; at most 2<sup>63</sup> − 1 ≈ 9.2 × 10<sup>18</sup></td><td>10 to 11; the largest is <code>aZl8N0y58M7</code></td><td>No</td></tr>
+    <tr><td>A UUID, 128 bits</td><td>Up to 2<sup>128</sup> ≈ 3.4 × 10<sup>38</sup></td><td>22</td><td>No</td></tr>
+  </tbody>
+</table>
+{{errata:ch08-e-snowflake}}
+
+<h4>What to use instead: a compact counter</h4>
+<p>To stay at 7 characters the IDs must stay below 62<sup>7</sup>, so they have to be dense: 1, 2, 3 and so on, not timestamps with machine bits attached. Two standard ways to hand out dense numbers from many servers (assembled here from Chapter 7's parts; the book does not spell this out):</p>
+<ul>
+  <li><b>Ticket servers.</b> A small dedicated database whose only job is an auto-increment counter. Flickr ran two of them, one issuing odd and one issuing even numbers, so that neither is a single point of failure.</li>
+  <li><b>Leased ranges.</b> Each application server asks a central counter for a block, say the next 100,000 IDs, and then assigns from memory. That is one round trip per 100,000 writes, with no single machine on the hot path. A server that crashes loses the rest of its block; with ten times headroom in the keyspace, the gaps cost nothing.</li>
+</ul>
+
+<h4>The step that is more expensive than it looks</h4>
+<p>Step 2, “is this long URL already in the database?”, is a read before every write, and it needs the long-URL hash index from the data model. It also has a race: two requests carrying the same new URL can both see “not found” and both create a row. Either accept the rare duplicate, or put a unique constraint on the long-URL hash and hand the winner's code to the loser.</p>
+<p>Whether to deduplicate at all is a product decision that the book makes silently. One shared code per long URL saves rows. Separate codes per user are what make per-customer click counts, editing and deletion possible. Bitly's public API reference, for instance, lists both a <code>200</code> and a <code>201</code> response for its shorten call, and a <code>force_new_link</code> flag, which suggests that its default is to hand back the existing link when the same account shortens the same URL again.</p>
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Write path: look the long URL up by its hash; if it exists, return the code. Otherwise take the next ID from a range my server has leased, base-62 encode it, insert the row. The IDs are dense on purpose: that is what keeps the code at seven characters.”</div>
+
+@topic ch08-redirect-flow | must | URL redirecting deep dive: the read path | nav=Read path
+<div class="callout tip"><span class="ctitle">In one sentence</span>Look the code up in a cache first and in the database second, then answer with a redirect; reads outnumber writes ten to one, so the cache does most of the work.</div>
+<diagram caption="Figure 8-8 · URL redirecting: cache first, database on a miss">
+user u "User" @0,0
+lb lb "Load balancer" @2.3,0
+servers web "Web servers" @3.8,0
+cache c "Cache" @3.2,1.5
+db d "Database" @4.4,1.5
+u -> lb "1 · GET https://tinyurl.com/zn9edcu" shift=-12 loff=0,-11
+lb -> u "5 · return long URL\n~https://en.wikipedia.org/wiki/Systems_design" shift=-12 loff=0,17
+lb -> web "2"
+web -> c "3" from=s-20 to=n
+web -> d "4" from=s+20 to=n
+</diagram>
+<ol class="flow">
+  <li>A user clicks a short URL: <code>https://tinyurl.com/zn9edcu</code>.</li>
+  <li>The load balancer forwards the request to the web servers.</li>
+  <li>If the <code>shortURL</code> is already in the cache, the <code>longURL</code> is returned directly.</li>
+  <li>If it is not in the cache, the web server fetches the <code>longURL</code> from the database. If it is not in the database either, the user most likely entered an invalid short URL.</li>
+  <li>The <code>longURL</code> is returned to the user.</li>
+</ol>
+
+<h4>Filling in the gaps</h4>
+<ul>
+  <li><b>Step 5 is a redirect.</b> “Returned to the user” means a 301 or 302 response with the long URL in the <code>Location</code> header, as decided in the redirect topic.</li>
+  <li><b>The pattern is cache-aside.</b> The web server checks the cache; on a miss it reads the database and writes the result into the cache for the next request. The book's figure draws the two lookups. Say the fill step out loud.</li>
+  <li><b>Nothing ever goes stale.</b> In this scope a mapping is never updated or deleted, so a cached entry stays correct forever. There is no invalidation logic; you only evict the least recently used entries to bound memory.</li>
+  <li><b>Invalid codes need an answer too.</b> Return <code>404 Not Found</code>, and remember the miss for a short time. Otherwise a script that walks through random codes turns every request into a database query.</li>
+</ul>
+
+<h4>How big is that cache?</h4>
+<p>The book does not size it. A common rule of thumb: a small share of the links draws most of the clicks, so cache the hottest 20% of a day's traffic. 11,600 redirects per second is about 1 billion per day. 20% of that is 200 million entries, and at roughly 100 bytes each that is <b>about 20 GB</b>: one cache node's worth of memory, which you would still replicate.</p>
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Read path: load balancer, stateless web server, cache lookup by code, database on a miss, then a redirect. The data is immutable, so the cache needs eviction but no invalidation. Unknown codes get a 404, and I cache those misses briefly so that scanners can't hammer the database.”</div>
+
+@topic ch08-whatif | must | What if the interviewer said otherwise? | whatif | nav=What if…?
+<p>The scoping Q&amp;A closed four doors, and the book's design walks past two more without asking (custom aliases and analytics). A good interviewer reopens them: “and what if links <i>could</i> be deleted?” Here is each branch replayed with the other answer.</p>
+
+<whatif title="What if… links could be edited, deleted or made to expire?" taken="For simplicity, shortened URLs cannot be deleted or updated." other="Owners can change the destination, delete a link, or set an expiry date.">
+<h5>How the design changes</h5>
+<ul>
+  <li><b>Links get owners.</b> “Who may edit this?” needs accounts or API keys, an <code>owner_id</code> on the row, and authentication on every management call. The create-only API grows <code>PATCH</code> and <code>DELETE</code>.</li>
+  <li><b>The row gets state.</b> Add <code>expires_at</code> and a deleted marker. The redirect checks them and answers <code>404</code>, or <code>410 Gone</code> when the link is known to be removed for good. A background job deletes expired rows in small batches, or the store's native TTL does.</li>
+  <li><b>The cache can now be wrong.</b> Write-once data never went stale. Now an edit or a delete has to remove the cache entry, entries need a TTL as a backstop, and no entry may outlive its link's expiry.</li>
+  <li><b>Browsers must not remember.</b> A redirect that a browser has cached cannot be edited or revoked. Send <code>Cache-Control: no-store</code> or a very short <code>max-age</code>. A cacheable 301 turns from an optimisation into a bug.</li>
+  <li><b>Never recycle a code.</b> A deleted code that is issued again sends old emails, printed flyers and QR codes to a stranger's destination. Keep a tombstone row instead, which also means that expiry does not buy you a shorter code.</li>
+</ul>
+<h5>Choose it or avoid it?</h5>
+<p>Editable, expiring links are what link-management products are built around; Bitly's API, for example, accepts an <code>expiration_at</code> when a link is created. Choose it when links are campaign assets or when you must be able to take abusive links down. Keep links immutable when permanence is the product, as with links printed in books and papers. Even then you want an internal “disable” switch for malicious destinations.</p>
+</whatif>
+
+<whatif title="What if… users could choose their own alias?" taken="Nothing. The question is never asked, and the service generates every code itself." other="Users may pick a custom alias such as /summer-sale.">
+<h5>How the design changes</h5>
+<ul>
+  <li><b>The API takes an optional alias.</b> Claiming it is an insert guarded by the unique index: the first writer wins and everyone else gets <code>409 Conflict</code>. Never “check, then insert”; that is the race condition again.</li>
+  <li><b>Two namespaces must not collide.</b> A user could claim <code>zn9edcu</code>, or a string the counter will reach next year. Keep them apart. For example, generated codes are at most 7 base-62 characters, while custom aliases must be longer or contain a character outside that alphabet, such as a hyphen. Or keep aliases in their own table that the redirect checks first.</li>
+  <li><b>The base-62 shortcut is gone for aliases.</b> <code>summer-sale</code> does not decode to an ID, so aliases need a stored code column and its index after all.</li>
+  <li><b>Validation becomes a product surface.</b> Allowed characters (letters, digits and <code>- . _ ~</code> are the ones RFC 3986 calls unreserved, safe anywhere in a URL), length limits, reserved words (<code>api</code>, <code>login</code>, <code>admin</code>), offensive words, other people's brand names. Decide the case rules too: people will type <code>/Summer-Sale</code>.</li>
+</ul>
+<h5>What it costs you</h5>
+<p>Squatting and impersonation. Good names are scarce, so custom aliases are normally tied to an account, rate limited, and often a paid feature. And uniqueness is back to a database round trip per attempt.</p>
+<h5>Choose it or avoid it?</h5>
+<p>Choose it when links are read aloud, printed, or part of a brand. Avoid letting anonymous users claim names: a shortener on which anyone can register <code>/paypal-login</code> is a phishing kit.</p>
+</whatif>
+
+<whatif title="What if… click analytics were a core requirement?" taken="Nothing about analytics. It only shows up as a wrap-up talking point, and the design redirects with a 301." other="Report clicks per link by time, country, referrer and device.">
+<h5>How the design changes</h5>
+<ul>
+  <li><b>Every click must reach you.</b> Stop browsers from caching the redirect: a 302, or a 301, with <code>Cache-Control: no-store</code>. This is the book's “302 if analytics is important”, stated precisely.</li>
+  <li><b>The read path gains a side effect, and it must be asynchronous.</b> The web server drops a click event (code, timestamp, IP address, <code>User-Agent</code>, <code>Referer</code>) on a message queue and returns the redirect at once. A stream or batch job turns the events into counters per link by hour, country and device in an analytics store. A slow analytics pipeline must never slow down a redirect.</li>
+  <li><b>The event log dwarfs the product.</b> New links add about 10 GB a day (100 million × 100 bytes). Clicks add about 1 billion events a day; at, say, 200 bytes each that is 200 GB a day, twenty times more. Plan retention and roll-ups for the events from day one.</li>
+  <li><b>Deduplication goes away.</b> If two customers share one code for the same long URL, their statistics are mixed. Analytics pushes you to one code per creator.</li>
+</ul>
+<diagram caption="Click analytics: the redirect returns at once, the event travels separately (not a figure from the book)">
+user u "User" @0,0
+servers web "Web servers" @1.8,0
+queue q "Message queue\n~click events" @3.7,0
+workers agg "Aggregation\n~stream or batch" @3.7,1.3
+db olap "Analytics store\n~clicks per link, hour, country" @1.8,1.3
+u <-> web "GET /code, 302"
+web --> q "async"
+q -> agg
+agg -> olap
+</diagram>
+<h5>What it costs you</h5>
+<ul>
+  <li><b>Load:</b> 100% of clicks hit your servers, for the life of every link.</li>
+  <li><b>Accuracy work:</b> bots and link-preview fetchers click too, so raw counts overstate humans.</li>
+  <li><b>Privacy:</b> IP addresses and referrers are personal data in many jurisdictions. Aggregate early and keep raw events only briefly.</li>
+</ul>
+<h5>Choose it or avoid it?</h5>
+<p>For a commercial shortener analytics <i>is</i> the product, so this is the default in practice. Skip it for an internal tool or a pure convenience service, where a cacheable 301 and no event pipeline is the cheaper and simpler system.</p>
+</whatif>
+
+<whatif title="What if… a link had to be impossible to guess?" taken="As short as possible. (The chosen design encodes sequential IDs, which the book itself calls a security concern.)" other="Links protect private content. Nobody should be able to find one by guessing.">
+<h5>How the design changes</h5>
+<ul>
+  <li><b>Sequential codes are out.</b> Decode a code, add 1, encode: that is somebody else's link. An attacker can walk the whole table in order.</li>
+  <li><b>Seven random characters are not enough either.</b> After ten years 365 billion of the 3.5 trillion possible codes are live. One random guess in ten hits a real link, however the codes were chosen.</li>
+  <li><b>Sparsity is the defence.</b> Draw the code from a cryptographically secure random source and make it long enough that live codes are a vanishing share of the space. With 11 characters a guess succeeds about 7 times in a billion. With 22 characters, roughly 130 bits, guessing is hopeless. Insert under the unique index and retry on the rare clash.</li>
+  <li><b>Scrambling hides order, not density.</b> You can keep the counter and pass it through a keyed permutation so that neighbouring IDs look unrelated. That stops enumeration and hides your volume, but 10% of all 7-character codes are still live. Libraries such as Sqids (formerly Hashids) claim even less: their own site says they are not an encryption library and not good for sensitive data.</li>
+</ul>
+<h5>Why this is not paranoia</h5>
+<p>In 2016 Georgiev and Shmatikov showed that the 5- and 6-character tokens in short links issued by cloud services could be scanned by brute force. They found privately shared OneDrive documents (7% of the exposed accounts were even writable by anyone) and shared Google Maps directions from which home addresses and sensitive destinations could be inferred.</p>
+<h5>Choose it or avoid it?</h5>
+<p>“As short as possible” and “impossible to guess” pull in opposite directions; the product has to pick. For public marketing links, short and enumerable is fine. For anything that grants access (shared documents, invitations, password resets) use long random tokens, and better still, do not let the link be the only access control.</p>
+</whatif>
+
+<whatif title="What if… the allowed characters were different?" taken="A combination of numbers (0–9) and characters (a–z, A–Z): 62 symbols." other="Case-insensitive codes, no look-alike characters, or any URL-safe character.">
+<h5>How the design changes</h5>
+<p>Only the base changes; the method stays. What moves is the length needed for 365 billion URLs:</p>
+<table>
+  <thead><tr><th>Alphabet</th><th>Symbols</th><th>Characters needed</th><th>Why you'd pick it</th></tr></thead>
+  <tbody>
+    <tr><td>Digits only</td><td class="num">10</td><td class="num">12</td><td>Codes typed on a keypad or read over the phone.</td></tr>
+    <tr><td>Crockford's Base32</td><td class="num">32</td><td class="num">8</td><td>Case-insensitive, and leaves out <code>I</code>, <code>L</code>, <code>O</code> and <code>U</code>.</td></tr>
+    <tr><td>Digits and lower-case letters</td><td class="num">36</td><td class="num">8</td><td>Case-insensitive: easy to say and to type.</td></tr>
+    <tr><td>Base58</td><td class="num">58</td><td class="num">7</td><td>Both cases, minus the look-alikes <code>0</code>, <code>O</code>, <code>I</code> and <code>l</code>.</td></tr>
+    <tr><td><b>Base 62 (the book)</b></td><td class="num">62</td><td class="num">7</td><td>The largest purely alphanumeric set.</td></tr>
+    <tr><td>Base64url, which adds <code>-</code> and <code>_</code></td><td class="num">64</td><td class="num">7</td><td>Maps cleanly onto bits: 6 per character.</td></tr>
+  </tbody>
+</table>
+<ul>
+  <li><b>The alphabet barely matters; the exponent does.</b> Dropping from 62 symbols to 36 costs one character. Going up to 64 saves none.</li>
+  <li><b>Case-insensitive is kinder to humans.</b> Software treats URL paths as case-sensitive; people reading a link aloud do not. The book's own TinyURL examples (<code>y7keocwj</code>, <code>qtj5opu</code>) happen to use only lower-case letters and digits.</li>
+  <li><b>Letters spell words.</b> Any alphabet with vowels will sooner or later produce an offensive code. Crockford's Base32 leaves out <code>U</code> for exactly that reason; other systems skip flagged IDs.</li>
+  <li><b>Non-ASCII characters are a trap.</b> An emoji code looks short on screen, but each emoji travels as nine to twelve characters once it is percent-encoded, is hard to type, and invites look-alike spoofing.</li>
+</ul>
+<h5>Choose it or avoid it?</h5>
+<p>Use base 62 when links are clicked or pasted. Pay the one extra character for a case-insensitive, look-alike-free alphabet when people will read, speak or retype the code: print, radio, support calls.</p>
+</whatif>
+
+<whatif title="What if… the traffic were 100× bigger, or 1,000× smaller?" taken="100 million URLs are generated per day." other="10 billion per day. Or 100,000 per day for an internal tool.">
+<h5>At 100×: 10 billion new URLs per day</h5>
+<ul>
+  <li><b>Numbers first.</b> About 116,000 writes and 1.16 million reads per second. 36.5 trillion records in ten years, more than 62<sup>7</sup>, so the code grows to <b>8 characters</b> (62<sup>8</sup> ≈ 218 trillion). Raw storage is about 3.65 PB.</li>
+  <li><b>ID generation must be decentralised.</b> No call to a central counter per write; leased ranges or per-shard counters become mandatory.</li>
+  <li><b>The duplicate check goes.</b> A read before each of 116,000 writes per second, against an index over trillions of rows, is the first thing to cut.</li>
+  <li><b>Reads move outward.</b> A cache cluster instead of a node, replicas in several regions, and the hottest links answered at the edge.</li>
+</ul>
+<h5>At one thousandth: 100,000 new URLs per day</h5>
+<ul>
+  <li><b>Numbers first.</b> About 1 write and 12 reads per second. 365 million rows and 36.5 GB after ten years. Five characters are enough (62<sup>5</sup> ≈ 916 million).</li>
+  <li><b>One database is the whole backend.</b> Its auto-increment key <i>is</i> the ID generator, base 62 runs in the application, and one replica covers availability. No cache tier, no ID service, no sharding.</li>
+</ul>
+<h5>Choose it or avoid it?</h5>
+<p>Let the estimate pick the architecture. “At 12 requests per second I'd run one database with a replica, and here is the number that would make me add a cache” is a stronger answer than drawing every box you know.</p>
+</whatif>
+
+@topic ch08-wrap | good | Step 4: wrap-up talking points | wrap | nav=Wrap-up
+<p>The chapter covered the API design, the data model, the hash function, URL shortening and URL redirecting. If there is time left at the end of the interview, the book lists five more talking points. Each is one sentence in the book; the second sentence of each bullet is what to add.</p>
+<ul>
+  <li><b>Rate limiter.</b> A potential security problem is malicious users sending an overwhelmingly large number of URL shortening requests; a rate limiter filters requests by IP address or other rules (<a href="#/ch/ch04">Chapter 4</a>). Add: limit creation per account as well as per IP, and limit clients that generate many 404s on the read side, because that pattern is someone scanning your codes.</li>
+  <li><b>Web server scaling.</b> The web tier is stateless, so it scales by adding or removing web servers. Add: this works because neither path keeps anything in the server's memory that another server lacks, apart from a leased ID range, which is disposable.</li>
+  <li><b>Database scaling.</b> Database replication and sharding are the common techniques. Add: shard by the short code (or its numeric ID), since that is the key every redirect arrives with; the duplicate check by long URL then needs its own index.</li>
+  <li><b>Analytics.</b> Data matters more and more for business success; an analytics solution could answer questions such as how many people click a link and when they click it. Add: that requirement reaches back into the redirect (no browser caching) and adds an asynchronous click stream, as replayed in the what-if topic.</li>
+  <li><b>Availability, consistency and reliability.</b> These concepts are at the core of any large system's success; the book refers you to <a href="#/ch/ch01">Chapter 1</a>. Add: for a shortener the read path is the one that must never go down. Replicate across zones, let redirects be served from replicas, and accept eventual consistency everywhere except for a link that was created a second ago.</li>
+</ul>
+
+<diagram caption="The whole design on one page: Figures 8-7 and 8-8 plus the wrap-up points (assembled here; not a figure from the book)">
+user u "Clients" @0,1.4
+lb edge "Load balancer\n~plus rate limiter" @1.5,1.4
+servers web "Web servers\n~stateless" @3.1,1.4
+box idgen "Unique ID generator\n~dense IDs, leased in ranges" @3.1,0
+cache c "Cache\n~code to long URL" @4.9,0.6
+db d "Database\n~sharded and replicated" @4.9,2.2
+queue q "Click events\n~to analytics" @3.1,2.8
+u -> edge
+edge -> web
+web -> idgen "new links"
+web <-> c "lookups" lpos=0.55
+web <-> d "misses, writes" lpos=0.55
+web --> q "optional"
+</diagram>
+
+<div class="callout say"><span class="ctitle">🎙 The 30-second summary</span>“Two endpoints: POST to shorten, GET on the code to redirect. 100 million new links a day is 365 billion in ten years, about 36 TB, read-heavy. Codes are 7 base-62 characters: the base-62 spelling of a dense unique ID taken from leased ranges, so there are no collisions. Rows live in a sharded, replicated store; reads go to the cache first and to the database on a miss, and unknown codes get a 404. I send a 301 and use <code>Cache-Control</code> to decide how many clicks I see. Creation sits behind a rate limiter, the web tier is stateless, and analytics hangs off an asynchronous click stream.”</div>
+
+@compare Five ways to mint the short code
+Approach | Code length | Shared state on the write path | Collisions | Can outsiders guess codes? | Reach for it when
+<b>Hash + collision resolution</b> (book) | Fixed: 7 | An “is it taken?” check on every write: the database, or a Bloom filter plus the database | Routine: 1 in 10 first attempts by year ten | No pattern to follow, but 10% of all codes are live | The same URL should map to the same code and you want no ID service
+<b>Base 62 of a dense counter ID</b> (the book's choice) | Grows from 1 to 7 | A unique ID generator that hands out consecutive numbers | None | Yes: decode, add 1, encode | Public links at scale, with the simplest write path
+<b>Base 62 of a 64-bit Snowflake ID</b> | 10 to 11 | None beyond a machine ID | None | Hard to hit by chance, but the code reveals when it was created | You already run Snowflake and length does not matter
+<b>Random code + unique index</b> (not in the book) | Your choice; 11 or more for private links | The unique index on the code | Same arithmetic as hashing | No, if drawn from a secure random source and long enough | Links that guard private content
+<b>Pre-generated key pool</b> (not in the book) | Fixed: 7 | A table of unused keys, handed out in batches | Paid for offline | Depends on how the keys were generated | You want a write path with no retries and no arithmetic
+
+@drill ch08-d1 | Redo the book's estimate, and catch the slip
+<p>The interviewer gives you one number: <b>100 million</b> new short URLs per day. Assume <b>10 reads per write</b>, <b>10 years</b> of operation and <b>100 bytes</b> per URL. Work out writes per second, reads per second, total records and storage. Then explain why the book's storage figure of 365 TB cannot be right.</p>
+@step
+<p><b>Writes per second.</b> A day has 86,400 seconds, close to 100,000. So 100 million a day is roughly 1,000 per second; exactly, 100,000,000 ÷ 86,400 = 1,157. Round to <b>1,160</b>.</p>
+@step
+<p><b>Reads per second.</b> 10 × 1,160 = <b>11,600</b>.</p>
+@step
+<p><b>Records.</b> 100 million × 365 = 36.5 billion per year. Times 10 years = <b>365 billion</b>.</p>
+@step
+<p><b>Storage.</b> 365 billion × 100 bytes = 36,500 billion bytes = <b>36.5 TB</b>. Cross-check by the day: 100 million × 100 bytes = 10 GB per day, times 3,650 days = 36,500 GB. Same answer.</p>
+@step
+<p><b>The slip.</b> The book writes “365 billion × 100 bytes × 10 years”. But the 365 billion already contains the ten years. Multiply by 10 again and you get 365 TB, ten times too much.</p>
+@answer
+<p><b>About 1,160 writes/s, 11,600 reads/s, 365 billion records, 36.5 TB.</b> The lesson is about units: “records × bytes per record” leaves no room for a second “× years”. The per-day cross-check (10 GB a day) is the fastest way to catch that kind of slip, and the kind of thing interviewers like to see you do unprompted.</p>
+
+@drill ch08-d2 | Pick the code length, then change the alphabet
+<p>You need codes for <b>365 billion</b> URLs. (a) How many characters with the book's 62-symbol alphabet? (b) How many if codes must be case-insensitive: digits and lower-case letters, 36 symbols? (c) How long does each keyspace last at 100 million new URLs a day?</p>
+@step
+<p><b>Walk up the powers of 62.</b> 62<sup>2</sup> = 3,844. 62<sup>3</sup> ≈ 238 thousand. 62<sup>4</sup> ≈ 14.8 million. 62<sup>5</sup> ≈ 916 million. 62<sup>6</sup> ≈ 56.8 billion. 62<sup>7</sup> ≈ 3.5 trillion. Since 56.8 billion &lt; 365 billion ≤ 3.5 trillion, the answer is <b>7</b>.</p>
+@step
+<p><b>Or use logarithms.</b> You need n ≥ log(365 billion) ÷ log(62) = 11.56 ÷ 1.79 = 6.45. Round up: 7.</p>
+@step
+<p><b>Base 36.</b> 11.56 ÷ log(36) = 11.56 ÷ 1.556 = 7.43. Round up: <b>8</b>. Check: 36<sup>7</sup> ≈ 78 billion is too small; 36<sup>8</sup> ≈ 2.8 trillion is enough.</p>
+@step
+<p><b>Runway.</b> 62<sup>7</sup> ÷ 100 million per day ≈ 35,200 days ≈ <b>96 years</b>. 36<sup>8</sup> ÷ 100 million per day ≈ 28,200 days ≈ <b>77 years</b>.</p>
+@answer
+<p><b>7 characters in base 62, 8 in base 36.</b> Case-insensitivity costs one character, and both choices last for decades. The alphabet moves the answer by one; the write rate and the retention period are what really set it.</p>
+<calc title="Code length for any alphabet">{"inputs":[
+ {"id":"n","label":"URLs to cover","value":365000000000},
+ {"id":"a","label":"Symbols in the alphabet","value":62,"hint":"36 = case-insensitive, 58 = no look-alikes, 64 = base64url"},
+ {"id":"perday","label":"New URLs per day","value":100000000}],
+ "outputs":[
+ {"id":"k","label":"Characters needed","expr":"ceil(ln(n)/ln(a))","fmt":"int","show":"smallest k with symbols^k ≥ URLs"},
+ {"id":"ks","label":"Keyspace at that length","expr":"a^k","fmt":"si","show":"symbols ^ characters"},
+ {"label":"Headroom","expr":"ks/n","fmt":"num","unit":"×","show":"keyspace ÷ URLs to cover"},
+ {"label":"Keyspace lasts","expr":"ks/perday*86400","fmt":"dur","show":"keyspace ÷ URLs per day"}],
+ "note":"Try 10 billion URLs per day for ten years (36.5 trillion URLs): base 62 then needs 8 characters."}</calc>
+
+@drill ch08-d3 | Base 62 by hand, in both directions
+<p>Use the book's alphabet: <code>0–9</code> are 0–9, <code>a–z</code> are 10–35, <code>A–Z</code> are 36–61. (a) Encode the ID <b>1,000,000</b>. (b) Decode the code <code>aZ9</code>.</p>
+@step
+<p><b>Encode: divide by 62 and keep the remainders.</b> 1,000,000 ÷ 62 = 16,129 remainder <b>2</b>. 16,129 ÷ 62 = 260 remainder <b>9</b>. 260 ÷ 62 = 4 remainder <b>12</b>. 4 ÷ 62 = 0 remainder <b>4</b>.</p>
+@step
+<p><b>Read the remainders from the last to the first:</b> 4, 12, 9, 2. In characters: <code>4</code>, <code>c</code> (because a = 10, b = 11, c = 12), <code>9</code>, <code>2</code>. The code is <code>4c92</code>.</p>
+@step
+<p><b>Decode: multiply and add, left to right.</b> <code>a</code> = 10, <code>Z</code> = 61, <code>9</code> = 9. So 10 × 62<sup>2</sup> + 61 × 62 + 9 = 38,440 + 3,782 + 9 = <b>42,231</b>.</p>
+@answer
+<p><b>1,000,000 is <code>4c92</code>, and <code>aZ9</code> is 42,231.</b> Four characters already cover a million IDs. The two classic mistakes: writing the remainders in the order you found them (the last remainder is the <i>first</i> character), and mixing up the cases (in the book's alphabet lower case comes before upper case). Check your work with the widget in the base-62 topic.</p>
+
+@drill ch08-d4 | When is the first collision, and how big is the Bloom filter?
+<p>You chose hash + collision resolution with <b>7 base-62 characters</b> (keyspace about 3.5 trillion) at <b>1,160</b> new URLs per second. (a) Roughly how long until the first collision? (b) What share of new codes collides after ten years, with 365 billion codes stored? (c) How much memory does a Bloom filter over all those codes need at a 1% false-positive rate?</p>
+@step
+<p><b>Birthday bound.</b> The first repeat among random picks from N values is expected after about √(πN/2) ≈ 1.25 × √N picks. √(3.5 × 10<sup>12</sup>) ≈ 1.88 million, times 1.25 ≈ <b>2.35 million URLs</b>.</p>
+@step
+<p><b>In time.</b> 2.35 million ÷ 1,160 per second ≈ 2,030 seconds ≈ <b>34 minutes</b> after launch.</p>
+@step
+<p><b>Share of collisions at the end.</b> A new random code is taken with probability used ÷ keyspace = 365 billion ÷ 3.52 trillion ≈ <b>10.4%</b>.</p>
+@step
+<p><b>Bloom filter.</b> A 1% false-positive rate needs about 9.6 bits per element. 365 billion × 9.6 bits ≈ 3.5 × 10<sup>12</sup> bits ≈ <b>437 GB</b>.</p>
+@answer
+<p><b>About half an hour, about 10%, and about 440 GB.</b> Three consequences: collision handling is on the main path from day one; retries get more frequent as the keyspace fills; and the Bloom filter the book suggests is a distributed data structure in its own right at this scale. That is the real price of “no ID generator”.</p>
+<calc title="Collisions and the Bloom filter">{"inputs":[
+ {"id":"a","label":"Symbols in the alphabet","value":62},
+ {"id":"k","label":"Code length","value":7},
+ {"id":"wps","label":"New URLs per second","value":1160},
+ {"id":"n","label":"Codes stored in the end","value":365000000000},
+ {"id":"p","label":"Bloom false-positive rate (%)","value":1}],
+ "outputs":[
+ {"id":"ks","label":"Keyspace","expr":"a^k","fmt":"si","show":"symbols ^ length"},
+ {"id":"first","label":"URLs until the first expected collision","expr":"sqrt(3.14159265*ks/2)","fmt":"si","show":"√(π × keyspace ÷ 2)"},
+ {"label":"That takes","expr":"first/wps","fmt":"dur","show":"URLs ÷ URLs per second"},
+ {"label":"New codes that collide at the end","expr":"n/ks*100","fmt":"pct","show":"stored ÷ keyspace"},
+ {"id":"bits","label":"Bloom filter bits per code","expr":"ln(100/p)/(ln(2)^2)","fmt":"num","show":"ln(1/p) ÷ (ln 2)²"},
+ {"label":"Bloom filter size","expr":"n*bits/8","fmt":"bytes","show":"codes × bits ÷ 8"}],
+ "note":"Lengthen the code to 8 and the end-of-life collision rate drops to about 0.17%; the Bloom filter does not shrink, because it depends on how many codes you store, not on how long they are."}</calc>
+
+@drill ch08-d5 | Size the redirect cache
+<p>Redirects arrive at <b>11,600 per second</b>. You decide to cache the hottest <b>20%</b> of one day's requests at about <b>100 bytes</b> per entry. How much memory is that, and how does it compare with the whole table?</p>
+@step
+<p><b>Requests per day.</b> 11,600 × 86,400 ≈ <b>1 billion</b>.</p>
+@step
+<p><b>Entries to cache.</b> 20% of 1 billion = <b>200 million</b>.</p>
+@step
+<p><b>Memory.</b> 200 million × 100 bytes = <b>20 GB</b>. Real cache entries carry per-key overhead on top of the payload, so leave headroom.</p>
+@step
+<p><b>Against the table.</b> The full data set is 36.5 TB. 20 GB is about 0.05% of it, or two days' worth of new links (10 GB per day).</p>
+@answer
+<p><b>About 20 GB.</b> A cache that holds one two-thousandth of the data can only serve most of the reads if traffic is heavily skewed towards a few hot links. That skew is the assumption to say out loud, and the cache hit rate is the metric that tells you whether it holds.</p>
+
+@card ch08-c1 | A celebrity posts one of your short links and it gets 200,000 clicks per second for ten minutes. What happens, and what did you build in advance? | hot key
+<p>That is seventeen times the whole system's normal read rate, aimed at one key. One key is the easiest thing there is to cache, so the goal is: a hot link costs memory lookups, never database queries.</p>
+<ul>
+  <li><b>In-process cache on every web server</b> for the hottest codes, a few thousand entries. Most of the spike is then answered without leaving the process, and the one cache node that owns this key is not flattened.</li>
+  <li><b>No expiry, no stampede.</b> Mappings are immutable in the base design, so the cache entry never expires and thousands of requests never miss at the same moment. If links are editable and entries have a TTL, I add single-flight loading: one request per key refills the entry, the others wait or get the stale value.</li>
+  <li><b>Push it to the edge.</b> If analytics allows, let a CDN cache the redirect for a few seconds with <code>s-maxage</code>. Origin traffic for that link drops to a trickle, and I count clicks from CDN logs.</li>
+  <li><b>Stateless web tier scales out</b>, and the load balancer sheds excess with fast 503s instead of queueing.</li>
+  <li><b>Degrade analytics first.</b> The click-event queue buffers or samples under pressure; redirects keep flowing.</li>
+</ul>
+<p>The thing I would not do is rate limit by link. The limiter protects the service from abusive clients, not from a link being popular.</p>
+
+@card ch08-c2 | You run 20 application servers in two regions. How do they generate IDs so that codes stay at 7 characters and never collide? | ID generation
+<p>Three requirements: unique, dense (below 62<sup>7</sup>), and no coordination on each write. Snowflake gives the first and third but not the second: a 64-bit ID is an 11-character code. UUIDs are worse at 22.</p>
+<ul>
+  <li><b>Leased ranges.</b> A small, strongly consistent allocator (one row: “next free ID”) hands out blocks of, say, 100,000. Each server assigns from its block in memory. At 1,160 writes per second the whole fleet touches the allocator about once every 86 seconds.</li>
+  <li><b>Failure behaviour.</b> Servers ask for the next block when the current one is half used, so a short allocator outage is invisible. A crashed server loses the rest of its block; with ten times headroom in the keyspace I accept the gaps. I size blocks so that restarts waste a small share of the daily usage.</li>
+  <li><b>Two regions.</b> I do not share one allocator across an ocean. Each region gets its own and a disjoint ID space: one issues even IDs, the other odd (the Flickr ticket-server trick), or each takes a separate range. Both regions keep writing through a partition. The cost is one bit of keyspace: 730 billion is still well under 3.5 trillion.</li>
+</ul>
+<p>What I give up is unpredictability: dense IDs are enumerable. If that matters I scramble the ID with a keyed permutation, or move to long random codes, which is a different design.</p>
+
+@card ch08-c3 | How would you partition the URL table, and what would you store it in? | storage
+<p>Start from the access patterns: code to long URL on every redirect (11,600 per second), long-URL hash to code on writes only, no joins, no range scans, rows written once.</p>
+<ul>
+  <li><b>Partition key: the code</b>, or equivalently its numeric ID. Every redirect arrives with it, so each read hits one partition.</li>
+  <li><b>Hash or range?</b> Hashing the ID spreads rows and load evenly. Ranging by ID keeps rows in creation order: all new writes land on the newest partition (fine at 1,160 per second) and old partitions go cold, which lets me move them to cheaper storage. I'd raise both and pick by how skewed towards recent links the reads are.</li>
+  <li><b>The duplicate check does not fit that key.</b> “Have we seen this long URL?” would have to ask every partition. It needs its own table keyed by the URL hash, written alongside the row, or it gets dropped.</li>
+  <li><b>Engine.</b> Sharded MySQL or PostgreSQL works and is the book's choice. A partitioned key-value store fits the workload more naturally: partitioning and replication are built in, and a conditional “put if absent” gives uniqueness for hashed or custom codes.</li>
+  <li><b>Replication.</b> Three copies across zones; redirects may read replicas. The only place staleness hurts is a link created a moment ago.</li>
+</ul>
+<p>Sizing: 36.5 TB of URLs, times three copies, plus indexes. Dozens of nodes, most of them holding data that is rarely read.</p>
+
+@card ch08-c4 | Users report that a brand-new short link sometimes returns 404 for a few seconds and then works. What is going on? | debugging
+<p>A read-your-writes problem. I'd check three suspects, in this order:</p>
+<ol>
+  <li><b>Replication lag.</b> The create went to the primary; the first click was served by a replica that did not have the row yet.</li>
+  <li><b>Negative caching.</b> That first miss was cached as “this code does not exist”. Now the 404 outlives the replication lag by the negative entry's TTL. A CDN can do the same: a 404 is cacheable by default unless the response says otherwise.</li>
+  <li><b>Probing ahead.</b> With sequential codes, a scanner can request codes that have not been issued yet and plant negative entries for links that are about to exist.</li>
+</ol>
+<p>To confirm, I line up the create time, the time of the first 404 and the replica lag, and I look at which layer answered (a response header naming the cache or node helps).</p>
+<p>Fixes: write the mapping into the cache as part of creation, and delete any negative entry for that code. On a miss for an ID above the replica's applied position, fall back to the primary. Keep negative TTLs to a few seconds and send <code>Cache-Control: no-store</code> on 404s. Return the short URL to the creator only once the write is durable. Then add a synthetic probe that creates a link and resolves it at once from every region, so the next regression pages me before users notice.</p>
+
+@card ch08-c5 | How do you keep the shortener from becoming a tool for phishing and spam? | abuse
+<p>A shortener hides the destination, which is exactly what an attacker wants. The book's rate limiter is the first layer; I'd add four more.</p>
+<ul>
+  <li><b>At creation.</b> Require an account or API key, rate limit per account and per IP, and be stricter with new accounts. Check the destination against phishing and malware blocklists and my own denylist. Refuse links to other shorteners and to my own domain, which only exist to hide a chain.</li>
+  <li><b>After creation.</b> Destinations change after they were checked. Rescan popular and reported links, and offer a way to report abuse.</li>
+  <li><b>Takedown.</b> I need to disable a link instantly. That only works if browsers do not hold a cached redirect, so abuse handling is one more argument for <code>Cache-Control: no-store</code> or a short max-age, even in a design with no analytics.</li>
+  <li><b>At click time.</b> Flagged links go to a warning page instead of redirecting. A preview mode that shows the destination before forwarding helps cautious users.</li>
+  <li><b>Scanning.</b> Rate limit clients that produce many 404s; that is somebody enumerating codes.</li>
+</ul>
+<p>The business reason to care: the short domain's reputation is shared by every customer. If mail providers or browsers start blocking the domain, every link breaks at once. Abuse handling is an availability concern, not only a trust-and-safety one.</p>
+
+@card ch08-c6 | Where does the money go in this system, and what changes at ten times the volume? | cost and scale
+<p>Compute is cheap here: about 12,000 requests per second. The bill is storage, and most of that storage is cold, because links tend to be clicked soon after they are created and rarely afterwards.</p>
+<ul>
+  <li><b>Tier it.</b> Recent rows on fast, replicated storage; older partitions on denser, cheaper nodes, with the cache absorbing the old links that are still popular.</li>
+  <li><b>Shrink the row.</b> Drop the stored code if it is the base-62 form of the ID. Compress long URLs, which share long common prefixes. Question the duplicate check: its index alone is about 9 TB (365 billion × 24 bytes for a 16-byte hash and an 8-byte ID).</li>
+  <li><b>Watch the by-products.</b> With analytics on, click events are twenty times the volume of link data. Aggregate early and keep raw events for days, not years.</li>
+</ul>
+<p>At 10×, a billion new URLs a day, three things change. Ten years is 3.65 trillion links, which is more than 62<sup>7</sup>: seven characters run out in under ten years, so I plan for the eighth from the start. Storage becomes 365 TB of URLs before replication (the book's wrong number, now correct). And writes reach 11,600 per second, where a read-before-write duplicate check and a single ID allocator stop being free: I'd lease larger ranges and drop or relax deduplication. The read path scales the easy way, with more cache and more stateless servers.</p>
+
+@q ch08-q1 | concept | at=ch08-why
+Why does a URL shortener have to store anything at all? Couldn't a clever enough function turn 7 characters back into the long URL?
+- It could, if the function were a cryptographic hash such as SHA-1. :: Hashes are one-way by design, and shorter than their input. They make it harder to get the URL back, not easier.
+* No. 7 base-62 characters can tell apart only about 3.5 trillion values, so the code can only be a key into a stored table. :: About 42 bits cannot carry a 100-character URL. The mapping lives in the table, and the links die if the table does.
+- It could with base-62 decoding, which reverses the encoding. :: Decoding gives back the numeric ID, not the URL. You still need the row that the ID points to.
+- It could, if URLs were restricted to the characters 0–9, a–z and A–Z. :: The character set is not the obstacle. The amount of information is.
+
+@q ch08-q2 | calc | at=ch08-estimate
+100 million new URLs per day, kept for 10 years, 100 bytes each. How much storage do the URLs need?
+- 365 TB :: That is the book's figure. It multiplies by the 10 years twice: once to get 365 billion records, and again in the storage line.
+- 3.65 TB :: That is one year: 36.5 billion records × 100 bytes.
+* 36.5 TB :: 100 million × 365 × 10 = 365 billion records; × 100 bytes = 36.5 trillion bytes = 36.5 TB.
+- 36.5 PB :: A factor of 1,000 too much. 3.65 × 10<sup>13</sup> bytes is tens of terabytes.
+
+@q ch08-q3 | concept | at=ch08-redirect
+Your shortener answers with <code>301 Moved Permanently</code> and <code>Cache-Control: no-store</code>. A user clicks the same short link three times in the same browser. How many of those clicks reach your servers?
+- One. A 301 is permanent, so the browser remembers it. :: That is the default when the response says nothing about caching. Here it explicitly forbids storing the redirect.
+- None. Browsers resolve permanent redirects through DNS. :: DNS only maps host names to IP addresses. A redirect is an HTTP response from your server.
+- Two. Browsers always re-check a redirect once. :: There is no such rule in HTTP.
+* All three. :: <code>no-store</code> forbids the browser to keep the response, so every click asks again. The status code states the meaning; the caching headers decide whether the answer is reused.
+src: https://www.rfc-editor.org/rfc/rfc9111.html#name-no-store-2
+
+@q ch08-q4 | scenario
+Marketing wants click counts per link by hour and country, and the ability to pause a link in the middle of a campaign. Which redirect setup fits?
+- <code>301</code> with <code>Cache-Control: max-age=31536000</code>, to keep latency minimal :: Browsers would reuse the redirect for a year: repeat clicks are invisible, and a paused link keeps working for everyone who clicked before.
+* <code>302</code> (or <code>301</code>) with <code>Cache-Control: no-store</code>, logging each click asynchronously :: Every click reaches you, so it can be counted and a paused link stops at once. The queue keeps the logging off the redirect's critical path.
+- <code>301</code> with no caching headers at all :: A bare 301 is heuristically cacheable: browsers may keep it for as long as they like. Same two problems, less predictably.
+- A <code>200</code> page that counts the click and then redirects with JavaScript :: It works in browsers, but adds a page load and breaks clients that do not run scripts. An HTTP redirect with the right caching header gives the same control for less.
+
+@q ch08-q5 | calc | at=ch08-length
+The interviewer changes one answer: codes must be case-insensitive, so only digits and lower-case letters are allowed (36 symbols). How long must the code be to cover 365 billion URLs?
+- 6 characters :: 36<sup>6</sup> ≈ 2.2 billion. Far too few.
+- 7 characters :: 36<sup>7</sup> ≈ 78 billion, still short of 365 billion. Seven only works with 62 symbols.
+* 8 characters :: 36<sup>8</sup> ≈ 2.8 trillion ≥ 365 billion, and 36<sup>7</sup> is not enough. Case-insensitivity costs one character.
+- 12 characters :: That is what digits alone (base 10) would need.
+
+@q ch08-q6 | concept | at=ch08-hash
+In the hash approach you keep a Bloom filter containing every code issued so far. For a freshly computed code it answers “not present”. What can you conclude?
+* The code is definitely unused, so the database read can be skipped; the insert should still be protected by a unique index. :: A Bloom filter has no false negatives, so “not present” is certain. The unique index covers two requests racing for the same new code.
+- The code is probably unused, but only a database query can confirm it. :: That describes the other answer, “possibly present”, which can be a false positive. “Not present” is the one answer a Bloom filter is sure about.
+- Nothing. Bloom filters are only reliable when they answer “present”. :: It is the other way round: “present” may be wrong, “not present” never is.
+- The long URL has never been shortened before. :: The filter was asked about a code, not about a URL. After a collision retry a known URL can produce a new code.
+
+@q ch08-q7 | factcheck | at=ch08-hash
+The book suggests keeping “the first 7 characters” of a hash value and prints the hashes in hexadecimal. If you took seven hex characters literally, how many different codes could you ever issue?
+- About 3.5 trillion, as Table 8-1 says :: That is 62<sup>7</sup>, which needs all 62 symbols in every position. A hex character has only 16 possible values.
+- About 4.3 billion :: That is 2<sup>32</sup>, the whole output space of CRC32 (eight hex characters), and also too small for 365 billion URLs.
+- As many as you like, because collisions are resolved by retrying :: Retrying only finds a free code while free codes exist.
+* About 268 million, less than three days of URLs :: 16<sup>7</sup> = 268,435,456. Take about 42 bits of the hash and write them in base 62 instead; that gives the full 62<sup>7</sup>.
+
+@q ch08-q8 | calc | at=ch08-base62
+With the book's alphabet (0–9, then a–z, then A–Z), what is the base-62 code for the ID 3,844?
+- <code>ZZ</code> :: <code>ZZ</code> is 61 × 62 + 61 = 3,843: the last ID that fits in two characters.
+- <code>Z0</code> :: That is 61 × 62 + 0 = 3,782.
+* <code>100</code> :: 3,844 = 62<sup>2</sup> = 1 × 62<sup>2</sup> + 0 × 62 + 0. It is the first ID that needs three characters.
+- <code>62</code> :: That reads as 6 × 62 + 2 = 374. Base-62 digits do not spell the decimal number.
+
+@q ch08-q9 | tradeoff | at=ch08-compare
+According to the book's comparison, which is a real drawback of base-62 conversion over IDs that go up by one?
+- Two long URLs can end up with the same code. :: Impossible while the IDs are unique. Collisions are the hash approach's problem.
+- Every write needs a lookup to see whether the code is already taken. :: That is the cost of hashing. Base 62 never has to check.
+- Codes come out longer than with hashing. :: They are shorter or equal: the length grows from one character and reaches seven only after 56.8 billion IDs.
+* Anyone can work out the next code, which can be a security concern. :: The last row of Table 8-3: decode, add one, encode. Harmless for public links, dangerous for private ones.
+
+@q ch08-q10 | scenario
+You are designing share links for private documents: whoever holds the link can open the file. Which scheme for the code?
+- Base 62 of an auto-increment ID, because it is the shortest :: Enumerable. Decode one link, add 1, and you are looking at somebody else's document.
+- The first 7 base-62 characters of a hash of the document URL :: Not sequential, but deterministic (anyone who can guess the input can compute the code) and 7 characters are far too few to resist guessing.
+- A counter scrambled by a Hashids-style library :: That hides the order, not the density of live codes, and such libraries say themselves that they are not for sensitive data.
+* A 22-character random token from a cryptographically secure generator :: About 130 bits: live links are a vanishing fraction of the space, so guessing is hopeless. Georgiev and Shmatikov showed that 5- and 6-character tokens can be scanned by brute force.
+src: https://arxiv.org/abs/1604.02734
+
+@q ch08-q11 | factcheck | at=ch08-shorten-flow
+The book takes the ID from “the unique ID generator” of Chapter 7. If you plug in the Snowflake design that chapter settles on, how long does the short code become?
+- 7 characters, as designed :: Only IDs below 62<sup>7</sup> ≈ 3.5 trillion fit in 7 characters. Snowflake IDs are 64-bit numbers led by a timestamp.
+* 10 to 11 characters :: A Snowflake ID passes 62<sup>9</sup> within six weeks of the generator's epoch and 62<sup>10</sup> after about six years; the largest, 2<sup>63</sup> − 1, is <code>aZl8N0y58M7</code>. Seven characters need a dense counter.
+- 8 characters :: 62<sup>8</sup> ≈ 2.2 × 10<sup>14</sup>. A Snowflake ID is beyond that within 15 hours of its epoch.
+- 22 characters :: That is a 128-bit UUID in base 62.
+
+@q ch08-q12 | concept | at=ch08-redirect-flow
+A request arrives for a code that is in neither the cache nor the database. What should the service do?
+- Redirect to the home page with a 301. :: A permanent redirect for an unknown code teaches browsers and crawlers something false and hides the error from the user.
+- Generate a new code for it. :: There is no long URL to store. Redirect requests never create links.
+* Return 404, and remember that miss for a short time. :: The book: most likely the user entered an invalid short URL. Brief negative caching keeps a script that scans codes from turning every request into a database query.
+- Keep retrying the database until the row appears. :: Requests for unknown codes would hang. A short fallback to the primary is defensible for a link created a second ago, not as the general rule.
+
+@q ch08-q13 | scenario
+Twenty application servers must assign unique numeric IDs that stay small enough for 7-character codes. A call to a central counter on every write is considered too fragile. What do you propose?
+- Snowflake IDs with a machine ID per server :: Unique without coordination, but 64 bits wide: the codes become 10 to 11 characters.
+- A private counter on each server, each starting at 1 :: All twenty servers hand out the same numbers, so their codes collide.
+- Random 41-bit numbers :: Small enough to fit, but not unique. You would be back to collision checks.
+* Each server leases a block of IDs, for example 100,000, from a central counter and assigns from memory. :: One round trip per 100,000 writes, IDs stay unique and dense, a short allocator outage goes unnoticed, and a lost block only leaves a harmless gap.
+
+@q ch08-q14 | tradeoff
+The book's write path returns the existing short URL when a long URL has been shortened before. When is that the wrong behaviour?
+- When the long URL is longer than 100 characters :: The length of the URL has nothing to do with it; 100 is only the average assumed in the estimate.
+* When links belong to users who each want their own click statistics, expiry date or right to delete :: A shared code mixes everybody's statistics and has no single owner. Per-user features need one code per creator.
+- When base-62 conversion is used :: The duplicate check is independent of how the code is minted; the book's own base-62 flow includes it.
+- When the mapping is kept in a cache :: Caching the mapping changes how fast it is read, not who should share it.
+
+@q ch08-q15 | calc
+You hash URLs to 7 base-62 characters, effectively random picks from 3.5 trillion codes, at about 1,160 new URLs per second. Roughly when should you expect the first collision?
+- After about 96 years, when the keyspace is full :: That is when a counter would run out. Random picks collide long before the space is full.
+- After about 10 years, at 10% fill :: At 10% fill one new code in ten collides. The first collision is far behind you by then.
+* After about half an hour :: Birthday paradox: about √(πN/2) ≈ 2.4 million picks for N = 3.5 trillion, which is 34 minutes of traffic.
+- Within the first second :: 1,160 picks from 3.5 trillion: the chance of a repeat among them is about one in five million.
+src: https://en.wikipedia.org/wiki/Birthday_problem
+
+@q ch08-q16 | concept
+Which of the book's wrap-up points deals with a malicious client flooding the service with shorten requests?
+* A rate limiter that filters requests by IP address or other rules :: The first wrap-up point, with a pointer to Chapter 4.
+- Database sharding :: Sharding spreads data and load. It does not stop anyone from creating junk links.
+- Sending 302 instead of 301 :: That changes how redirects are cached, not who may create links.
+- Adding more stateless web servers :: More capacity lets the attacker create links even faster.
+
+@q ch08-q17 | scenario
+An internal team needs a shortener for about 100,000 new links a day on a small budget. Nobody minds if codes can be guessed. What do you build?
+- The full design: an ID-range service, a cache cluster and a sharded database :: About 1 write and 12 reads per second do not justify any of those components.
+- Hashing with a Bloom filter, to avoid running an ID generator :: The database's auto-increment already is an ID generator here. Hashing would add collision handling for no benefit.
+* One relational database with an auto-increment key, base 62 in the application, and one replica :: Ten years is 365 million rows and 36.5 GB; five characters are enough. Let the estimate pick the architecture.
+- Random 22-character tokens :: Nobody asked for unguessable links, and it makes every link long.
+
+@errata ch08-e-storage | Storage over 10 years is 36.5 TB, not 365 TB
+book: “Storage requirement over 10 years: 365 billion * 100 bytes * 10 years = 365 TB” (back-of-the-envelope estimation, p. 120).
+truth: The ten years are already inside the 365 billion, which the book computed one line earlier as 100 million × 365 × 10. Multiplying by 10 years again counts them twice. 365 billion records × 100 bytes = 36.5 trillion bytes = <b>36.5 TB</b>. The design conclusions survive: with replicas and indexes the data still does not fit on one node, and 7 characters are still enough.
+src: The book's own numbers (p. 120): 100 million × 365 × 10 = 365 billion records
+
+@errata ch08-e-301 | A 301 does not, by itself, keep clicks away from your servers
+book: “Since it is permanently redirected, the browser caches the response, and subsequent requests for the same URL will not be sent to the URL shortening service” (301 redirect, p. 122). With a 302, subsequent requests “will be sent to the URL shortening service first”.
+truth: Whether a browser asks again is decided by the caching headers, not by the status code alone. A 301 is <i>heuristically</i> cacheable: without instructions a browser may store and reuse it. A 302 is not reused unless the response carries explicit freshness. Both defaults are overridden by <code>Cache-Control</code>. The book's own Figure 8-1 shows this: TinyURL's 301 carries <code>cache-control: max-age=0, no-cache, private</code>, which obliges the browser to check back every time. Rechecked in December 2026: TinyURL sends a 301 with <code>no-store</code> for the link in the book's dialogue, Bitly sends a 301 with <code>private, max-age=90</code>, and the link of Figure 8-1 now answers 302 with a different target. The trade-off the book describes (server load versus analytics) is real; you steer it with <code>Cache-Control</code>, and use the status code to say what the link means.
+src: RFC 9110 §15.4.2: a 301 response is heuristically cacheable :: https://www.rfc-editor.org/rfc/rfc9110.html#name-301-moved-permanently
+src: RFC 9110 §15.4.3: 302 Found :: https://www.rfc-editor.org/rfc/rfc9110.html#name-302-found
+src: RFC 9111 §4.2.2: heuristic freshness :: https://www.rfc-editor.org/rfc/rfc9111.html#name-calculating-heuristic-fresh
+src: The book's own Figure 8-1 (p. 121)
+
+@errata ch08-e-hex7 | Seven hex characters are not seven base-62 characters
+book: Table 8-2 lists the CRC32, MD5 and SHA-1 values in hexadecimal. The text says even the CRC32 value “is too long (more than 7 characters)” and that the first approach is “to collect the first 7 characters of a hash value” (p. 125).
+truth: A hexadecimal character has 16 possible values, so the first 7 hex characters give only 16<sup>7</sup> = 268,435,456 codes. At 100 million URLs a day that is under three days' supply, nowhere near the 365 billion required or the 3.5 trillion of Table 8-1. To really get 62<sup>7</sup> codes, take about 42 bits of a wide hash (MD5 or SHA-1) and write that number in base 62. CRC32 cannot be used at all, and not because it is too long: its entire output space is 2<sup>32</sup> ≈ 4.3 billion values (only 6 characters when written in base 62), which 100 million URLs a day exhaust in 43 days.
+src: The book's own Tables 8-1 and 8-2 (p. 125); 16^7 = 268,435,456 and 2^32 = 4,294,967,296
+
+@errata ch08-e-snowflake | A Chapter 7 Snowflake ID gives an 11-character code, not 7
+book: “A new unique ID (primary key) is generated by the unique ID generator”, with a pointer back to Chapter 7 for how to build one (pp. 128–129). The design assumes 7-character codes, and Figure 8-4 labels the same key “auto increment”.
+truth: Seven base-62 characters hold IDs below 62<sup>7</sup> ≈ 3.5 trillion, about 42 bits. The generator Chapter 7 settles on is the 64-bit Snowflake layout. Its values pass 62<sup>9</sup> within six weeks of the generator's epoch and 62<sup>10</sup> after about six years, so its codes are 10 to 11 characters long (2<sup>63</sup> − 1 is <code>aZl8N0y58M7</code>). The book's example ID, 2009215674938, only fits because it is small. To keep 7 characters the IDs must be dense, counter-style numbers: a ticket server, or ranges leased from a central counter. A single database's auto-increment, as in Figure 8-4, is dense too, but stops being an option once the table is sharded.
+src: Twitter Snowflake, the original 64-bit layout :: https://github.com/twitter-archive/snowflake/tree/snowflake-2010
+src: Flickr: Ticket Servers, distributed unique primary keys on the cheap :: https://code.flickr.net/2010/02/08/ticket-servers-distributed-unique-primary-keys-on-the-cheap/
+src: The book's own Table 8-1 (p. 125): 62^7 = 3,521,614,606,208
+
+@remember
+- A short code is a <b>key into a table</b>, not a compressed URL. The service must keep that table for as long as its links should work.
+- The numbers: about 1,160 writes/s, 11,600 reads/s, <b>365 billion</b> records in 10 years, <b>36.5 TB</b> of URL bytes. (The book's 365 TB counts the 10 years twice.)
+- 62 symbols, <b>7 characters</b>: 62<sup>7</sup> ≈ 3.5 trillion ≥ 365 billion. Each character is worth about 6 bits.
+- <b>301 vs 302</b> says what the link means; <b><code>Cache-Control</code></b> decides whether the browser comes back. Analytics, editing and takedowns all need the clicks to reach you.
+- <b>Hash + collision resolution:</b> fixed length and no ID service, but an existence check on every write and routine retries. The first collision arrives after about 2.4 million URLs.
+- <b>Base 62 of a unique ID:</b> no collisions and a single write, but the ID must be a dense counter (a 64-bit Snowflake ID gives 11 characters) and sequential codes can be guessed.
+- <b>Write path:</b> duplicate check, new ID, base 62, save. <b>Read path:</b> cache, then database, then 404. It is cache-aside, and nothing goes stale while links are immutable.
+- <b>Wrap-up:</b> rate limit creation, keep the web tier stateless, replicate and shard the database, hang analytics off an asynchronous click stream, and know Chapter 1's availability, consistency and reliability.
+
+@glossary
+URL shortener :: A service that stores a long URL under a short code and redirects every visit to that code to the long URL.
+Short code (hashValue) :: The part of a short URL after the slash, such as zn9edcu. It is a lookup key, not an encoding of the long URL's content.
+301 Moved Permanently :: Redirect status meaning the resource has a new permanent address. Heuristically cacheable: browsers may reuse it unless caching headers say otherwise.
+302 Found :: Redirect status meaning the resource is temporarily at another address. Browsers do not reuse it unless the response carries explicit freshness.
+Location header :: The HTTP response header that carries the address a redirect points to.
+Heuristic caching :: A cache deciding on its own how long to reuse a response that came without explicit freshness information. Allowed only for certain status codes, 301 among them.
+Base 62 :: A positional number system with 62 digit symbols (0–9, a–z, A–Z). Writing an ID in base 62 gives a short, URL-safe code.
+Keyspace :: The number of distinct codes a scheme can produce: the alphabet size raised to the code length. 62^7 is about 3.5 trillion.
+Hash collision :: Two different inputs producing the same (truncated) hash value; here, two long URLs that want the same short code.
+Collision resolution :: What you do when a collision happens. In the book: append a predefined string to the long URL and hash again until the code is free.
+Birthday paradox :: Among random values, the first repeat shows up after roughly the square root of the number of possible values, far sooner than intuition suggests.
+Dense ID :: An ID handed out consecutively from a counter, as opposed to a sparse ID such as Snowflake's that embeds a timestamp. Dense IDs keep base-62 codes short.
+Ticket server :: A small database whose only job is to issue auto-incrementing IDs to other systems. Flickr's design.
+Leased ID range :: A block of consecutive IDs that an application server reserves from a central counter and then assigns from memory.
+Enumeration attack :: Finding valid links by trying codes systematically. Trivial when codes are sequential or a large share of the keyspace is in use.
+Custom alias :: A short code chosen by the user instead of generated by the service; also called a vanity URL.
+Negative caching :: Caching the fact that a key does not exist, so that repeated requests for unknown codes do not reach the database.
+Link rot :: Links that stop working over time. For a shortener, every link it ever issued dies if the service or its table disappears.
+
+@sources
+RFC 9110: HTTP Semantics, §15.4 Redirection 3xx :: https://www.rfc-editor.org/rfc/rfc9110.html#name-redirection-3xx
+RFC 9111: HTTP Caching (heuristic freshness, no-cache, no-store) :: https://www.rfc-editor.org/rfc/rfc9111.html
+Google Search Central: Redirects and Google Search (permanent vs temporary) :: https://developers.google.com/search/docs/crawling-indexing/301-redirects
+MDN: Redirections in HTTP :: https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Redirections
+Georgiev and Shmatikov (2016): Gone in Six Characters: Short URLs Considered Harmful for Cloud Services :: https://arxiv.org/abs/1604.02734
+Flickr API: URLs (base58 short links) :: https://www.flickr.com/services/api/misc.urls.html
+Flickr engineering: Ticket Servers, distributed unique primary keys on the cheap :: https://code.flickr.net/2010/02/08/ticket-servers-distributed-unique-primary-keys-on-the-cheap/
+Google Developers Blog: Google URL Shortener links will no longer be available (updated August 2025) :: https://developers.googleblog.com/en/google-url-shortener-links-will-no-longer-be-available/
+Bitly API reference (shorten, expiration, custom keywords) :: https://dev.bitly.com/api-reference/
+Wikipedia: Bloom filter (the book's reference [2]) :: https://en.wikipedia.org/wiki/Bloom_filter
+Wikipedia: Birthday problem :: https://en.wikipedia.org/wiki/Birthday_problem
+Douglas Crockford: Base 32 :: https://www.crockford.com/base32.html
+Sqids (formerly Hashids): what it is and is not good for :: https://sqids.org/
+RFC 3986: URI Generic Syntax (unreserved characters, case sensitivity) :: https://www.rfc-editor.org/rfc/rfc3986.html
+REST API Tutorial (the book's reference [1]) :: https://www.restapitutorial.com/

@@ -1,0 +1,736 @@
+@chapter
+id: ch16
+num: 16
+title: The Learning Continues
+nav: Keep learning
+pages: 264–269
+summary: The book closes with 33 real-world architecture readings, 37 company engineering blogs, and a short Afterword. Here every single link is resolved (no <code>goo.gl</code> traps), broken ones are flagged with their current homes, and the readings are grouped by theme and tied back to Chapters 1–15. Then we turn the whole playbook into a pattern-transfer toolkit for interview questions that aren't in the book.
+
+@topic ch16-how | must | How to learn from real-world architectures | nav=How to read
+<div class="callout tip"><span class="ctitle">In one sentence</span>Reading production architectures compresses years of trial and error into afternoons—if you extract the reusable principles instead of memorising company trivia.</div>
+
+<div class="callout analogy"><span class="ctitle">Think of it like this</span>Grandmasters don't become great by memorising rules alone; they study annotated games played by earlier grandmasters. You don't copy a 2012 move blindly onto a 2026 board, you ask <i>why</i> the player made that trade-off under those constraints.</div>
+
+<p>Chapter 16 is short in the book, and easy to skim past. Don't. Alex Xu's opening point is the most honest sentence in the entire guide: designing good systems takes years of accumulated experience, and diving into real-world architectures is the closest thing to a shortcut. He gives two specific instructions: pay attention to the <b>shared principles</b> across companies, and research the <b>underlying technologies</b> to understand what problem each one actually solves.</p>
+
+<h4>A four-step method for reading any architecture post</h4>
+<p>Passive reading fades by tomorrow. Treat every paper or engineering blog post like a mini design review:</p>
+<diagram caption="Figure 16-1 · Turning a real-world architecture post into reusable interview instinct">
+box read "1. Read for constraints\n~scale, QPS, latency, team" @0,0
+box map "2. Map to primitives\n~cache, queue, shard, log" @1.7,0
+box fork "3. Spot the trade-off\n~what did they give up?" @3.4,0
+box delta "4. Ask what changed\n~hardware, cloud, 10× scale" @1.7,1.3 accent
+read -> map
+map -> fork
+fork -> delta bend=vh
+delta -> read "next system" bend=hv muted
+</diagram>
+
+<ol class="flow">
+  <li><b>Extract the constraints first.</b> What was the bottleneck—read QPS, write amplification, tail latency, storage cost, or team size? Instagram ran 14 million users with a handful of engineers; Facebook ran Haystack for tens of billions of photos. Different constraints explain different choices.</li>
+  <li><b>Translate company brand names into playbook primitives.</b> Strip away the internal codenames. Facebook's TAO is a read-through/write-through graph cache over sharded MySQL. Twitter's Snowflake is a 64-bit time-ordered ID generator. Once you see the primitive, you can reuse it anywhere.</li>
+  <li><b>Find what they gave up.</b> Every real architecture is a scar from a trade-off. Dynamo gave up strong consistency for always-writable shopping carts. Haystack gave up POSIX directory semantics to eliminate disk seeks for photo metadata.</li>
+  <li><b>Check the publication date.</b> Many classics in this chapter are from 2003–2015. The <i>principles</i> (denormalisation, fanout trade-offs, avoiding random I/O, isolating hot keys) aged brilliantly; some specific products and hardware assumptions did not.</li>
+</ol>
+
+<p>In the book, 32 of the 33 architecture links are hidden behind <code>goo.gl</code> shorteners (and one behind <code>bit.ly</code>). Every link in this chapter has been resolved to its actual destination URL so you can see where you are going and avoid link rot.</p>
+{{errata:ch16-e-googl}}
+
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“I wouldn't copy Facebook's Haystack blindly for a startup, because S3 already solves small-object overhead for us—but the lesson from Haystack still applies: pack small blobs sequentially when metadata lookups become your IOPS bottleneck.” That shows you read for principles, not name-dropping.</div>
+
+@topic ch16-storage | must | Real-world systems: storage, caching &amp; filesystems | nav=Storage &amp; caching
+<div class="callout tip"><span class="ctitle">In one sentence</span>These seven foundational readings explain how hyperscalers store petabytes, serve billions of reads per second from memory, and survive machine failures without waking anyone up.</div>
+
+<p>If you only read five papers from the entire chapter, start here. Almost every distributed data question in Chapters 1, 5, 6, 11, 14 and 15 traces its lineage back to Dynamo, Bigtable, GFS, Memcache, TAO and Haystack.</p>
+
+<diagram caption="Figure 16-2 · How the seven storage and caching readings fit into one stack">
+cache mem "Caching &amp; graph API\n~Memcache · TAO" @0,0 accent
+db kv "Structured &amp; KV stores\n~Dynamo · Bigtable" @2.2,0
+store blob "Blob, chunk &amp; DFS layer\n~GFS · Haystack · Dropbox" @4.4,0
+mem -> kv "miss / write-through"
+kv -> blob "SSTables / blobs"
+</diagram>
+
+<table>
+  <thead><tr><th>Reading (resolved link)</th><th>What it teaches in one line</th><th class="nw">Deepens</th></tr></thead>
+  <tbody>
+    <tr>
+      <td><a href="https://www.read.seas.harvard.edu/~kohler/class/cs239-w08/decandia07dynamo.pdf">Dynamo: Amazon's Highly Available Key-value Store</a> (SOSP 2007)</td>
+      <td>Consistent hashing with virtual nodes, sloppy quorums (N/R/W), hinted handoff, vector clocks, and Merkle-tree anti-entropy for an always-writable store.</td>
+      <td class="nw"><a href="#/ch/ch05">Ch 5</a>, <a href="#/ch/ch06">Ch 6</a></td>
+    </tr>
+    <tr>
+      <td><a href="https://static.googleusercontent.com/media/research.google.com/en//archive/bigtable-osdi06.pdf">Bigtable: A Distributed Storage System for Structured Data</a> (OSDI 2006)</td>
+      <td>Wide-column LSM-tree storage (memtable + SSTables + commit log) partitioned into tablets, with Bloom filters and locality groups. Inspired HBase and Cassandra.</td>
+      <td class="nw"><a href="#/ch/ch06">Ch 6</a>, <a href="#/ch/ch09">Ch 9</a>, <a href="#/ch/ch12">Ch 12</a></td>
+    </tr>
+    <tr>
+      <td><a href="http://static.googleusercontent.com/media/research.google.com/zh-CN/us/archive/gfs-sosp2003.pdf">The Google File System</a> (SOSP 2003)</td>
+      <td>64 MB chunks replicated across commodity servers with a single metadata coordinator (master) and append-heavy streaming reads—built for large batch workloads, not Google Docs.</td>
+      <td class="nw"><a href="#/ch/ch14">Ch 14</a>, <a href="#/ch/ch15">Ch 15</a></td>
+    </tr>
+    <tr>
+      <td><a href="https://www.cs.bu.edu/~jappavoo/jappavoo.github.com/451/papers/memcache-fb.pdf">Scaling Memcache at Facebook</a> (NSDI 2013)</td>
+      <td>How to scale cache-aside to billions of reads/sec: leases to stop thundering herds and stale sets, regional cache pools, cold-cluster warmup, and gutter pools for failures.</td>
+      <td class="nw"><a href="#/ch/ch01">Ch 1</a>, <a href="#/ch/ch06">Ch 6</a>, <a href="#/ch/ch11">Ch 11</a></td>
+    </tr>
+    <tr>
+      <td><a href="https://cs.uwaterloo.ca/~brecht/courses/854-Emerging-2014/readings/data-store/tao-facebook-distributed-datastore-atc-2013.pdf">TAO: Facebook's Distributed Data Store for the Social Graph</a> (ATC 2013)</td>
+      <td>A two-tier write-through graph cache (leaders and followers) in front of sharded MySQL, optimised for fanout-heavy social graph reads (objects and associations).</td>
+      <td class="nw"><a href="#/ch/ch11">Ch 11</a></td>
+    </tr>
+    <tr>
+      <td><a href="https://www.usenix.org/legacy/event/osdi10/tech/full_papers/Beaver.pdf">Finding a needle in Haystack: Facebook's photo storage</a> (OSDI 2010)</td>
+      <td>Packing millions of small photos into large append-only volume files with an in-memory index so every photo read takes at most one disk seek instead of three or more.</td>
+      <td class="nw"><a href="#/ch/ch14">Ch 14</a>, <a href="#/ch/ch15">Ch 15</a></td>
+    </tr>
+    <tr>
+      <td><a href="https://www.youtube.com/watch?v=PE4gwstWhmc">How We've Scaled Dropbox</a> (YouTube talk)</td>
+      <td>Splitting metadata (MySQL + Memcached) from chunked file blocks, scaling sync notification servers, and why Dropbox eventually built its own block storage (Magic Pocket).</td>
+      <td class="nw"><a href="#/ch/ch15">Ch 15</a></td>
+    </tr>
+  </tbody>
+</table>
+{{errata:ch16-e-gfs}}
+
+<div class="callout"><span class="ctitle">The recurring pattern across all seven</span>Separate <b>metadata</b> from <b>bulk bytes</b>, keep the hot index in RAM, and turn random disk writes into sequential appends. GFS, Bigtable, Haystack and Dropbox all win by obeying that same law of storage physics.</div>
+
+@topic ch16-feeds | must | Real-world systems: feeds, timelines, IDs &amp; social scale | nav=Feeds &amp; timelines
+<div class="callout tip"><span class="ctitle">In one sentence</span>Nine case studies from Facebook, Twitter and Pinterest that show how social platforms balance write fanout, read latency, denormalisation and sharded IDs at hundreds of millions of users.</div>
+
+<p>Social feeds are the purest test of read-versus-write trade-offs. A normal relational join across “everyone I follow” dies long before a million users. Every post in this group attacks that same wall from a slightly different angle: denormalising timelines ahead of time, caching home feeds in Redis, disaggregating compute from memory, or sharding MySQL with custom 64-bit IDs.</p>
+
+<table>
+  <thead><tr><th>Reading (resolved link)</th><th>What it teaches in one line</th><th class="nw">Deepens</th></tr></thead>
+  <tbody>
+    <tr>
+      <td><a href="https://highscalability.com/facebook-timeline-brought-to-you-by-the-power-of-denormaliza/">Facebook Timeline: Brought To You By The Power Of Denormalization</a></td>
+      <td>Pre-computing and storing denormalised timeline views so loading a user's entire life history takes fast key lookups instead of expensive cross-table joins.</td>
+      <td class="nw"><a href="#/ch/ch11">Ch 11</a></td>
+    </tr>
+    <tr>
+      <td>Building Timeline: Scaling up to hold your life story <i>(Facebook Note — login wall / unavailable)</i></td>
+      <td>Facebook's own engineering write-up on indexing, aggregating and serving years of historical profile activity alongside live updates.</td>
+      <td class="nw"><a href="#/ch/ch11">Ch 11</a></td>
+    </tr>
+    <tr>
+      <td><a href="https://engineering.fb.com/2015/03/10/production-engineering/serving-facebook-multifeed-efficiency-performance-gains-through-redesign/">Serving Facebook Multifeed: Efficiency, performance gains through redesign</a> <i>(moved to engineering.fb.com)</i></td>
+      <td>Disaggregating News Feed into separate <b>aggregator</b> (CPU-bound) and <b>leaf</b> (RAM-bound) tiers so each scales independently—cutting memory waste and boosting efficiency by 40%.</td>
+      <td class="nw"><a href="#/ch/ch11">Ch 11</a></td>
+    </tr>
+    <tr>
+      <td><a href="https://highscalability.com/the-architecture-twitter-uses-to-deal-with-150m-active-users/">The Architecture Twitter Uses To Deal With 150M Active Users</a></td>
+      <td>The classic hybrid fanout design: fanout-on-write into Redis home-timeline lists for regular users, merged with fanout-on-read for high-follower celebrities.</td>
+      <td class="nw"><a href="#/ch/ch11">Ch 11</a></td>
+    </tr>
+    <tr>
+      <td><a href="https://highscalability.com/scaling-twitter-making-twitter-10000-percent-faster/">Scaling Twitter: Making Twitter 10000 Percent Faster</a></td>
+      <td>Moving from a Ruby-on-Rails monolith to JVM services, aggressive caching, and asynchronous queues to slash tail latency under explosive growth.</td>
+      <td class="nw"><a href="#/ch/ch01">Ch 1</a>, <a href="#/ch/ch11">Ch 11</a></td>
+    </tr>
+    <tr>
+      <td><a href="https://www.infoq.com/presentations/Twitter-Timeline-Scalability">Timelines at Scale</a> (InfoQ talk, Raffi Krikorian)</td>
+      <td>Deep dive into Twitter's Redis timeline clusters, 800-tweet home-feed buffers, celebrity fanout bottlenecks, and active-user eviction policies.</td>
+      <td class="nw"><a href="#/ch/ch11">Ch 11</a></td>
+    </tr>
+    <tr>
+      <td><a href="https://blog.x.com/engineering/en_us/a/2010/announcing-snowflake.html">Announcing Snowflake</a> <i>(moved from blog.twitter.com to blog.x.com)</i></td>
+      <td>Why Twitter replaced MySQL auto-increment with a network service minting 64-bit, roughly time-sorted, uncoordinated IDs (timestamp + machine ID + sequence).</td>
+      <td class="nw"><a href="#/ch/ch07">Ch 7</a>, <a href="#/ch/ch08">Ch 8</a>, <a href="#/ch/ch12">Ch 12</a></td>
+    </tr>
+    <tr>
+      <td><a href="https://highscalability.com/scaling-pinterest-from-0-to-10s-of-billions-of-page-views-a/">Scaling Pinterest</a> (0 to tens of billions of page views)</td>
+      <td>Why Pinterest abandoned complex clustered NoSQL early on and scaled cleanly with simple, application-sharded MySQL using 64-bit IDs that embed the shard ID.</td>
+      <td class="nw"><a href="#/ch/ch01">Ch 1</a>, <a href="#/ch/ch07">Ch 7</a></td>
+    </tr>
+    <tr>
+      <td><a href="https://highscalability.com/pinterest-architecture-update-18-million-visitors-10x-growth/">Pinterest Architecture Update</a> (18M visitors, 10× growth)</td>
+      <td>Keeping architecture boring while growing 10×: stateless web servers, sharded MySQL, Redis for follower lists, Memcached for hot objects, and S3 + CDN for images.</td>
+      <td class="nw"><a href="#/ch/ch01">Ch 1</a>, <a href="#/ch/ch11">Ch 11</a></td>
+    </tr>
+  </tbody>
+</table>
+
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Notice how both Pinterest and Twitter embedded structure into 64-bit IDs—Twitter for time ordering, Pinterest to encode the MySQL shard ID right inside the primary key so lookups never need a separate directory table.”</div>
+
+@topic ch16-realtime | must | Real-world systems: chat, collaboration &amp; marketplaces | nav=Chat, collab &amp; market
+<div class="callout tip"><span class="ctitle">In one sentence</span>Five architectures where the server cannot just answer an HTTP request and forget you—it has to hold millions of live connections, converge concurrent edits, or match moving drivers and riders in real time.</div>
+
+<p>Stateless HTTP request-response is only half of system design. The moment you need instant delivery (chat), concurrent document editing (Google Docs), or live geospatial dispatch (Uber), connection state, concurrency models, and conflict resolution become the centre of the architecture.</p>
+
+<table>
+  <thead><tr><th>Reading (resolved link)</th><th>What it teaches in one line</th><th class="nw">Deepens</th></tr></thead>
+  <tbody>
+    <tr>
+      <td><a href="http://www.erlang-factory.com/upload/presentations/31/EugeneLetuchy-ErlangatFacebook.pdf">Erlang at Facebook (Facebook chat)</a> (PDF slides)</td>
+      <td>Using Erlang's lightweight actor processes and built-in message passing to hold millions of concurrent chat sessions and presence states on modest hardware.</td>
+      <td class="nw"><a href="#/ch/ch12">Ch 12</a></td>
+    </tr>
+    <tr>
+      <td>Facebook Chat <i>(Facebook Note — login wall / unavailable)</i></td>
+      <td>Early Facebook Chat architecture: separating channel servers (long-lived connections) from presence servers and web-tier message routing.</td>
+      <td class="nw"><a href="#/ch/ch12">Ch 12</a></td>
+    </tr>
+    <tr>
+      <td><a href="https://highscalability.com/the-whatsapp-architecture-facebook-bought-for-19-billion/">The WhatsApp Architecture Facebook Bought For $19 Billion</a></td>
+      <td>Running 450M+ monthly users with ~32 engineers: Erlang + FreeBSD tuned for 2M+ concurrent TCP connections per box, Mnesia for routing, and store-and-forward delivery.</td>
+      <td class="nw"><a href="#/ch/ch12">Ch 12</a></td>
+    </tr>
+    <tr>
+      <td><a href="https://neil.fraser.name/writing/sync/">Differential Synchronization (Google Docs)</a> (Neil Fraser)</td>
+      <td>A practical alternative to Operational Transformation (OT): continuously computing fuzzy text diffs against a shared shadow copy so collaborative edits converge even over flaky networks.</td>
+      <td class="nw"><a href="#/ch/ch15">Ch 15</a></td>
+    </tr>
+    <tr>
+      <td><a href="https://highscalability.com/how-uber-scales-their-real-time-market-platform/">How Uber Scales Their Real-Time Market Platform</a></td>
+      <td>Dispatching supply (drivers) to demand (riders) using a consistent-hashing ring (Ringpop) over Node.js/Go services, geospatial sharding by city/cell, and active-active datacenter failover.</td>
+      <td class="nw"><a href="#/ch/ch05">Ch 5</a>, <a href="#/ch/ch12">Ch 12</a></td>
+    </tr>
+  </tbody>
+</table>
+
+<div class="callout"><span class="ctitle">Why WhatsApp and Erlang still come up in interviews</span>You don't need to write Erlang to apply the lesson: when your bottleneck is <b>millions of idle-but-open sockets</b>, OS kernel limits (file descriptors, epoll/kqueue, TCP buffer memory) and per-connection memory footprint matter more than raw CPU speed.</div>
+
+@topic ch16-media | good | Real-world systems: video, photos &amp; recommendations | nav=Media &amp; ML
+<div class="callout tip"><span class="ctitle">In one sentence</span>Seven readings showing how video and photo platforms keep bandwidth bills survivable—and how Netflix pairs media delivery with offline/nearline/online recommendation pipelines and A/B testing.</div>
+
+<p>Media systems have a split personality. On one side sits a heavy <b>data plane</b> pushing gigabits of bytes through transcoders, object stores and CDNs. On the other sits a lightweight <b>control and intelligence plane</b> handling metadata, thumbnails, search, ranking and experiments. Mixing the two is how you melt a database.</p>
+
+<table>
+  <thead><tr><th>Reading (resolved link)</th><th>What it teaches in one line</th><th class="nw">Deepens</th></tr></thead>
+  <tbody>
+    <tr>
+      <td><a href="https://highscalability.com/youtube-architecture/">YouTube Architecture</a></td>
+      <td>Serving billions of video views by putting hot videos on CDNs, offloading thumbnails to dedicated servers, and scaling MySQL metadata with read replicas and sharding.</td>
+      <td class="nw"><a href="#/ch/ch14">Ch 14</a></td>
+    </tr>
+    <tr>
+      <td><a href="https://www.youtube.com/watch?v=w5WVu624fY8">Seattle Conference on Scalability: YouTube Scalability</a> (YouTube talk, Cuong Do)</td>
+      <td>Pragmatic scaling lessons from early YouTube: bottleneck-driven optimisation, Python web tier with C extensions, lighttpd for video, and why thumbnails were harder to cache than videos.</td>
+      <td class="nw"><a href="#/ch/ch14">Ch 14</a></td>
+    </tr>
+    <tr>
+      <td><a href="https://highscalability.com/instagram-architecture-14-million-users-terabytes-of-photos/">Instagram Architecture: 14 Million Users, Terabytes Of Photos, 100s Of Instances, Dozens Of Technologies</a></td>
+      <td>“Keep it simple” at scale: PostgreSQL sharded with custom 64-bit time+shard IDs, S3 + CloudFront for photos, Redis for activity feeds, and Gearman async workers—built by a tiny team.</td>
+      <td class="nw"><a href="#/ch/ch07">Ch 7</a>, <a href="#/ch/ch11">Ch 11</a>, <a href="#/ch/ch14">Ch 14</a></td>
+    </tr>
+    <tr>
+      <td><a href="https://highscalability.com/flickr-architecture/">Flickr Architecture</a></td>
+      <td>Sharded MySQL with dual-primary ticket servers for unique IDs, heavy Memcached usage, and separating photo storage from metadata—classic lamp-post architecture for photo apps.</td>
+      <td class="nw"><a href="#/ch/ch01">Ch 1</a>, <a href="#/ch/ch07">Ch 7</a>, <a href="#/ch/ch14">Ch 14</a></td>
+    </tr>
+    <tr>
+      <td><a href="https://medium.com/netflix-techblog/netflix-recommendations-beyond-the-5-stars-part-1-55838468f429">Netflix Recommendations: Beyond the 5 stars (Part 1)</a></td>
+      <td>Why “everything is a recommendation”: moving past simple star ratings to personalised rows, context, popularity vs. taste, and implicit viewing signals.</td>
+      <td class="nw"><a href="#/ch/ch11">Ch 11</a>, <a href="#/ch/ch14">Ch 14</a></td>
+    </tr>
+    <tr>
+      <td><a href="https://medium.com/netflix-techblog/netflix-recommendations-beyond-the-5-stars-part-2-d9b96aa399f5">Netflix Recommendations: Beyond the 5 stars (Part 2)</a></td>
+      <td>The three-tier ML serving architecture—<b>offline</b> (batch training), <b>nearline</b> (event-triggered updates), and <b>online</b> (low-latency serving)—which now appears in almost every ranking interview.</td>
+      <td class="nw"><a href="#/ch/ch11">Ch 11</a>, <a href="#/ch/ch14">Ch 14</a></td>
+    </tr>
+    <tr>
+      <td><a href="https://medium.com/netflix-techblog/its-all-a-bout-testing-the-netflix-experimentation-platform-4e1ca458c15">It's All A/Bout Testing: The Netflix Experimentation Platform</a></td>
+      <td>Designing an A/B testing platform: deterministic user bucketing, isolating overlapping experiments, metric attribution, and proving an architectural or ranking change actually helped.</td>
+      <td class="nw"><a href="#/ch/ch11">Ch 11</a>, <a href="#/ch/ch14">Ch 14</a></td>
+    </tr>
+  </tbody>
+</table>
+
+@topic ch16-overviews | good | Real-world systems: full-stack company overviews | nav=Company stacks
+<div class="callout tip"><span class="ctitle">In one sentence</span>Five wide-angle snapshots showing how monoliths evolve into service-oriented architectures, multi-region fleets, and custom infrastructure as traffic multiplies by 1,000×.</div>
+
+<p>The final five entries in the book's Real-world systems list zoom out from individual subsystems to whole companies. Read them to see the <i>evolution</i>: nobody starts with 500 microservices and Kafka on day one. Every one of these companies started simple and split components only when a specific bottleneck forced their hand.</p>
+
+<table>
+  <thead><tr><th>Reading (resolved link)</th><th>What it teaches in one line</th><th class="nw">Deepens</th></tr></thead>
+  <tbody>
+    <tr>
+      <td><a href="https://www.infoq.com/presentations/Scale-at-Facebook">Scale at Facebook</a> (InfoQ talk, Aditya Agarwal)</td>
+      <td>Scaling a PHP + MySQL web app into a global platform with Memcached, Thrift RPC, Scribe logging, Haystack, and continuous release engineering.</td>
+      <td class="nw"><a href="#/ch/ch01">Ch 1</a>, <a href="#/ch/ch11">Ch 11</a></td>
+    </tr>
+    <tr>
+      <td><a href="https://highscalability.com/amazon-architecture/">Amazon Architecture</a></td>
+      <td>The shift from monolith to strict service-oriented architecture (SOA): teams own their services and data stores behind APIs, enabling independent scaling and deployment.</td>
+      <td class="nw"><a href="#/ch/ch01">Ch 1</a>, <a href="#/ch/ch06">Ch 6</a></td>
+    </tr>
+    <tr>
+      <td><a href="https://highscalability.com/a-360-degree-view-of-the-entire-netflix-stack/">A 360 Degree View Of The Entire Netflix Stack</a></td>
+      <td>Cloud-native microservices on AWS paired with a custom CDN (Open Connect) for video bytes, chaos engineering, and resilient client-side load balancing.</td>
+      <td class="nw"><a href="#/ch/ch01">Ch 1</a>, <a href="#/ch/ch14">Ch 14</a></td>
+    </tr>
+    <tr>
+      <td><a href="https://highscalability.com/google-architecture/">Google Architecture</a></td>
+      <td>Running web search on clusters of commodity machines using GFS, MapReduce, Bigtable and partitioned inverted indexes—trading exotic hardware for software fault tolerance.</td>
+      <td class="nw"><a href="#/ch/ch01">Ch 1</a>, <a href="#/ch/ch09">Ch 9</a></td>
+    </tr>
+    <tr>
+      <td>A Brief History of Scaling LinkedIn <i>(404 dead link on engineering.linkedin.com)</i></td>
+      <td>Evolving from a single Java monolith (“Leo”) to dedicated graph/search services, read replicas, SOA (Rest.li), and event pipelines that birthed Apache Kafka, Voldemort and Espresso.</td>
+      <td class="nw"><a href="#/ch/ch01">Ch 1</a>, <a href="#/ch/ch06">Ch 6</a></td>
+    </tr>
+  </tbody>
+</table>
+{{errata:ch16-e-deadlinks}}
+
+@topic ch16-blogs | good | Company engineering blogs: all 37, updated | nav=Engineering blogs
+<div class="callout tip"><span class="ctitle">In one sentence</span>Before interviewing with a company, read three recent posts from its engineering blog—you'll learn its real stack, its vocabulary, and the exact scaling pain it cares about.</div>
+
+<p>The book lists 37 engineering blogs and study hubs alphabetically. Over the years since publication, more than a third of those URLs moved domains, merged into corporate newsrooms, or went dark. Below is the complete list of all 37 entries from the book, grouped by domain so you can pick what matches your target interviews, with every moved or broken URL noted honestly.</p>
+
+<h4>1. Hyperscalers &amp; consumer giants</h4>
+<table>
+  <thead><tr><th>Company</th><th>Current / resolved URL</th><th>Status &amp; what it is best for</th></tr></thead>
+  <tbody>
+    <tr><td><b>Amazon</b></td><td><a href="https://developer.amazon.com/apps-and-games/blogs">developer.amazon.com/apps-and-games/blogs</a></td><td>Redirected from book's URL (apps/games focus; for distributed systems also check AWS Architecture Blog).</td></tr>
+    <tr><td><b>Facebook (Meta)</b></td><td><a href="https://engineering.fb.com/">engineering.fb.com</a></td><td><b>Moved</b> from <code>code.facebook.com/posts</code> (400). Storage, caching, AI infra, social graph.</td></tr>
+    <tr><td><b>Google</b></td><td><a href="https://developers.googleblog.com/">developers.googleblog.com</a></td><td>Active. Platform updates, cloud, web, AI and developer tooling.</td></tr>
+    <tr><td><b>Netflix</b></td><td><a href="https://medium.com/netflix-techblog">medium.com/netflix-techblog</a></td><td>Active. Microservices resilience, chaos engineering, CDN, data pipelines, ML.</td></tr>
+    <tr><td><b>Yahoo</b></td><td><a href="https://yahooeng.tumblr.com/">yahooeng.tumblr.com</a></td><td>Historical archive. Early Hadoop, Vespa, and web-scale serving posts.</td></tr>
+  </tbody>
+</table>
+
+<h4>2. Social, media &amp; communication</h4>
+<table>
+  <thead><tr><th>Company</th><th>Current / resolved URL</th><th>Status &amp; what it is best for</th></tr></thead>
+  <tbody>
+    <tr><td><b>Instagram</b></td><td><a href="https://medium.com/@instagrameng">medium.com/@instagrameng</a> &amp; <a href="https://engineering.fb.com/">engineering.fb.com</a></td><td><b>Broken/moved</b> (<code>engineering.instagram.com</code> times out). Newer posts live on Engineering at Meta.</td></tr>
+    <tr><td><b>LinkedIn</b></td><td><a href="https://www.linkedin.com/blog/engineering">linkedin.com/blog/engineering</a></td><td><b>Moved</b> from <code>engineering.linkedin.com/blog</code>. Kafka, Pinot, search, feed ranking, multi-DC.</td></tr>
+    <tr><td><b>Nextdoor</b></td><td><a href="https://engblog.nextdoor.com/">engblog.nextdoor.com</a></td><td>Active. Geospatial feeds, moderation, search and local-graph indexing.</td></tr>
+    <tr><td><b>Pinterest</b></td><td><a href="https://medium.com/pinterest-engineering">medium.com/pinterest-engineering</a></td><td><b>Moved</b> (book's <code>engineering.pinterest.com</code> now redirects to a careers page). MySQL sharding, visual search, ads.</td></tr>
+    <tr><td><b>Quora</b></td><td><a href="https://engineering.quora.com/">engineering.quora.com</a></td><td>Active. Feed ranking, Python performance, ML serving, caching.</td></tr>
+    <tr><td><b>Reddit</b></td><td><a href="https://redditinc.com/news">redditinc.com/news</a></td><td><b>Redirected</b> from <code>redditblog.com</code> to corporate news (engineering posts now live under Reddit's engineering/blog channels).</td></tr>
+    <tr><td><b>Slack</b></td><td><a href="https://slack.engineering/">slack.engineering</a></td><td>Active. Real-time messaging, Vitess/MySQL sharding, search, incident write-ups.</td></tr>
+    <tr><td><b>SoundCloud</b></td><td><a href="https://developers.soundcloud.com/blog/">developers.soundcloud.com/blog</a></td><td>Active. Microservices, Prometheus (born here), audio streaming.</td></tr>
+    <tr><td><b>Spotify</b></td><td><a href="https://labs.spotify.com/">labs.spotify.com</a></td><td>Active (engineering posts also appear on Spotify Engineering). Backstage, audio recommendations, data pipelines.</td></tr>
+    <tr><td><b>Twitter (X)</b></td><td><a href="https://blog.x.com/engineering/en_us.html">blog.x.com/engineering/en_us.html</a></td><td><b>Moved</b> from <code>blog.twitter.com</code>. Timelines, caching, Snowflake, Finagle, Manhattan.</td></tr>
+    <tr><td><b>Zoom</b></td><td><a href="https://medium.com/zoom-developer-blog">medium.com/zoom-developer-blog</a></td><td>Active. Real-time audio/video transport, SDKs and low-latency media routing.</td></tr>
+  </tbody>
+</table>
+
+<h4>3. Marketplaces, commerce &amp; fintech</h4>
+<table>
+  <thead><tr><th>Company</th><th>Current / resolved URL</th><th>Status &amp; what it is best for</th></tr></thead>
+  <tbody>
+    <tr><td><b>Airbnb</b></td><td><a href="https://medium.com/airbnb-engineering">medium.com/airbnb-engineering</a></td><td>Active. Search ranking, payments/double-entry ledgers, service-oriented migrations.</td></tr>
+    <tr><td><b>eBay</b></td><td><a href="https://innovation.ebayinc.com/stories/">innovation.ebayinc.com/stories</a></td><td><b>Moved</b> from <code>ebaytechblog.com</code>. Search, commerce scale, high-throughput messaging.</td></tr>
+    <tr><td><b>Groupon</b></td><td><a href="https://medium.com/groupon-eng">medium.com/groupon-eng</a></td><td><b>Moved</b> from <code>engineering.groupon.com</code>. E-commerce architecture and service splits.</td></tr>
+    <tr><td><b>Instacart</b></td><td><a href="https://tech.instacart.com/">tech.instacart.com</a></td><td>Active. Real-time inventory, fulfilment routing, search and ML pricing.</td></tr>
+    <tr><td><b>PayPal</b></td><td><a href="https://medium.com/paypal-tech">medium.com/paypal-tech</a></td><td><b>Moved</b> (book's <code>paypal-engineering.com</code> redirects to Medium). Payments, fraud detection, risk pipelines.</td></tr>
+    <tr><td><b>Shopify</b></td><td><a href="https://shopify.engineering/">shopify.engineering</a></td><td><b>Moved</b> from <code>engineering.shopify.com</code>. Flash-sale resilience, pod architecture, MySQL sharding.</td></tr>
+    <tr><td><b>Stripe</b></td><td><a href="https://stripe.dev/blog/topic/engineering">stripe.dev/blog/topic/engineering</a></td><td><b>Moved</b> from <code>stripe.com/blog/engineering</code>. Idempotency, rate limiting, zero-downtime migrations, ledgers.</td></tr>
+    <tr><td><b>Thumbtack</b></td><td><a href="https://www.thumbtack.com/engineering">thumbtack.com/engineering</a></td><td>Active. Marketplace matching, search relevance and backend reliability.</td></tr>
+    <tr><td><b>Uber</b></td><td><a href="https://eng.uber.com/">eng.uber.com</a></td><td>Active. Geospatial indexing (H3), Schemaless/Docstore, real-time pricing, observability.</td></tr>
+    <tr><td><b>Yelp</b></td><td><a href="https://engineeringblog.yelp.com/">engineeringblog.yelp.com</a></td><td>Active. Search (Elasticsearch), streaming data connectors, local discovery.</td></tr>
+  </tbody>
+</table>
+
+<h4>4. Developer, productivity &amp; infrastructure</h4>
+<table>
+  <thead><tr><th>Company</th><th>Current / resolved URL</th><th>Status &amp; what it is best for</th></tr></thead>
+  <tbody>
+    <tr><td><b>Asana</b></td><td><a href="https://asana.com/inside-asana/engineering-spotlight">asana.com/inside-asana/engineering-spotlight</a></td><td><b>Moved</b> from <code>blog.asana.com/category/eng</code>. Real-time sync (LunaDb), collaborative state.</td></tr>
+    <tr><td><b>Atlassian</b></td><td><a href="https://atlassianblog.wpengine.com/">atlassianblog.wpengine.com</a></td><td><b>Redirected</b> from <code>developer.atlassian.com/blog</code>. Multi-tenant SaaS, cloud migrations.</td></tr>
+    <tr><td><b>BitTorrent</b></td><td><code>http://engineering.bittorrent.com</code></td><td><b>Down (HTTP 500)</b>. Historically covered peer-to-peer DHTs and piece distribution.</td></tr>
+    <tr><td><b>Cloudera</b></td><td><a href="https://www.cloudera.com/blog.html">cloudera.com/blog.html</a></td><td><b>Moved</b> from <code>blog.cloudera.com</code>. Big data, Hadoop/Spark/Iceberg ecosystems.</td></tr>
+    <tr><td><b>Docker</b></td><td><a href="https://www.docker.com/blog/">docker.com/blog</a></td><td><b>Moved</b> from <code>blog.docker.com</code>. Containers, image registries and build tooling.</td></tr>
+    <tr><td><b>Dropbox</b></td><td><a href="https://dropbox.tech/">dropbox.tech</a></td><td><b>Moved</b> from <code>blogs.dropbox.com/tech</code>. Magic Pocket storage, sync engines, metadata databases.</td></tr>
+    <tr><td><b>GitHub</b></td><td><a href="https://githubengineering.com/">githubengineering.com</a></td><td>Active (also <a href="https://github.blog/engineering/">github.blog/engineering</a>). MySQL HA, Git storage, load balancing, incident post-mortems.</td></tr>
+    <tr><td><b>Mixpanel</b></td><td><a href="https://mixpanel.com/blog/">mixpanel.com/blog</a></td><td>Active. Event ingestion, time-series and columnar analytics queries.</td></tr>
+    <tr><td><b>Salesforce</b></td><td><a href="https://developer.salesforce.com/blogs/engineering">developer.salesforce.com/blogs/engineering</a></td><td>Active. Multi-tenant database architecture, metadata-driven platforms.</td></tr>
+  </tbody>
+</table>
+
+<h4>5. Architecture aggregators &amp; study primers</h4>
+<table>
+  <thead><tr><th>Resource</th><th>Current / resolved URL</th><th>Status &amp; what it is best for</th></tr></thead>
+  <tbody>
+    <tr><td><b>High Scalability</b></td><td><a href="https://highscalability.com/">highscalability.com</a></td><td>Active (now HTTPS). Long-running archive of company architecture case studies.</td></tr>
+    <tr><td><b>System Design Primer</b></td><td><a href="https://github.com/donnemartin/system-design-primer">github.com/donnemartin/system-design-primer</a></td><td>Active. Open-source GitHub guide with flashcards, trade-off summaries and worked examples.</td></tr>
+  </tbody>
+</table>
+{{errata:ch16-e-blogs}}
+
+@topic ch16-primitives | must | The playbook synthesis: symptoms to building blocks | nav=Playbook map
+<div class="callout tip"><span class="ctitle">In one sentence</span>Every system design interview—even one you've never seen before—is a remix of about a dozen core primitives from Chapters 1 through 15.</div>
+
+<p>When candidates freeze on an unfamiliar prompt, it's rarely because they lack knowledge. It's because their knowledge is filed by <i>product name</i> (“how to build YouTube”, “how to build Twitter”) instead of by <i>symptom and primitive</i>. Refile everything you learned in this playbook by the problem it solves:</p>
+
+<diagram caption="Figure 16-3 · From interview bottleneck to playbook building block">
+box prob "Spot the core bottleneck" @0,1.2 accent
+box rw "Read-heavy / hot data\n~Cache-aside · CDN · Replicas" @1.9,0
+box wr "Write-heavy / spiky\n~Queues · LSM-tree · Sharding" @1.9,1.2
+box rt "Live / stateful\n~WebSocket · Long poll · Heartbeat" @1.9,2.4
+box id "Ordering / dedup / limits\n~Snowflake · Bloom · Token bucket" @3.8,1.2
+prob -> rw "Ch 1, 11, 14"
+prob -> wr "Ch 1, 6, 10, 12"
+prob -> rt "Ch 12, 15"
+rw -> id "protect &amp; key" bend=hv muted
+wr -> id "protect &amp; key" muted
+rt -> id "protect &amp; key" bend=hv muted
+</diagram>
+
+<table>
+  <thead><tr><th>Symptom or requirement</th><th>Go-to building blocks</th><th class="nw">Playbook chapter</th></tr></thead>
+  <tbody>
+    <tr><td>Traffic outgrows one box or one region</td><td>Stateless web tier, L7 load balancer, read replicas, cache-aside, CDN, multi-DC</td><td class="nw"><a href="#/ch/ch01">Ch 1</a></td></tr>
+    <tr><td>Need to size servers, QPS, bandwidth, storage</td><td>Powers of 2, 86,400 s/day ≈ 10<sup>5</sup>, peak = 2×–5× avg, latency hierarchy</td><td class="nw"><a href="#/ch/ch02">Ch 2</a></td></tr>
+    <tr><td>Protect APIs from bursts, bots or retry storms</td><td>API gateway, token/leaky bucket, sliding window counter, Redis Lua atomic check, HTTP 429</td><td class="nw"><a href="#/ch/ch04">Ch 4</a></td></tr>
+    <tr><td>Partition keys across nodes that come and go</td><td>Consistent hashing with virtual nodes (or weighted vnodes / bounded loads)</td><td class="nw"><a href="#/ch/ch05">Ch 5</a></td></tr>
+    <tr><td>High-availability storage with tunable consistency</td><td>Replication, quorum (N/R/W), sloppy quorum + hinted handoff, vector clocks, Merkle trees, LSM-tree + Bloom filters</td><td class="nw"><a href="#/ch/ch06">Ch 6</a></td></tr>
+    <tr><td>Unique, roughly time-sorted 64-bit keys at scale</td><td>Snowflake (timestamp + datacenter/worker + sequence), UUIDv7, ticket servers</td><td class="nw"><a href="#/ch/ch07">Ch 7</a></td></tr>
+    <tr><td>Compact tokens and fast redirect/lookup paths</td><td>Base-62 encoding vs. hash + collision check, 301/302 + Cache-Control</td><td class="nw"><a href="#/ch/ch08">Ch 8</a></td></tr>
+    <tr><td>Polite, fault-tolerant ingestion of external URLs</td><td>URL frontier (priority + per-host politeness queues), DNS cache, content/URL dedup</td><td class="nw"><a href="#/ch/ch09">Ch 9</a></td></tr>
+    <tr><td>Reliable async fanout across external providers</td><td>Per-channel message queues, workers, retry with backoff, templates, dedup event ID, rate limits</td><td class="nw"><a href="#/ch/ch10">Ch 10</a></td></tr>
+    <tr><td>Personalised feeds with celebrity hotspots</td><td>Hybrid fanout (push for normal users, pull for celebrities), multi-layer cache</td><td class="nw"><a href="#/ch/ch11">Ch 11</a></td></tr>
+    <tr><td>Bi-directional real-time delivery &amp; presence</td><td>Stateful WebSocket servers, service discovery, per-user sync queue, heartbeat presence</td><td class="nw"><a href="#/ch/ch12">Ch 12</a></td></tr>
+    <tr><td>Sub-100 ms prefix lookup over millions of terms</td><td>Trie with cached top-k at every node, offline/streaming aggregation pipeline, browser caching</td><td class="nw"><a href="#/ch/ch13">Ch 13</a></td></tr>
+    <tr><td>Large binary uploads, processing &amp; global streaming</td><td>Pre-signed URLs, DAG transcoding pipeline, GOP splitting, object storage + CDN long-tail strategy</td><td class="nw"><a href="#/ch/ch14">Ch 14</a></td></tr>
+    <tr><td>Multi-device file sync &amp; version history</td><td>Chunking (delta sync), metadata DB vs. object store, long-polling notifications, conflict branching</td><td class="nw"><a href="#/ch/ch15">Ch 15</a></td></tr>
+  </tbody>
+</table>
+
+@topic ch16-whatif | must | What if they ask a system that isn't in the book? | whatif | nav=What if…?
+<p>In real interviews, you will almost certainly get a prompt that does <i>not</i> appear as a chapter title in this book. That is the whole point of studying principles instead of memorising scripts. Start with this 10-system <b>pattern-transfer map</b>, then walk through the five biggest architectural forks you'll hit when stepping off the book's map.</p>
+
+<h4>Pattern-transfer map: 10 common unseen interview prompts</h4>
+<table>
+  <thead><tr><th>Unseen prompt</th><th>Playbook building blocks you reuse</th><th>The one genuinely new problem</th></tr></thead>
+  <tbody>
+    <tr><td><b>1. Ride sharing (Uber / Lyft)</b></td><td>WebSockets &amp; heartbeats (<a href="#/ch/ch12">Ch 12</a>), consistent hashing (<a href="#/ch/ch05">Ch 5</a>), async notifications (<a href="#/ch/ch10">Ch 10</a>)</td><td><b>Geospatial indexing</b> (geohash, quadtree, Google S2 / Uber H3) + two-sided matching &amp; ETA routing.</td></tr>
+    <tr><td><b>2. Ticket booking (Ticketmaster)</b></td><td>CDN + read replicas for browsing (<a href="#/ch/ch01">Ch 1</a>), rate limiting (<a href="#/ch/ch04">Ch 4</a>), message queues (<a href="#/ch/ch10">Ch 10</a>)</td><td><b>Temporary seat holds</b> with strict exclusivity (no double-booking) + virtual waiting room for on-sale spikes.</td></tr>
+    <tr><td><b>3. Payment system (Stripe / PayPal)</b></td><td>Rate limiting (<a href="#/ch/ch04">Ch 4</a>), unique IDs (<a href="#/ch/ch07">Ch 7</a>), async retries (<a href="#/ch/ch10">Ch 10</a>)</td><td><b>Idempotency keys</b>, double-entry ledger, transactional outbox, and external PSP reconciliation.</td></tr>
+    <tr><td><b>4. Distributed cache (Memcached / Redis)</b></td><td>Consistent hashing (<a href="#/ch/ch05">Ch 5</a>), replication &amp; partitioning (<a href="#/ch/ch06">Ch 6</a>), hot-key mitigation (<a href="#/ch/ch11">Ch 11</a>)</td><td><b>Eviction policies</b> (LRU/LFU, slab allocation), thundering-herd leases, and cache-node failure handling.</td></tr>
+    <tr><td><b>5. Typeahead for maps (Google Maps)</b></td><td>Trie with cached top-k (<a href="#/ch/ch13">Ch 13</a>), multi-region edge caching (<a href="#/ch/ch01">Ch 1</a>)</td><td><b>Location-biased ranking</b>: prefix matches must be scored by distance to the user's viewport, not just global popularity.</td></tr>
+    <tr><td><b>6. Metrics &amp; monitoring (Datadog / Prometheus)</b></td><td>Write-heavy ingestion queues (<a href="#/ch/ch10">Ch 10</a>), LSM-tree storage (<a href="#/ch/ch06">Ch 6</a>), alerting pipeline (<a href="#/ch/ch10">Ch 10</a>)</td><td><b>Time-series compression</b> (delta-of-deltas, Gorilla), rollups/downsampling, and pull vs. push metric collection.</td></tr>
+    <tr><td><b>7. Ad click aggregation</b></td><td>Kafka/queues &amp; deduplication (<a href="#/ch/ch10">Ch 10</a>), batch/stream aggregation (<a href="#/ch/ch13">Ch 13</a>)</td><td><b>Watermarks &amp; late-arriving events</b>, exactly-once aggregation windows, and click-fraud filtering.</td></tr>
+    <tr><td><b>8. E-commerce flash sale</b></td><td>CDN + static product pages (<a href="#/ch/ch01">Ch 1</a>), token-bucket rate limiting (<a href="#/ch/ch04">Ch 4</a>), queues (<a href="#/ch/ch10">Ch 10</a>)</td><td><b>Hot-SKU inventory contention</b>: atomic decrement in Redis/Lua or sharded inventory buckets without overselling.</td></tr>
+    <tr><td><b>9. Collaborative doc (Google Docs)</b></td><td>WebSockets (<a href="#/ch/ch12">Ch 12</a>), versioned snapshots in object storage (<a href="#/ch/ch15">Ch 15</a>)</td><td><b>Concurrent edit convergence</b>: Operational Transformation (OT), Differential Synchronization, or CRDTs.</td></tr>
+    <tr><td><b>10. File CDN / edge network</b></td><td>Consistent hashing (<a href="#/ch/ch05">Ch 5</a>), object storage (<a href="#/ch/ch14">Ch 14</a>), HTTP Cache-Control (<a href="#/ch/ch01">Ch 1</a>)</td><td><b>Anycast / GeoDNS routing</b>, tiered origin shielding, request coalescing, and global cache invalidation/purging.</td></tr>
+  </tbody>
+</table>
+
+<whatif title="What if… the unseen prompt demands strict ACID transactions (ticket booking, payments, flash sales)?" taken="Eventual consistency and async fanout (the default in Chapters 6, 11, 12, 14)." other="Zero double-booking and zero double-charging, even under 100× spike traffic.">
+<h5>What you'd be building instead</h5>
+<p>A two-speed architecture: a massively cached, eventually consistent <b>browsing plane</b> separated cleanly from a strongly consistent, serialized <b>booking/ledger plane</b>.</p>
+<h5>How the design changes</h5>
+<ul>
+  <li><b>Browsing stays cheap.</b> Event details, seat maps (slightly stale is fine), and product pages sit behind a CDN and read replicas.</li>
+  <li><b>Reservations use atomic state transitions.</b> A seat moves <code>AVAILABLE → HELD (expires_at) → BOOKED</code> inside a single relational transaction (<code>SELECT … FOR UPDATE</code> or optimistic locking with a version column), or an atomic Redis Lua script for flash-sale stock counts.</li>
+  <li><b>Every mutating API requires an idempotency key.</b> Network timeouts happen after a charge succeeds; storing the idempotency key alongside the ledger entry in the same DB transaction guarantees a retry never charges twice.</li>
+  <li><b>Absorb spikes before the DB.</b> Put a virtual waiting room (queue + short-lived booking token) in front of the checkout database so 500,000 fans don't hammer row locks simultaneously.</li>
+</ul>
+<h5>Choose it or avoid it?</h5>
+<p>Use strict consistency <i>only</i> on the tiny critical section (the seat hold, the inventory decrement, the ledger debit). Keeping the rest of the system eventually consistent is how you survive both correctness and scale.</p>
+</whatif>
+
+<whatif title="What if… the unseen prompt is geospatial and real-time (ride sharing, nearby places, maps typeahead)?" taken="Key-based or prefix-based lookups (Chapters 6, 8, 13)." other="Queries by 2D proximity (“drivers within 3 km of me right now”).">
+<h5>How the design changes</h5>
+<ul>
+  <li><b>Hash 2D coordinates into 1D cells.</b> Standard B-trees hate 2D range queries (<code>lat BETWEEN … AND lon BETWEEN …</code>). Convert <code>(lat, lon)</code> into a hierarchical spatial index—<b>Geohash</b>, <b>Quadtree</b>, <b>Google S2</b>, or <b>Uber H3</b>—so nearby points share a prefix or cell ID.</li>
+  <li><b>Always query the cell plus its neighbours.</b> Two points 50 metres apart can sit on opposite sides of a cell boundary; checking the 8 surrounding cells (or H3 k-ring) prevents boundary misses.</li>
+  <li><b>Separate static POIs from moving drivers.</b> Restaurants barely move (quadtree or read-replica spatial index, heavily cached). Drivers ping every 3–5 seconds (keep active driver locations in memory—Redis GEO or a sharded in-memory location service—and expire stale entries with a TTL).</li>
+</ul>
+<h5>Choose it or avoid it?</h5>
+<p>Geohash/H3 shines for uniform moving-object updates (fixed grid, O(1) cell lookup). Quadtrees shine for static, unevenly dense data (dense Manhattan vs. empty desert) where you want every leaf to hold roughly the same number of places.</p>
+</whatif>
+
+<whatif title="What if… the unseen prompt is a high-volume streaming analytics pipeline (metrics, ad click aggregation)?" taken="Request-response services with point lookups and small batch jobs (Chapters 1, 13)." other="Millions of events per second aggregated into real-time dashboards and billing tables.">
+<h5>How the design changes</h5>
+<ul>
+  <li><b>Ingest through a partitioned append-only log (Kafka).</b> Decouple stateless collectors from stream processors, partition by metric/ad ID, and retain raw events so you can replay after a bug.</li>
+  <li><b>Time is messy: event time ≠ processing time.</b> Mobile clients go offline and flush clicks 10 minutes later. Use <b>event-time tumbling/sliding windows</b> with <b>watermarks</b> to decide when a window is “complete enough”, plus a reconciliation/re-computation batch job for billing-grade accuracy.</li>
+  <li><b>Store aggregates, not just raw rows.</b> Metrics systems use specialised time-series databases with columnar/delta compression and automatic downsampling (10s raw → 1m → 1h rollups).</li>
+</ul>
+<h5>Choose it or avoid it?</h5>
+<p>Always ask: “Does this drive a live dashboard (approximate, low latency) or a customer invoice (exact, late events reconciled)?” Many real pipelines run both: a fast stream path for dashboards and a nightly batch reconciliation path for billing (Lambda/Kappa patterns).</p>
+</whatif>
+
+<whatif title="What if… the unseen prompt is real-time collaborative editing (Google Docs) instead of file sync (Google Drive)?" taken="Whole-file or 4 MB chunk sync with conflict copies (Chapter 15)." other="Ten people typing in the same paragraph simultaneously with sub-100 ms convergence.">
+<h5>How the design changes</h5>
+<ul>
+  <li><b>Sync operations, not chunks.</b> Sending a 4 MB block per keystroke is impossible. Clients send tiny edits (<code>insert("a", pos=42)</code>) over persistent WebSockets.</li>
+  <li><b>Pin one document to one collaboration server (or shard).</b> Unlike stateless file uploads, active editors of doc #99 connect to the same server (found via consistent hashing / coordination) so edits are ordered cleanly.</li>
+  <li><b>Pick a convergence algorithm.</b> <b>Operational Transformation (OT)</b> transforms concurrent operations on a central server so every client lands on the same text. <b>Differential Synchronization</b> (linked in this chapter) exchanges diffs against shadow copies. <b>CRDTs</b> (Conflict-free Replicated Data Types) make operations mathematically commutative so even offline/P2P edits merge without a central server.</li>
+</ul>
+<h5>Choose it or avoid it?</h5>
+<p>OT is battle-tested for centralised web editors like Google Docs (smaller metadata overhead, simpler access control). CRDTs are the modern pick when offline-first or peer-to-peer editing matters (e.g., local-first apps and collaborative whiteboards).</p>
+</whatif>
+
+<whatif title="What if… you only have two weeks before your interview—how should you use Chapter 16?" taken="Reading all 33 architecture links and 37 company blogs end to end." other="14 days on the clock and a real interview loop coming up.">
+<h5>What you'd do instead</h5>
+<p>Do <i>not</i> try to read 70 links. Passive reading feels productive and barely moves your interview performance.</p>
+<h5>A high-leverage 14-day plan</h5>
+<ul>
+  <li><b>Days 1–5: Read 5 foundational papers/posts deeply.</b> Pick Dynamo, Scaling Memcache at Facebook, TAO, Twitter Timelines at Scale, and Haystack (or Dropbox). For each, sketch the architecture from memory on a blank page the next day.</li>
+  <li><b>Days 6–10: Do 4 timed 45-minute mock designs</b> on unseen prompts from the pattern-transfer table above (ride sharing, ticket booking, payment system, ad click aggregation). Follow Chapter 3's 4-step clock strictly.</li>
+  <li><b>Days 11–14: Target your specific companies.</b> Read 2–3 recent engineering blog posts from each company you are interviewing with, and review your weakest chapters' drills and follow-up cards in this playbook.</li>
+</ul>
+<h5>Choose it or avoid it?</h5>
+<p>Two timed mocks + five deeply digested papers beat skimming fifty blog posts every time. Save the broad blog reading for the long-term habit <i>after</i> the interview loop.</p>
+</whatif>
+
+@topic ch16-wrap | must | Afterword: from reading to building | wrap | nav=Afterword
+<div class="callout tip"><span class="ctitle">In one sentence</span>Finishing the book is the end of the syllabus and the start of the habit: practice out loud, build small things, and keep reading how real systems fail.</div>
+
+<p>The book's <b>Afterword</b> (p. 269) is brief and warm. Alex Xu congratulates you for having the discipline to work all the way through the guide, reminds you that landing a dream job is a long journey that takes sustained effort, and leaves you with the simplest truth in interview prep: <b>practice makes perfect</b>. (He also thanks readers and invites feedback, reviews, and error reports—an invitation this playbook took seriously with every errata note along the way.)</p>
+
+<h4>How to turn this playbook into muscle memory</h4>
+<ol class="flow">
+  <li><b>Speak your designs out loud.</b> Reading an architecture feels easy; driving a 45-minute whiteboard session while answering curveballs is a different skill. Practice with a timer and a blank canvas.</li>
+  <li><b>Drill the numbers until they feel automatic.</b> One million requests/day is ~12 QPS; 100 million/day is ~1,200 QPS; 1 KB × 1 billion is 1 TB. Fast, calm arithmetic buys you ten extra minutes for the deep dive.</li>
+  <li><b>Build one toy version of a hard primitive.</b> Implement a Redis Lua token bucket, a consistent hash ring with virtual nodes, or a tiny LSM-tree in a weekend. One afternoon of code beats ten pages of diagrams.</li>
+  <li><b>Read post-mortems, not just launch blogs.</b> Launch posts show the happy path; outage post-mortems (from GitHub, Slack, Cloudflare, Stripe) teach you how real distributed systems actually break—retry storms, thundering herds, clock skew, and cascading timeouts.</li>
+</ol>
+
+<div class="callout say"><span class="ctitle">🎙 The closing mindset</span>“You don't need to know every system on earth. You need a calm 4-step framework, a dozen sharp building blocks, honest trade-offs, and the curiosity to ask what breaks at 10× scale. You already have all four.”</div>
+
+@compare Four ways to keep levelling up at system design
+Resource | Time investment | Freshness | Depth | Best for | Blind spot
+<b>Seminal papers</b> (Dynamo, GFS, Bigtable, Memcache, TAO, Haystack) | 1–2 hours each | Timeless principles; older hardware/stack details | Very high: exact algorithms, measurements, failure modes | Building deep mental models of storage, caching and consensus | Easy to over-apply hyperscale custom infra to normal startup problems
+<b>Company engineering blogs</b> (Stripe, Slack, Uber, Netflix, Meta) | 15–30 min per post | High (2020s stacks, modern cloud &amp; managed DBs) | Medium–high: real migrations, numbers and trade-offs | Prepping for a specific company loop; seeing how modern teams evolve | Often survivorship-biased; launch posts hide rough edges
+<b>Architecture summaries</b> (High Scalability, System Design Primer) | 10–15 min per summary | Mixed (many classics are 2010–2015) | Low–medium: high-level boxes and bullet points | Fast breadth and spotting recurring patterns across companies | Second-hand summaries can simplify away crucial failure modes
+<b>Timed mocks &amp; small prototypes</b> | 45–60 min per mock | Always current | High on communication, pacing and edge cases | Converting passive knowledge into interview-day fluency | Without feedback or reading, you can repeat the same blind spots
+
+@drill ch16-d1 | Pattern transfer: size a Ride-Sharing Location Service (Uber)
+<p>An interviewer asks you to design a <b>ride-sharing dispatch system</b> (not in the book). You reuse Chapter 12's persistent connections and add a geospatial index (H3/Geohash) in memory. Now size the <b>location ingestion</b> tier: assume <b>1,000,000</b> active drivers online at peak, each sending a GPS ping every <b>4 seconds</b>, and each driver's live state record takes <b>100 bytes</b> in memory (driver ID, lat, lon, cell ID, timestamp, status).</p>
+@step
+<p><b>Compute location-update QPS.</b> 1,000,000 drivers ÷ 4 seconds = <b>250,000 writes/sec</b>. That is far too hot for a single relational primary, which immediately justifies keeping live locations in an in-memory store (or sharded location service) with TTL expiry rather than hammering disk on every ping.</p>
+@step
+<p><b>Compute total live memory.</b> 1,000,000 drivers × 100 bytes = <b>100 MB</b> of raw data (call it ~300–500 MB with index and hash-table overhead). The entire world's active drivers easily fit in RAM—even on a single machine's memory budget, though you shard by city/region for write QPS, fault isolation and low latency.</p>
+@step
+<p><b>Compute inbound bandwidth</b> (assume 100 bytes payload + overhead ≈ 150 bytes/ping). 250,000 pings/sec × 150 bytes = <b>37.5 MB/s</b> (~300 Mbps)—completely manageable across a small fleet of regional ingestion servers.</p>
+@answer
+<p><b>250,000 writes/sec, ~100 MB raw live state, ~37.5 MB/s inbound.</b> The takeaway for the interview: the bottleneck is <i>write QPS and spatial query fanout</i>, not storage capacity. Keep live state in memory, shard by geographic region/city, and sample/batch only what you need to cold storage for trip history and analytics.</p>
+<calc title="Ride-sharing location service sizing">{"inputs":[{"id":"drivers","label":"Peak active drivers","value":1000000},{"id":"interval","label":"Ping interval (seconds)","value":4},{"id":"rec","label":"Bytes per live driver record","value":100},{"id":"pkt","label":"Bytes per network ping (with overhead)","value":150}],"outputs":[{"id":"qps","label":"Location update QPS","expr":"drivers/interval","fmt":"int","unit":"writes/s","show":"active drivers ÷ ping interval"},{"label":"Raw in-memory state","expr":"drivers*rec","fmt":"bytes","show":"active drivers × record bytes"},{"label":"Inbound bandwidth","expr":"qps*pkt","fmt":"bytes","unit":"/s","show":"QPS × ping bytes"}],"note":"Live state is tiny (100 MB), so you shard for write throughput and regional latency—not because it won't fit in RAM."}</calc>
+
+@drill ch16-d2 | Pattern transfer: size an Ad Click Aggregation Pipeline
+<p>You are asked to design a real-time <b>ad click aggregation</b> system (counts clicks per ad per minute for advertiser dashboards and billing). Assume <b>1 billion</b> ad clicks per day, a <b>3× peak-to-average</b> traffic ratio, and <b>200 bytes</b> per raw click event (ad ID, timestamp, user/click ID, IP, country, campaign).</p>
+@step
+<p><b>Average QPS.</b> 1,000,000,000 clicks ÷ 86,400 seconds ≈ <b>11,574 clicks/sec</b> (roughly 12K QPS).</p>
+@step
+<p><b>Peak QPS.</b> 11,574 × 3 ≈ <b>34,722 clicks/sec</b> (~35K QPS). A single Kafka cluster with a few dozen partitions handles this comfortably, partitioned by <code>ad_id</code> so all clicks for one ad land on the same stream-processing worker.</p>
+@step
+<p><b>Daily raw log storage.</b> 1,000,000,000 × 200 bytes = <b>200 GB/day</b> (~73 TB/year uncompressed; ~15–20 TB/year compressed in Parquet/S3). Keeping raw events cheap in object storage is what lets you run nightly batch reconciliation for billing accuracy.</p>
+@answer
+<p><b>~11.6K avg QPS, ~34.7K peak QPS, 200 GB/day raw events.</b> Reuse Chapter 10's queues and dedup IDs (to reject duplicate clicks) plus Chapter 13's aggregation pipeline, then add event-time watermarks for late clicks and a batch reconciliation job for invoices.</p>
+<calc title="Ad click aggregation sizing">{"inputs":[{"id":"clicks","label":"Ad clicks per day","value":1000000000},{"id":"peak","label":"Peak-to-average multiplier","value":3},{"id":"ev","label":"Bytes per raw click event","value":200},{"id":"days","label":"Raw retention (days)","value":365}],"outputs":[{"id":"avg","label":"Average click QPS","expr":"clicks/86400","fmt":"int","unit":"clicks/s","show":"clicks/day ÷ 86,400"},{"label":"Peak click QPS","expr":"avg*peak","fmt":"int","unit":"clicks/s","show":"avg QPS × peak factor"},{"id":"daily","label":"Daily raw storage","expr":"clicks*ev","fmt":"bytes","show":"clicks/day × event bytes"},{"label":"Total raw storage","expr":"daily*days","fmt":"bytes","show":"daily × retention days"}],"note":"Before compression. Columnar formats like Parquet typically shrink event logs by 4–5×."}</calc>
+
+@drill ch16-d3 | Pattern transfer: design a Ticket Booking System in 4 steps
+<p>Walk through an unseen prompt—<b>Design Ticketmaster</b> for a stadium concert with <b>50,000 seats</b> and <b>2,000,000 fans</b> clicking “Buy” in the first minute—using only playbook primitives plus the one new concept (seat holds).</p>
+@step
+<p><b>Step 1 — Separate read traffic from write traffic.</b> Event pages, venue layouts and approximate availability are served from CDN + Redis + read replicas (<a href="#/ch/ch01">Ch 1</a>). Almost all 2M fans are browsing, not writing.</p>
+@step
+<p><b>Step 2 — Absorb the on-sale spike with a virtual waiting room.</b> Instead of letting 2M browsers hit checkout at 10:00:00, funnel them into a FIFO queue (<a href="#/ch/ch04">Ch 4</a> / <a href="#/ch/ch10">Ch 10</a>) and admit, say, 5,000 users per minute with a short-lived signed booking token.</p>
+@step
+<p><b>Step 3 — Hold seats atomically with a TTL.</b> When a user picks seats 12A and 12B, run a single DB transaction (<code>SELECT … FOR UPDATE</code> or conditional <code>UPDATE … WHERE status = 'AVAILABLE'</code>) setting <code>status = 'HELD'</code> and <code>hold_expires_at = now + 10 min</code>. A background sweeper (or query-time expiry check) releases abandoned holds.</p>
+@step
+<p><b>Step 4 — Finalise with idempotent payment.</b> Send the payment request with an <b>idempotency key</b> tied to the booking ID. On confirmation, atomically flip <code>HELD → BOOKED</code> only if the hold hasn't expired; on failure or timeout, release the seats and notify the user asynchronously (<a href="#/ch/ch10">Ch 10</a>).</p>
+@answer
+<p><b>CDN + virtual waiting room + atomic TTL seat holds + idempotent payment.</b> Notice that 80% of the architecture is straight from Chapters 1, 4, 7 and 10; only the 10-minute exclusive seat hold is domain-specific.</p>
+
+@card ch16-c1 | Real-world papers like Facebook's Haystack or TAO built custom storage engines. In an interview, how do you decide between building custom vs. using off-the-shelf managed services? | build vs buy
+<p><b>Default to off-the-shelf until the numbers prove it breaks.</b> Facebook built Haystack because POSIX filesystem metadata overhead (3+ disk seeks per photo across tens of billions of images) was costing them a fortune in hardware at hyperscale. Almost no product starts there.</p>
+<ul>
+  <li><b>Start managed / boring:</b> S3 + CloudFront for blobs, managed Postgres/MySQL for relational data, Redis for caching, Kafka/SQS for queues. You get 11 nines of durability, backups and replication on day one.</li>
+  <li><b>Name the exact trigger to go custom:</b> Only build custom when a specific, measurable bottleneck makes off-the-shelf either technically impossible (e.g., sub-millisecond custom graph traversal at 10M QPS) or economically ruinous (e.g., Dropbox moving petabytes off S3 to Magic Pocket once storage margin dominated COGS).</li>
+  <li><b>Factor in team cost:</b> Custom distributed storage takes a dedicated infra team to operate, upgrade and debug at 3 a.m.</li>
+</ul>
+<p>In an interview, saying “I'd use S3 here, and here's the scale threshold where a Haystack-style packed blob store starts paying for itself” earns far more trust than inventing a custom filesystem for 10,000 users.</p>
+
+@card ch16-c2 | You read a famous 2012 architecture blog post before an interview. How do you reference it without sounding outdated? | era awareness
+<p><b>Separate the timeless principle from the dated implementation.</b> Older posts (like the 2011 Instagram or 2013 Twitter pieces in this chapter) are goldmines for architectural patterns, but hardware and ecosystems moved on:</p>
+<ul>
+  <li><b>What aged well:</b> Hybrid fanout for celebrities, keeping hot indexes in RAM, sharding by user/shard ID, stateless web tiers, async queues for slow work, and denormalising read-heavy timelines.</li>
+  <li><b>What changed:</b> NVMe SSDs shrank random disk reads from ~10 ms to ~100 µs; managed databases (Aurora, Spanner, DynamoDB, Vitess) eliminated much of the manual sharding boilerplate; UUIDv7 gave us time-ordered 128-bit IDs; Facebook Messenger moved from HBase to MyRocks and Discord moved from Cassandra to ScyllaDB.</li>
+</ul>
+<p>Phrase it like this: “Twitter's 2013 timeline talk established the hybrid push/pull fanout pattern we still use, though today I'd pair it with a modern managed cache/queue and an ML ranking stage rather than pure reverse-chronological lists.”</p>
+
+@card ch16-c3 | Walk me through your first 5 minutes when an interviewer gives you a system you have never seen before. | unseen prompts
+<p>I treat an unfamiliar prompt as a <b>classification problem</b>, not a memory test, using Chapter 3's Step 1 clock:</p>
+<ol>
+  <li><b>Pin down the core user actions (2–3 max).</b> Every system has a tiny core loop—e.g., for a ride-sharing app: driver sends location, rider requests ride, system matches them.</li>
+  <li><b>Ask the 3 load-bearing questions:</b> What is the read/write ratio? What consistency is required (can we tolerate 5 seconds of staleness, or is double-booking fatal)? What is the rough scale (DAU, payload size)?</li>
+  <li><b>Name the dominant bottleneck out loud.</b> “This is write-heavy and geospatial” or “This is read-heavy with a tiny hot-SKU write critical section.”</li>
+  <li><b>Map to known primitives.</b> Pull the 80% boilerplate from my toolkit (LB, stateless tier, cache, queue, DB, CDN) so I spend the deep dive on the 20% that makes this prompt unique.</li>
+</ol>
+<p>Interviewers love watching you reason from first principles—in fact, they often pick slightly unusual prompts specifically to see if you can transfer patterns instead of reciting a memorised diagram.</p>
+
+@card ch16-c4 | Two classic papers in this chapter pull in opposite directions: Dynamo embraces eventual consistency, while many modern systems (Spanner, Vitess, Stripe's ledgers) lean on strong consistency. How do you choose in an interview? | consistency
+<p><b>Match the consistency model to the cost of a conflict, not to personal taste.</b></p>
+<ul>
+  <li><b>Eventual consistency (Dynamo / Cassandra / async replicas)</b> wins when availability and low multi-region write latency matter more than seeing the latest write immediately, and when conflicts are cheap or mergeable: shopping carts (union), view counts, social feeds, user presence, metrics.</li>
+  <li><b>Strong consistency (single-leader ACID, Raft/Paxos, Spanner)</b> wins when two concurrent writes must never both succeed: bank transfers, seat reservations, inventory decrements, unique username registration, distributed locks.</li>
+  <li><b>Most real systems are hybrid.</b> A social network uses strong consistency for login credentials and billing, and eventual consistency for likes and timelines.</li>
+</ul>
+<p>Always state <i>which entity</i> needs strong consistency and why, and note the latency/availability price you are paying for it (cross-region round trips or unavailability during a minority partition).</p>
+
+@card ch16-c5 | A production service's p99 latency just jumped 5× under load. Using the patterns from Chapters 1–15, how do you diagnose and stabilise it? | debugging
+<p>I work from the outside in, separating <b>overload</b> from <b>hotspots</b> and <b>downstream stalls</b>:</p>
+<ol>
+  <li><b>Check the shape of the spike.</b> Did QPS jump globally (traffic spike / retry storm), or only for a few keys (celebrity / hot partition)? Check rate-limiter 429s and client retry rates (<a href="#/ch/ch04">Ch 4</a>).</li>
+  <li><b>Check cache hit rate.</b> A sudden drop in cache hit rate points to a cache-node failure, mass TTL expiry (thundering herd), or a cold cluster after deploy—Memcache-style leases and jittered TTLs prevent this.</li>
+  <li><b>Inspect downstream dependencies.</b> Look at DB connection pools, slow queries, replication lag, and third-party timeouts. One slow downstream without a tight timeout and circuit breaker exhausts worker threads and cascades upstream.</li>
+  <li><b>Stabilise first, optimise second.</b> Shed low-priority load, enable or tighten rate limits, scale stateless tiers, and isolate hot keys (local L1 cache or key salting) before attempting schema or code rewrites.</li>
+</ol>
+
+@card ch16-c6 | How do you actually read a 15-page distributed systems paper (like GFS, Dynamo, or Scaling Memcache) in 45 minutes and retain what matters? | study method
+<p>I use a <b>three-pass filter</b> instead of reading line by line from abstract to bibliography:</p>
+<ol>
+  <li><b>Pass 1 (10 min):</b> Read the abstract, introduction, section headings, figures, and conclusion. Write down the exact problem, workload assumptions, and headline numbers (e.g., “GFS assumes multi-GB files, append-mostly, commodity disks”).</li>
+  <li><b>Pass 2 (25 min):</b> Read the architecture and failure-handling sections carefully—skipping proofs or minor microbenchmarks on the first read. Focus on <i>what breaks</i> (network partitions, thundering herds, stale reads) and the specific mechanism that fixes it (leases, hinted handoff, write-ahead log).</li>
+  <li><b>Pass 3 (10 min):</b> Close the PDF and draw the architecture from memory on one sheet of paper, labelling every arrow and listing two trade-offs.</li>
+</ol>
+<p>If you can redraw the core flow from memory a week later and explain <i>why</i> each box exists, you own the paper for life.</p>
+
+@q ch16-q1 | factcheck | at=ch16-storage
+In Chapter 16's Real-world systems list, “The Google File System” is labelled “(Google Docs)”. What is actually true?
+- GFS was built specifically to store real-time Google Docs edits. :: Real-time document editing requires low-latency collaborative sync (like Differential Synchronization or OT), not a 64 MB-chunk batch filesystem.
+* The “(Google Docs)” label is a mistake; GFS (SOSP 2003) is Google's distributed file system for large, append-heavy batch workloads, whereas the next entry (Differential Synchronization) is about Google Docs. :: The link points straight to the 2003 GFS SOSP paper; the parenthetical tag was accidentally carried over from the Google Docs entry right below it.
+- GFS is the client-side browser cache used by Google Docs offline mode. :: GFS is a server-side cluster filesystem spanning thousands of commodity machines.
+- The link actually points to the Bigtable paper instead of GFS. :: The link resolves to `gfs-sosp2003.pdf`—the paper is GFS, only the “(Google Docs)” label is wrong.
+
+@q ch16-q2 | factcheck | at=ch16-how
+Almost all 33 architecture links in Chapter 16 use <code>goo.gl</code> short URLs. What happened to <code>goo.gl</code> in 2025?
+- Google deleted every <code>goo.gl</code> link permanently on August 25, 2025, so none of them work. :: Google initially announced a full shutdown, then revised the plan after community feedback.
+- Google never announced a shutdown; <code>goo.gl</code> is still open for creating new short links. :: Creating new <code>goo.gl</code> links ended in 2019, and Google announced link deprecation in 2024.
+* Google planned a full shutdown for August 25, 2025, then updated its policy to keep actively used links working while deactivating inactive ones—still, resolving to canonical destination URLs avoids link rot. :: That matches Google's Developers Blog update and our own link check: the chapter's active <code>goo.gl</code> redirects still resolve, though several destination pages themselves have moved or died.
+- All <code>goo.gl</code> links were migrated automatically to <code>bit.ly</code>. :: Google did not transfer <code>goo.gl</code> to Bitly.
+
+@q ch16-q3 | concept | at=ch16-storage
+Which problem did Facebook's <b>Haystack</b> photo storage system solve?
+- Real-time text search across photo captions. :: Haystack is a blob storage engine for photo bytes, not a search index.
+* Eliminating multiple disk seeks per photo read caused by POSIX filesystem metadata overhead across billions of small files. :: Packing millions of photos into large append-only volume files with an in-memory index reduced reads to at most one disk seek.
+- Transcoding uploaded videos into HLS and MPEG-DASH segments. :: Video transcoding is a compute DAG problem (<a href="#/ch/ch14">Ch 14</a>), not Haystack's job.
+- Synchronising collaborative edits across multiple users' browsers. :: That is Differential Synchronization / OT / CRDTs.
+
+@q ch16-q4 | concept | at=ch16-feeds
+In Facebook's <b>Multifeed</b> redesign (disaggregation), why did splitting News Feed servers into separate <i>aggregator</i> and <i>leaf</i> tiers improve efficiency?
+- It eliminated the need for any caching layer in front of the database. :: Leaves still hold in-memory indexes of user activities; caching did not disappear.
+* Aggregators are CPU-bound and leaves are memory-bound; separating them let Facebook scale compute and RAM independently instead of over-provisioning both on monolithic boxes. :: Disaggregation broke the fixed CPU-to-RAM hardware ratio, cutting memory waste and improving overall efficiency.
+- It replaced all read traffic with fanout-on-write to relational tables. :: Multifeed aggregates stories at read time rather than writing every story to relational tables.
+- It moved News Feed ranking onto the user's mobile device. :: Both aggregators and leaves run on Facebook's backend infrastructure.
+
+@q ch16-q5 | scenario | at=ch16-whatif
+An interviewer asks you to design a <b>concert ticket booking system</b> where 2 million fans try to buy 50,000 seats at 10:00 a.m. Which combination of patterns best solves both the traffic spike and double-booking?
+- Eventual consistency with Dynamo-style sloppy quorums and vector clocks. :: Merging two conflicting bookings for seat 12A later means you already double-sold the seat—unacceptable for ticketing.
+* CDN + read replicas for browsing, a virtual waiting room queue to pace checkout, and atomic TTL seat holds in a strongly consistent DB with idempotent payments. :: Isolating the huge read/spike load from the tiny strongly consistent seat-hold critical section handles both scale and correctness.
+- Fanout-on-write into every fan's Redis list whenever a seat is bought. :: Pushing every seat change to 2 million fans' lists would cause a massive write storm for no benefit.
+- Storing seat reservations in an append-only object store like S3. :: Object storage does not provide low-latency row-level atomic seat locking.
+
+@q ch16-q6 | scenario | at=ch16-primitives
+You are asked to design <b>Uber's live driver-location service</b>. Drivers send GPS coordinates every 4 seconds, and riders query “all available drivers within 3 km”. Which design fits best?
+- Store every GPS ping in a single relational table indexed by <code>(lat, lon)</code> and run <code>BETWEEN</code> queries. :: 250K+ writes/sec and 2D range scans will saturate a single relational database immediately.
+- Use a trie with cached top-k nodes at every prefix. :: Tries solve text-prefix autocomplete (<a href="#/ch/ch13">Ch 13</a>), not 2D proximity queries for moving vehicles.
+* Shard an in-memory geospatial index (Geohash / H3 / Redis GEO) by city or region, expire stale drivers via TTL, and query the user's cell plus its neighbouring cells. :: Live state is small enough for RAM, sharding handles the high write QPS, and checking neighbouring cells prevents boundary misses.
+- Write GPS pings to S3 and query them with Hadoop MapReduce. :: Batch processing over S3 takes minutes; dispatch needs sub-second freshness.
+
+@q ch16-q7 | scenario
+An interviewer asks you to design a <b>payment system</b> that calls an external card processor. A network timeout happens after the processor charges the card, so your client retries. What prevents charging the customer twice?
+- Switching from HTTP 301 to HTTP 302 redirects. :: Redirect status codes have nothing to do with payment deduplication.
+* Requiring an <b>idempotency key</b> per payment attempt and storing it atomically with the ledger entry so retries return the original result instead of executing a second charge. :: Idempotency keys (plus reconciliation with the external PSP) are the standard defence against duplicate charges on retry.
+- Using a Bloom filter in memory to guess whether the card was charged. :: Bloom filters have false positives—you can't wrongly reject a legitimate new purchase or rely on volatile memory for money.
+- Increasing the HTTP timeout to 10 minutes so timeouts never happen. :: Networks still drop connections; long timeouts tie up threads and never eliminate uncertainty.
+
+@q ch16-q8 | scenario
+You are designing <b>typeahead autocomplete for a maps app</b> (like Google Maps). How must Chapter 13's standard trie design change?
+- Replace the trie with a Merkle tree for anti-entropy sync. :: Merkle trees compare replica ranges (<a href="#/ch/ch06">Ch 6</a>); they don't do prefix search.
+* Global popularity alone fails because “Main St” means different things in Boston and Austin; you need location-biased ranking (combining prefix matching with geospatial proximity to the user's viewport). :: Standard search autocomplete ranks by global query frequency; maps typeahead must weight candidates by distance and bounding box.
+- Disable all caching because map names change every second. :: Street and business names change slowly and benefit heavily from edge and regional caching.
+- Switch from prefix matching to video GOP transcoding. :: Unrelated domain.
+
+@q ch16-q9 | tradeoff
+Why did <b>Scaling Memcache at Facebook</b> introduce <i>leases</i> on cache misses?
+- To encrypt cached values in transit with TLS. :: Leases solve concurrency and staleness, not transport encryption.
+* To stop <b>thundering herds</b> (many clients querying the DB at once for the same missing hot key) and prevent <b>stale sets</b> (an older DB read overwriting a newer invalidation). :: A lease token gates who may refill a missing key and gets invalidated if a write happens before the refill arrives.
+- To permanently pin every database row in RAM without ever evicting it. :: Memcache is still a bounded LRU cache; leases are short-lived miss tokens.
+- To replace MySQL with a leaderless key-value store. :: Facebook kept MySQL as the source of truth behind Memcache.
+
+@q ch16-q10 | tradeoff
+When designing a <b>real-time collaborative text editor</b> (Google Docs), what is the main trade-off between Operational Transformation (OT) and CRDTs?
+- OT only works for binary files, while CRDTs only work for plain text. :: Both are used for structured and text collaboration.
+* OT is simpler to pair with a central server and has smaller metadata overhead, whereas CRDTs converge without a central server (ideal for offline-first or P2P) at the cost of extra per-character/tombstone metadata. :: That is the core architectural trade-off between centralised OT and decentralised CRDTs.
+- CRDTs cannot handle concurrent edits to the same paragraph. :: Handling concurrent edits deterministically without a central coordinator is precisely what CRDTs are built for.
+- OT requires sending the entire 4 MB document on every keystroke. :: Both OT and CRDTs transmit small edit operations, not full document chunks.
+
+@q ch16-q11 | concept
+Netflix's “Recommendations: Beyond the 5 stars (Part 2)” popularised a three-tier ML serving architecture. What are the three tiers?
+- Web tier, cache tier, and CDN tier. :: Those are general web-serving layers, not Netflix's recommendation compute tiers.
+* <b>Offline</b> (batch training/precomputation), <b>nearline</b> (event-triggered incremental updates), and <b>online</b> (low-latency real-time serving). :: Splitting compute by freshness budget lets heavy models run offline while fresh user actions still influence the next page load.
+- Primary, replica, and archive. :: Those are database replication/lifecycle roles.
+- Token bucket, leaky bucket, and sliding window. :: Those are rate-limiting algorithms (<a href="#/ch/ch04">Ch 4</a>).
+
+@q ch16-q12 | calc
+In a ride-sharing location service with <b>1,000,000</b> active drivers sending a GPS ping every <b>4 seconds</b> (100 bytes of live state per driver), what are the write QPS and raw in-memory state size?
+- 4,000,000 writes/sec and 100 GB :: That multiplies by 4 instead of dividing, and overshoots memory by 1,000×.
+* 250,000 writes/sec and 100 MB :: 1,000,000 ÷ 4 s = 250,000 writes/s; 1,000,000 × 100 bytes = 100 MB. Write throughput—not RAM capacity—drives sharding.
+- 250,000 writes/sec and 10 GB :: 10<sup>6</sup> × 100 bytes is 10<sup>8</sup> bytes = 100 MB, not 10 GB.
+- 25,000 writes/sec and 100 MB :: 1,000,000 ÷ 4 is 250,000, not 25,000.
+
+@q ch16-q13 | calc
+An ad click aggregation pipeline receives <b>1 billion</b> clicks per day with a <b>3× peak-to-average</b> ratio and <b>200 bytes</b> per raw event. Roughly what are the peak QPS and daily raw storage?
+- ~12K peak QPS and 20 GB/day :: ~12K is the <i>average</i> QPS (10<sup>9</sup> ÷ 86,400), and 10<sup>9</sup> × 200 B is 200 GB, not 20 GB.
+- ~35K peak QPS and 2 TB/day :: Peak QPS is right, but 10<sup>9</sup> × 200 bytes = 2 × 10<sup>11</sup> bytes = 200 GB/day, not 2 TB.
+* ~35K peak QPS and 200 GB/day :: Average QPS ≈ 11,574 → 3× peak ≈ 34,722 QPS; 10<sup>9</sup> × 200 bytes = 200 GB/day before compression.
+- ~115K peak QPS and 200 GB/day :: That misplaces a decimal when dividing 1 billion by 86,400.
+
+@q ch16-q14 | tradeoff
+You have two weeks before a system design interview loop. Which study strategy using Chapter 16 gives the highest return?
+- Skim all 37 engineering blogs and bookmark 100 posts to read later. :: Passive skimming creates familiarity without the ability to drive a 45-minute design from a blank page.
+* Study 4–5 seminal architectures deeply (drawing them from memory), run timed 45-minute mocks on unseen prompts, and read 2–3 recent posts from your target company's blog. :: Active recall + pattern transfer + targeted company context directly trains what the interview actually tests.
+- Memorise the exact server counts and 2012 hardware specs from every High Scalability article. :: Historical server counts are trivia; interviewers care about bottlenecks, primitives and trade-offs.
+- Skip reading real-world systems entirely and only solve coding problems. :: System design rounds are evaluated separately and weigh heavily for senior and staff levels.
+
+@errata ch16-e-gfs | “The Google File System (Google Docs)” is not about Google Docs
+book: The Real-world systems list (p. 265) prints “The Google File System (Google Docs): https://goo.gl/xj5n9R” directly above “Differential Synchronization (Google Docs): https://goo.gl/9zqG7x”.
+truth: The URL resolves to the classic 2003 SOSP paper <i>The Google File System</i> by Ghemawat, Gobioff and Leung—Google's distributed cluster filesystem built for huge, append-heavy batch workloads (search indexing, MapReduce), not Google Docs. The “(Google Docs)” label belongs only to the next line (Neil Fraser's Differential Synchronization).
+src: The Google File System (SOSP 2003) :: http://static.googleusercontent.com/media/research.google.com/zh-CN/us/archive/gfs-sosp2003.pdf
+src: Differential Synchronization (Neil Fraser) :: https://neil.fraser.name/writing/sync/
+
+@errata ch16-e-googl | All 32 architecture links use goo.gl shorteners (deprecated in 2025)
+book: Every entry in Real-world systems (pp. 265–266) uses a <code>https://goo.gl/…</code> short link (except WhatsApp, which uses <code>bit.ly</code>).
+truth: Google stopped allowing new <code>goo.gl</code> links in 2019 and announced in July 2024 that all existing links would stop working after August 25, 2025. After community feedback, Google updated its plan to keep actively used links working while deactivating inactive ones. All 32 <code>goo.gl</code> redirects in this chapter still resolved when checked, but this playbook replaces every shortener with its actual destination URL so links stay transparent and durable.
+src: Google for Developers Blog: Google URL Shortener links update :: https://developers.googleblog.com/en/google-url-shortener-links-will-no-longer-be-available/
+
+@errata ch16-e-deadlinks | Several Real-world systems links are dead, moved, or behind login walls
+book: The Real-world systems list (pp. 265–266) links directly to Facebook Notes (<i>Building Timeline</i> and <i>Facebook Chat</i>), <code>code.facebook.com</code> (<i>Serving Facebook Multifeed</i>), <code>engineering.linkedin.com/architecture/brief-history-scaling-linkedin</code>, and <code>blog.twitter.com</code> (<i>Announcing Snowflake</i>).
+truth: Facebook retired public Notes (both links now redirect to a login wall and return HTTP 400 to unauthenticated requests). <i>Serving Facebook Multifeed</i> moved to <code>engineering.fb.com</code>. LinkedIn's <i>A Brief History of Scaling LinkedIn</i> returns HTTP 404. Twitter's <i>Announcing Snowflake</i> moved to <code>blog.x.com</code>. This playbook lists the working moved URLs and flags the dead/login-walled ones.
+src: Serving Facebook Multifeed (current location) :: https://engineering.fb.com/2015/03/10/production-engineering/serving-facebook-multifeed-efficiency-performance-gains-through-redesign/
+src: Announcing Snowflake (current location) :: https://blog.x.com/engineering/en_us/a/2010/announcing-snowflake.html
+
+@errata ch16-e-blogs | Many company engineering blog URLs have moved or shut down
+book: The Company engineering blogs list (pp. 267–268) prints 2020-era URLs such as <code>http://engineering.bittorrent.com</code>, <code>https://code.facebook.com/posts</code>, <code>https://engineering.pinterest.com</code>, <code>https://engineering.instagram.com</code>, <code>https://www.paypal-engineering.com</code>, and <code>https://stripe.com/blog/engineering</code>.
+truth: Over a dozen of these URLs have changed or broken since publication: BitTorrent's blog returns HTTP 500; <code>code.facebook.com/posts</code> returns HTTP 400 (now <code>engineering.fb.com</code>); <code>engineering.pinterest.com</code> redirects to a careers page (the blog lives at <code>medium.com/pinterest-engineering</code>); <code>engineering.instagram.com</code> times out (newer posts live on <code>engineering.fb.com</code>); PayPal moved to <code>medium.com/paypal-tech</code>; Stripe moved to <code>stripe.dev/blog/topic/engineering</code>; and Asana, Cloudera, Docker, Dropbox, eBay, Groupon, LinkedIn, Reddit, Shopify and Twitter/X all relocated. All 37 entries in this chapter show their verified current destinations or dead-link status.
+src: Engineering at Meta :: https://engineering.fb.com/
+src: Stripe Engineering Blog :: https://stripe.dev/blog/topic/engineering
+src: LinkedIn Engineering Blog :: https://www.linkedin.com/blog/engineering
+
+@remember
+- Read real-world architectures for <b>constraints, primitives and trade-offs</b>—never to recite 2012 company trivia.
+- Five foundational papers cover most of distributed storage and caching: <b>Dynamo</b>, <b>Bigtable</b>, <b>GFS</b>, <b>Scaling Memcache at Facebook</b>, and <b>TAO</b> (plus <b>Haystack</b> for small blobs).
+- Social feeds converge on the same core ideas: <b>denormalisation</b>, <b>hybrid push/pull fanout</b>, <b>disaggregating CPU from RAM</b> (Multifeed), and <b>structured 64-bit IDs</b> (Snowflake / Pinterest).
+- File your playbook knowledge by <b>symptom → building block</b>, not by product name, so you can handle unseen prompts calmly.
+- For unseen prompts, 80% of the architecture is Chapters 1–15; isolate and solve the <b>one new domain problem</b> (geospatial index, atomic seat holds, idempotent ledgers, watermarks, or OT/CRDTs).
+- Read 2–3 recent posts from a company's <b>engineering blog</b> before interviewing there to learn its real stack and vocabulary.
+- Passive reading has diminishing returns: pair your reading with <b>timed 45-minute mock designs</b> and small hands-on prototypes.
+
+@glossary
+Denormalization :: Storing pre-joined or duplicated data so read-heavy paths (like timelines and feeds) can be served with fast key lookups instead of expensive runtime joins.
+Disaggregation :: Splitting a monolithic service into specialised tiers by dominant resource (e.g., CPU-bound aggregators vs. RAM-bound leaves in Facebook Multifeed) so each tier scales independently.
+Operational Transformation (OT) :: A collaborative-editing technique where a central server transforms concurrent edit positions so every client converges on the same document state.
+CRDT (Conflict-free Replicated Data Type) :: A data structure whose updates are mathematically commutative and associative, allowing replicas to merge concurrent edits deterministically without a central coordinator.
+Actor model :: A concurrency model (used by Erlang in WhatsApp and early Facebook Chat) where lightweight, isolated processes communicate solely via asynchronous messages rather than shared mutable memory.
+Geospatial index :: A data structure (Geohash, Quadtree, Google S2, Uber H3) that maps 2D latitude/longitude coordinates into hierarchical 1D cells for fast proximity search.
+Idempotency key :: A client-generated unique token sent with a mutating request (such as a payment) so retries after timeouts return the original outcome without executing the action twice.
+Transactional outbox :: A pattern that writes a domain change and an outbound event record in the same local database transaction, ensuring reliable asynchronous publishing without dual-write races.
+Virtual waiting room :: A front-door FIFO queue placed ahead of a hot checkout or booking database during flash spikes (concert tickets, flash sales) to admit users at a safe, steady rate.
+Pattern transfer :: Reusing familiar distributed-systems primitives (caches, queues, sharding, consistent hashing) to design a brand-new problem by isolating its one novel constraint.
+
+@sources
+The Google File System (Ghemawat, Gobioff, Leung — SOSP 2003) :: http://static.googleusercontent.com/media/research.google.com/zh-CN/us/archive/gfs-sosp2003.pdf
+Dynamo: Amazon's Highly Available Key-value Store (DeCandia et al. — SOSP 2007) :: https://www.read.seas.harvard.edu/~kohler/class/cs239-w08/decandia07dynamo.pdf
+Finding a needle in Haystack: Facebook's photo storage (Beaver et al. — OSDI 2010) :: https://www.usenix.org/legacy/event/osdi10/tech/full_papers/Beaver.pdf
+Scaling Memcache at Facebook (Nishtala et al. — NSDI 2013) :: https://www.cs.bu.edu/~jappavoo/jappavoo.github.com/451/papers/memcache-fb.pdf
+TAO: Facebook's Distributed Data Store for the Social Graph (Bronson et al. — USENIX ATC 2013) :: https://cs.uwaterloo.ca/~brecht/courses/854-Emerging-2014/readings/data-store/tao-facebook-distributed-datastore-atc-2013.pdf
+Google for Developers Blog: Google URL Shortener links update :: https://developers.googleblog.com/en/google-url-shortener-links-will-no-longer-be-available/

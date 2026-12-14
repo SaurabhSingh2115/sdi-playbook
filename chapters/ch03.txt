@@ -1,0 +1,1025 @@
+@chapter
+id: ch03
+num: 3
+title: A Framework for System Design Interviews
+nav: Interview framework
+pages: 42–50
+summary: The method every later chapter follows. You'll learn what the interviewer is really grading, the four steps (scope, high-level design, deep dive, wrap-up) with a 45-minute clock, and you'll watch the method run once on a news feed. Then you'll replay that interview with the answers the book's interviewer didn't give.
+
+@topic ch03-why | must | What a system design interview really is | nav=What it really is
+<div class="callout tip"><span class="ctitle">In one sentence</span>A system design interview is a 45-to-60-minute simulation of two colleagues working through a vague problem together; you are graded on how you get to a design far more than on the design you end up with.</div>
+
+<div class="callout analogy"><span class="ctitle">Think of it like this</span>An architect's first meeting with a client. Nobody expects blueprints for a skyscraper by the end of the hour. The client wants to see whether you ask what the building is for before you start sketching, whether your sketch survives a few hard questions, and whether you're someone they could work with for two years.</div>
+
+<p>The book opens with a moment most candidates know. You scan the schedule for your on-site day, feel fine about it, and then your eyes land on three words: <i>System Design Interview</i>.</p>
+
+<h4>Why it feels unfair</h4>
+<ul>
+  <li><b>The prompt is vague.</b> It can be as short as “design a well-known product X”. The question is ambiguous and seems unreasonably broad.</li>
+  <li><b>The scope looks absurd.</b> How could anyone design in an hour a product that took hundreds, if not thousands, of engineers to build?</li>
+</ul>
+<p>The book's answer: <b>nobody expects you to.</b> Real systems are extremely complicated. Google search looks like one text box; the amount of technology underneath that simplicity is astonishing. Feeling wary of the question is reasonable. Treating it as a request for a finished product is the mistake.</p>
+
+<h4>So what is it for?</h4>
+<p>It simulates real-life problem solving: two co-workers collaborate on an ambiguous problem and come up with a solution that meets their goals. Three properties follow, and the rest of the chapter hangs on them:</p>
+<ol>
+  <li><b>The problem is open-ended.</b> There is no perfect answer to find.</li>
+  <li><b>The process outweighs the result.</b> The final design matters less than the work you put into reaching it.</li>
+  <li><b>It gives you three things to show:</b> your design skill, your ability to defend your design choices, and how constructively you respond to feedback.</li>
+</ol>
+
+<div class="callout warn"><span class="ctitle">“No perfect answer” is not “no wrong answers”</span>The book says there is no right answer, and that's true in the sense that several different designs can be defended. It doesn't mean anything goes. A design that ignores a requirement you were given, an estimate that is off by a factor of 1,000, or a box you can't explain when asked are all plainly wrong. (This caveat is the playbook's, not the book's.)</div>
+
+<div class="callout"><span class="ctitle">Real world</span>Companies say the same thing in public. Google's interview tips page tells candidates that many questions are “intentionally open-ended”, and that “the interviewer will be looking to see the thought process versus the answer itself”. The book isn't describing one author's taste; it's describing how the format is meant to work.</div>
+
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Before I draw anything, I'd like to make sure I understand what we're building and for whom.” One sentence, and you've told the interviewer you know what kind of exercise this is.</div>
+
+@topic ch03-signals | must | What the interviewer is looking for: signals and red flags | nav=Signals &amp; red flags
+<div class="callout tip"><span class="ctitle">In one sentence</span>The interviewer has to write an evaluation after you leave, so your job is to hand them clear evidence: collaboration, calm under pressure, the ability to resolve ambiguity, good questions, and no red flags.</div>
+
+<p>The book asks you to flip the table and picture what goes through the interviewer's head as they walk into the room. Their primary goal is to <b>assess your abilities accurately</b>. The outcome they dread is not a weak candidate. It's an <b>inconclusive evaluation</b>: the session went poorly and there aren't enough signals to judge either way.</p>
+
+<p>Many people think the interview is all about technical design skill. The book says it is much more than that. An effective session gives strong signals on four things:</p>
+
+<table>
+  <thead><tr><th>Signal</th><th>What it looks like in the room</th><th>How candidates lose it</th></tr></thead>
+  <tbody>
+    <tr><td><b>Ability to collaborate</b></td><td>You propose, ask “does this match what you had in mind?”, and build on the reply.</td><td>A monologue. The interviewer could leave and you wouldn't notice.</td></tr>
+    <tr><td><b>Working under pressure</b></td><td>A hard follow-up arrives; you slow down, restate it, and reason through it aloud.</td><td>Freezing, or rushing to a guess so that the silence ends.</td></tr>
+    <tr><td><b>Resolving ambiguity constructively</b></td><td>You turn “design X” into a short list of features and numbers, and state an assumption wherever nobody gave you one.</td><td>Waiting to be handed the requirements, or inventing them silently.</td></tr>
+    <tr><td><b>Asking good questions</b></td><td>Each question, once answered, changes something on the board.</td><td>No questions at all, or twenty that change nothing.</td></tr>
+  </tbody>
+</table>
+<p>The book singles out the last one: asking good questions is an essential skill, and many interviewers look for it specifically.</p>
+
+<h4>Red flags</h4>
+<p>A good interviewer also watches for behaviour that counts against you no matter how the diagram turns out. The book names three.</p>
+<table>
+  <thead><tr><th>Red flag</th><th>What it sounds like</th><th>The antidote</th></tr></thead>
+  <tbody>
+    <tr><td><b>Over-engineering</b></td><td>“We'll need multi-region active-active, a service mesh and event sourcing.” For a product with 10,000 users.</td><td>Tie every component to a requirement or a number. Say what you are leaving out, and what would make you add it.</td></tr>
+    <tr><td><b>Narrow-mindedness</b></td><td>“I'd use the database I always use.” No alternative is ever on the table.</td><td>Offer two options, compare them on the requirement that matters, then choose.</td></tr>
+    <tr><td><b>Stubbornness</b></td><td>The interviewer hints three times that the cache will go stale; the candidate keeps defending the cache.</td><td>Treat a hint as new information. Answer the concern with reasons, or change the design. Either way, out loud.</td></tr>
+  </tbody>
+</table>
+<p>The book is hardest on over-engineering. It describes it as a disease among engineers who delight in design purity and ignore trade-offs. They are often unaware of the <b>compounding costs</b> of over-engineered systems, and many companies pay a high price for that. An interview is the last place to show the tendency.</p>
+
+<div class="callout"><span class="ctitle">What “compounding costs” means in practice</span>The book doesn't itemise them. Martin Fowler's essay on YAGNI (“you aren't gonna need it”) does. Building something before it's needed costs you four times: the <b>cost of build</b> (the effort itself), the <b>cost of delay</b> (what you didn't ship instead), the <b>cost of carry</b> (every later change is harder because the extra machinery is in the way) and the <b>cost of repair</b> (by the time you need it, you'd have built it differently). The last three keep growing after the code is written. That's the compounding.</div>
+
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“At 10 million daily users I don't need multiple regions yet. I'll start with one region and replicated storage. The trigger for going multi-region would be a latency or availability requirement we don't have today.” You've shown that you know the bigger design exists, and that you know what it costs.</div>
+
+@topic ch03-map | must | The four steps on one page | nav=The four steps
+<div class="callout tip"><span class="ctitle">In one sentence</span>Scope the problem, agree on a high-level design, go deep where it matters, then wrap up: four steps that give a shapeless hour a beginning, a middle and an end.</div>
+
+<p>The book is careful not to oversell this. Every system design interview is different; a great one is open-ended and has no one-size-fits-all solution. But there are steps and common ground to cover in every one of them, and that common ground is the framework.</p>
+
+<diagram caption="The four steps, with the book's time guide for a 45-minute session and what you take out of each step" cellw="150" cellh="86">
+box s1 "Step 1\nScope the problem\n~3–10 min" @0,0 accent
+box s2 "Step 2\nHigh-level design\n~10–15 min" @1.45,0
+box s3 "Step 3\nDeep dive\n~10–25 min" @2.9,0 hl
+box s4 "Step 4\nWrap up\n~3–5 min" @4.35,0
+note o1 "features, scale,\nwritten assumptions" @0,0.95
+note o2 "a box diagram the\ninterviewer agrees with" @1.45,0.95
+note o3 "depth on the 2–3\ncomponents that matter" @2.9,0.95
+note o4 "bottlenecks, recap,\nnext steps" @4.35,0.95
+s1 -> s2
+s2 -> s3
+s3 -> s4
+</diagram>
+
+<ol class="flow">
+  <li><b>Understand the problem and establish design scope.</b> Ask questions until you know what to build, for whom and at what size. You leave with requirements and written assumptions.</li>
+  <li><b>Propose a high-level design and get buy-in.</b> Draw the whole system as a handful of boxes, sanity-check it against the numbers, and get the interviewer to agree to it.</li>
+  <li><b>Design deep dive.</b> Pick, together, the components worth the time and work through them in detail.</li>
+  <li><b>Wrap up.</b> Name the bottlenecks, recap, and talk about failures, operations and the next round of growth.</li>
+</ol>
+
+<h4>Why this order</h4>
+<p>Each step removes the risk that would ruin the next one.</p>
+<ul>
+  <li><b>Scope first,</b> so you don't design the wrong system.</li>
+  <li><b>The whole picture before any detail,</b> so you don't spend fifteen minutes perfecting a component the interviewer didn't care about.</li>
+  <li><b>Buy-in before the deep dive,</b> so a disagreement costs one sentence instead of a redrawn board.</li>
+  <li><b>Wrap-up last,</b> so the final thing the interviewer hears is your own honest judgment of what you built.</li>
+</ul>
+
+<div class="callout"><span class="ctitle">You'll see these four headings again</span><a href="#/ch/ch04">Chapter 4</a> and Chapters 7 to 15 of the book are each laid out as Step 1 to Step 4. Learn the rhythm here and those chapters become ten repetitions of it. The minutes in the figure come from the book's time guide, which has its own topic: <a href="#/ch/ch03/ch03-time">Time allocation</a>.</div>
+
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Here's how I'd like to use the time: a few minutes on requirements, then a high-level design, then we go deep on whichever parts you find most interesting. Does that work for you?” Announcing the plan is itself a signal, and it invites the interviewer to redirect you early.</div>
+
+@topic ch03-step1 | must | Step 1: understand the problem and establish design scope | nav=Step 1: scope
+<div class="callout tip"><span class="ctitle">In one sentence</span>Slow down, ask questions until you know what to build and for how many people, and write down every assumption you had to make yourself.</div>
+
+<h4>Don't be Jimmy</h4>
+<p>The book tells a small story. A teacher asks the class, “Why did the tiger roar?” A hand shoots up at the back. “Because he was hungry!” That's Jimmy: always the first to answer, whether or not he knows; the first to finish every exam; the teacher's top choice for any academic competition. In a classroom that gets rewarded. The book's verdict for the interview room is four words long: <b>don't be like Jimmy.</b></p>
+<ul>
+  <li>Answering quickly, without thinking, earns <b>no bonus points</b>.</li>
+  <li>Answering without a thorough understanding of the requirements is a <b>huge red flag</b>.</li>
+  <li>The interview is <b>not a trivia contest</b>, and there is no right answer to be first with.</li>
+</ul>
+
+<div class="callout analogy"><span class="ctitle">Think of it like this</span>A doctor who writes the prescription while you're still describing the symptoms. Fast, confident, and you'd never go back. Diagnosis first, treatment second: the questions are part of the job, not a delay before it.</div>
+
+<h4>Why engineers get this wrong</h4>
+<p>We like hard problems, and we like to jump to the final design. The book warns that this is the likely route to <b>designing the wrong system</b>. One of the most important skills an engineer has is to ask the right questions, make the proper assumptions, and gather all the information needed to build a system. So don't be afraid to ask. Slow down and think first.</p>
+
+<h4>What happens when you ask</h4>
+<p>One of two things:</p>
+<ul>
+  <li>The interviewer <b>answers directly</b>. Write the answer down.</li>
+  <li>The interviewer <b>asks you to make your own assumption</b>. Make one, say it aloud, and write it on the whiteboard or paper. You might need it later, for example when someone asks why you sized the cache the way you did.</li>
+</ul>
+
+<h4>What to ask: the book's four starters</h4>
+<table>
+  <thead><tr><th>Question</th><th>What the answer decides</th></tr></thead>
+  <tbody>
+    <tr><td>What specific features are we going to build?</td><td>Which flows exist at all. Every feature you don't have to build is a box you don't have to draw.</td></tr>
+    <tr><td>How many users does the product have?</td><td>One server or a fleet; whether caches, sharding and queues are needed or would be over-engineering.</td></tr>
+    <tr><td>How fast does the company anticipate scaling up? What are the anticipated scales in 3 months, 6 months and a year?</td><td>How much headroom to design in now, and what you can defer with a clear trigger.</td></tr>
+    <tr><td>What is the company's technology stack? What existing services might you leverage to simplify the design?</td><td>What you get for free. An existing gateway, queue or ID service is something you reuse instead of design.</td></tr>
+  </tbody>
+</table>
+
+<div class="callout"><span class="ctitle">Beyond the book: the questions that later chapters add</span>The four starters cover features, size, growth and constraints. The design chapters regularly add quality targets: how fast must it respond, how much downtime is acceptable, may data be slightly stale, how long is data kept. <a href="#/ch/ch04">Chapter 4</a>, for instance, turns “low latency” and “high fault tolerance” into requirements. If nobody mentions them, ask about the one or two that would change your design.</div>
+
+<div class="callout warn"><span class="ctitle">How much is enough?</span>The book budgets 3 to 10 minutes for this step in a 45-minute session, and its own example gets there in six questions. Stop when another answer would no longer change what you draw. Fifteen minutes of questions is its own red flag: it looks like stalling.</div>
+
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“I'd like to ask a few questions to pin down the scope. I'll note the answers on the board so we can both refer back to them.” And when the reply is “you decide”: “Then I'll assume 10 million daily users, and I'll write that down. Tell me if it's far off.”</div>
+
+@topic ch03-scope | must | Step 1 in action: scoping a news feed | scope | nav=Example: scope
+<p>The book runs the framework once, on “design a news feed system”, and returns to that example in each of the first three steps. Here is the scoping conversation in short form. The dashed notes mark the answers that closed off a different design; each of them is replayed with the <i>other</i> answer in <a href="#/ch/ch03/ch03-whatif">What if the interviewer said otherwise?</a></p>
+
+<dialogue>
+C: Is this a mobile app, a web app, or both?
+I: Both.
+fork: Road not taken → web only
+C: What are the most important features of the product?
+I: The ability to make a post and to see friends' news feed.
+C: Is the feed sorted in reverse chronological order, or in a particular order where each post is given a different weight? For instance, posts from close friends matter more than posts from a group.
+I: To keep things simple, assume reverse chronological order.
+fork: Road not taken → a ranked feed
+C: How many friends can a user have?
+I: 5,000.
+fork: Road not taken → followers by the million
+C: What is the traffic volume?
+I: 10 million daily active users (DAU).
+fork: Road not taken → 1 billion DAU, or 10,000
+C: Can the feed contain images and videos, or just text?
+I: It can contain media files, including both images and videos.
+fork: Road not taken → text only
+</dialogue>
+
+<p>The book calls these sample questions and leaves it there: the point is to understand the requirements and clarify ambiguities. It's worth going one step further and writing down what each answer bought you.</p>
+
+<h4>What each answer decides</h4>
+<table>
+  <thead><tr><th>Answer</th><th>What it means for the design</th></tr></thead>
+  <tbody>
+    <tr><td><b>Mobile and web</b></td><td>The backend is an API that several kinds of client call. Every figure in the example draws the user as “web browser + mobile app”.</td></tr>
+    <tr><td><b>Make a post, see friends' feed</b></td><td>Exactly two flows to design: <i>feed publishing</i> and <i>news feed building</i>. The high-level design in Step 2 is those two flows and nothing else.</td></tr>
+    <tr><td><b>Reverse chronological</b></td><td>No ranking system. A feed is “my friends' posts, newest first”, which can be assembled as posts are written.</td></tr>
+    <tr><td><b>At most 5,000 friends</b></td><td>One post has to reach at most 5,000 feeds. That bound is what makes “push every post to every friend's feed” affordable.</td></tr>
+    <tr><td><b>10 million DAU</b></td><td>Too big for one server, small enough that the numbers stay friendly. Every estimate starts from this figure.</td></tr>
+    <tr><td><b>Images and videos</b></td><td>Media is stored and served separately from post text. The detailed design gains a CDN (Figure 3-4).</td></tr>
+  </tbody>
+</table>
+
+<div class="kv">
+  <div><b>2</b><span>flows: publish a post, read the feed</span></div>
+  <div><b>5,000</b><span>friends per user, at most</span></div>
+  <div><b>10 M</b><span>daily active users</span></div>
+  <div><b>3</b><span>content types: text, images, video</span></div>
+</div>
+<p>That row of tiles is what should be on your whiteboard at the end of Step 1. The dialogue gives no rates (posts per day, feed opens per day); when you need them for an estimate you state them as assumptions, as the <a href="#/ch/ch03/ch03-step2">next step</a> and the second drill below do.</p>
+
+<div class="callout"><span class="ctitle">Notice what the second answer left out</span>“What are the most important features?” has no opposite answer, only longer ones: likes, comments, search, notifications, ads. Each of those is a system of its own. If your interviewer starts listing them, the Step 1 move is to negotiate: “I'll design posting and reading the feed first, and come back to comments if we have time. Is that the right priority?” Two flows done well beat five flows sketched.</div>
+
+<div class="callout"><span class="ctitle">Real world</span>The 5,000 is not a random number. Around the time the book was written, Facebook's Help Centre said “You can have up to 5,000 friends on Facebook” (an archived copy from November 2019 shows that wording); as this playbook is written, the same page says 6,000. The lesson holds either way: a cap on connections is a product decision that buys engineering simplicity, and a follow model with no cap is a different system.</div>
+
+@topic ch03-step2 | must | Step 2: propose a high-level design and get buy-in | nav=Step 2: high level
+<div class="callout tip"><span class="ctitle">In one sentence</span>Sketch the whole system as a few boxes and arrows, check it against the numbers and a couple of concrete use cases, and get the interviewer to agree before you go any deeper.</div>
+<div class="callout analogy"><span class="ctitle">Think of it like this</span>The outline before the essay. Five bullet points your reader can veto in ten seconds are worth more than five polished pages they must read to discover you misunderstood the assignment. A box diagram is cheap to change; a deep dive is not.</div>
+
+<p>The aim of this step is twofold: develop a high-level design, and <b>reach an agreement</b> with the interviewer on it. The second half is the part candidates skip. The book calls it a great idea to collaborate with the interviewer throughout.</p>
+
+<h4>What to do</h4>
+<ol class="flow">
+  <li><b>Come up with an initial blueprint and ask for feedback.</b> Treat the interviewer as a teammate and work on it together. The book notes that many good interviewers love to talk and get involved. Let them.</li>
+  <li><b>Draw box diagrams with the key components</b> on the whiteboard or paper: clients (mobile/web), APIs, web servers, data stores, cache, CDN, message queue, and so on.</li>
+  <li><b>Do back-of-the-envelope calculations</b> to evaluate whether your blueprint fits the scale constraints. Think out loud while you do. And check with the interviewer whether the arithmetic is wanted at all before you dive into it.</li>
+  <li><b>If possible, go through a few concrete use cases.</b> They help you frame the high-level design, and they are likely to expose edge cases you hadn't considered.</li>
+</ol>
+
+<h4>Should API endpoints and the database schema go here?</h4>
+<p>It depends on the problem, and the book gives the two poles:</p>
+<table>
+  <thead><tr><th>The problem</th><th>APIs and schema in Step 2?</th><th>Why</th></tr></thead>
+  <tbody>
+    <tr><td>Huge, e.g. “design the Google search engine”</td><td><b>No.</b> That is too low-level.</td><td>The interesting decisions are about crawling, indexing and serving at enormous scale. A table definition tells nobody anything.</td></tr>
+    <tr><td>Contained, e.g. the backend for a multi-player poker game</td><td><b>Yes.</b> Fair game.</td><td>The system <i>is</i> its API and its state: who can act, in what order, on which data.</td></tr>
+  </tbody>
+</table>
+<p>For everything in between, the book's instruction is short: communicate with your interviewer. (The “why” column is the playbook's reading; the book gives only the two verdicts.)</p>
+
+<h4>What buy-in sounds like</h4>
+<p>Buy-in is explicit. A nod while you were facing the whiteboard doesn't count. Ask a question that can be answered with “no”:</p>
+<ul>
+  <li>“Does this high-level design look reasonable before I go deeper?”</li>
+  <li>“Is there a part of this you'd like me to change, or to look at first?”</li>
+</ul>
+<p>If the answer is a concern, you've lost thirty seconds. If you had found out during the deep dive, you'd have lost the deep dive.</p>
+
+<div class="callout warn"><span class="ctitle">Two ways to waste the estimate</span>Skipping it, so that nobody knows whether your blueprint needs one database or fifty. Or doing ten minutes of long division nobody asked for. The book's wording is the balance: use the numbers to judge whether the blueprint <i>fits the scale</i>, and ask first whether they are needed. <a href="#/ch/ch02">Chapter 2</a> is the toolkit; the second drill below applies it to the news feed.</div>
+
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Let me sketch the main components first, then walk one request through them. Stop me if something looks off.” And at the end: “That's the high-level picture. Are you happy with it, or should I adjust something before we go deeper?”</div>
+
+@topic ch03-hld | must | Step 2 in action: the news feed in two flows | nav=Example: high level
+<p>Back to the news feed. The book adds a reassurance before the diagrams: at this point you are <b>not required to understand how the system actually works</b>; all the details are explained in <a href="#/ch/ch11">Chapter 11</a>. The figures are here to show what the result of Step 2 looks like.</p>
+
+<p>The two features from the scoping conversation become two flows:</p>
+<ul>
+  <li><b>Feed publishing:</b> when a user publishes a post, the data is written into cache and database, and the post is populated into the friends' news feeds.</li>
+  <li><b>News feed building:</b> the feed is built by aggregating friends' posts in reverse chronological order.</li>
+</ul>
+
+<h4>Flow 1: feed publishing</h4>
+<diagram caption="Figure 3-1 (corrected) · High-level design of feed publishing" cellw="160" cellh="80">
+dns dns "DNS" @0,0
+user u "User\n~web browser · mobile app" @1.5,0
+lb lb "Load balancer" @1.5,1.15
+servers web "Web servers" @1.5,2.2
+service post "Post service" @0.2,3.3
+service fan "Fanout service" @1.5,3.3
+service notif "Notification\nservice" @2.8,3.3
+cache pc "Post cache" @0.2,4.4
+cache nfc "News feed cache" @1.5,4.4
+db pdb "Post DB" @0.2,5.5
+u -> dns
+u -> lb "POST /v1/me/feed\n~content in the body, token in a header" loff=118,0
+lb -> web
+web -> post
+web -> fan
+web -> notif
+post -> pc
+pc -> pdb
+fan -> nfc
+</diagram>
+<p>The figure has no step numbers; read it top to bottom. (The one-line roles are the ones Chapter 11 gives for the same picture.)</p>
+<ol class="flow">
+  <li>The <b>user</b>, on a web browser or a mobile app, finds the service through <b>DNS</b> and sends a post, here with the content “Hello”.</li>
+  <li>The <b>load balancer</b> distributes the traffic across the <b>web servers</b>.</li>
+  <li>The web servers pass the request on to three internal services.</li>
+  <li>The <b>post service</b> persists the post in the <b>post cache</b> and the <b>post DB</b>.</li>
+  <li>The <b>fanout service</b> pushes the new post to the friends' feeds, which are kept in the <b>news feed cache</b> for fast retrieval.</li>
+  <li>The <b>notification service</b> informs friends that new content is available.</li>
+</ol>
+<p>One correction to the label on the first arrow. The book's figure writes the request as a URL with the post text and the user's token in the query string. This playbook draws it the way you should say it in an interview: a <code>POST</code> with the content in the body and the token in a header.</p>
+<pre><code>POST /v1/me/feed
+Authorization: Bearer &lt;token&gt;
+Content-Type: application/json
+
+{"content": "Hello"}</code></pre>
+{{errata:ch03-e-token}}
+
+<h4>Flow 2: news feed building</h4>
+<diagram caption="Figure 3-2 · High-level design of news feed building" cellw="160" cellh="80">
+dns dns "DNS" @0,0
+user u "User\n~web browser · mobile app" @1.5,0
+lb lb "Load balancer" @1.5,1.15
+servers web "Web servers" @1.5,2.2
+service nfs "News feed service" @1.5,3.3
+cache nfc "News feed cache" @1.5,4.4
+u -> dns
+u -> lb "GET /v1/me/feed" loff=64,0
+lb -> web
+web -> nfs
+nfs -> nfc
+</diagram>
+<ol class="flow">
+  <li>The user asks for their feed: <code>GET /v1/me/feed</code>.</li>
+  <li>The load balancer routes the request to a web server.</li>
+  <li>The web server calls the <b>news feed service</b>.</li>
+  <li>The news feed service fetches the feed from the <b>news feed cache</b>.</li>
+</ol>
+
+<div class="callout"><span class="ctitle">The decision hiding between the two figures</span>Figure 3-2 is short because Figure 3-1 already did the work. The feed is assembled when a post is <i>written</i> (the fanout service fills each friend's cached feed), so reading it is one cache lookup. That choice has a name, fanout on write, and a rival, fanout on read; <a href="#/ch/ch11">Chapter 11</a> compares them. In Step 2 you only need to be able to say which one you drew, and why it fits “at most 5,000 friends”.</div>
+
+<h4>Walk a use case through it</h4>
+<p>The book recommends tracing concrete use cases through the high-level design because they expose edge cases. Try one. Alice, who has 300 friends, posts “Hello”. The post service stores it, the fanout service adds it to 300 cached feeds, and the notification service tells her friends. A minute later Bob opens the app, and his feed comes straight out of the news feed cache with Alice's post at the top.</p>
+<p>Now the edge cases start asking themselves. What if Bob isn't in the cache because he hasn't logged in for a year? What if Alice deletes the post? What if she has 5,000 friends instead of 300? You don't have to answer them in Step 2. You've found your candidates for Step 3.</p>
+
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“I see two flows: publishing a post and reading the feed. I'll precompute feeds at write time so that a read is a single cache hit; that's reasonable because a user has at most 5,000 friends. Here's the publish path, and here's the read path. Does this look right to you before I go into the fanout?”</div>
+
+@topic ch03-step3 | must | Step 3: design deep dive | nav=Step 3: deep dive
+<div class="callout tip"><span class="ctitle">In one sentence</span>Spend the largest block of time going deep on the few components that carry this problem's risk, chosen together with the interviewer, and stay out of details that prove nothing.</div>
+
+<h4>Before you enter: four things should already be true</h4>
+<p>By now you and the interviewer should have:</p>
+<ul>
+  <li>agreed on the overall goals and the feature scope;</li>
+  <li>sketched out a high-level blueprint for the overall design;</li>
+  <li>obtained the interviewer's feedback on that high-level design;</li>
+  <li>formed some initial ideas about which areas to focus on in the deep dive, based on that feedback.</li>
+</ul>
+<p>If one of these is missing, go back and get it. A deep dive without agreed scope is a deep dive into the wrong thing.</p>
+
+<h4>Choosing where to dig</h4>
+<p>The book's instruction is to work <i>with the interviewer</i> to identify and prioritise components in the architecture, and it stresses once more that every interview is different. It describes three patterns:</p>
+<table>
+  <thead><tr><th>What you notice</th><th>Where the time goes</th></tr></thead>
+  <tbody>
+    <tr><td>The interviewer gives off hints that they like to stay on the high-level design.</td><td>Stay broad: more components, more flows, the trade-offs between whole approaches.</td></tr>
+    <tr><td>It is an interview for a senior candidate.</td><td>The system's performance characteristics, most likely its bottlenecks and resource estimations.</td></tr>
+    <tr><td>Most cases.</td><td>The details of some system components.</td></tr>
+  </tbody>
+</table>
+<p>Two examples from the book of what “the details of some components” means:</p>
+<ul>
+  <li><b>URL shortener:</b> the design of the hash function that converts a long URL into a short one (<a href="#/ch/ch08">Chapter 8</a>).</li>
+  <li><b>Chat system:</b> how to reduce latency, and how to support online/offline status (<a href="#/ch/ch12">Chapter 12</a>).</li>
+</ul>
+<p>Notice what those have in common. Each is the thing that makes <i>that</i> system hard. Nobody suggests deep-diving the load balancer of a URL shortener.</p>
+
+<div class="callout analogy"><span class="ctitle">Think of it like this</span>A museum guide with twenty minutes. A poor guide walks you past every painting and you remember none. A good one skips forty rooms, stops at two works, and you leave understanding why they matter. The deep dive is the two paintings.</div>
+
+<h4>Time management: be armed with signals</h4>
+<p>It is easy to get carried away with minute details that don't demonstrate your abilities. The book's way of putting it is that you must be <b>armed with signals</b> to show the interviewer, so every minute should produce one. Its example of what not to do is explaining Facebook's feed-ranking algorithm in detail: that takes precious time and proves nothing about your ability to design a scalable system.</p>
+<p>The advice is sound. The example has aged. The book names the algorithm as EdgeRank, which Facebook had retired years before the book was written.</p>
+{{errata:ch03-e-edgerank}}
+
+<div class="callout"><span class="ctitle">A test for any deep-dive topic (the playbook's, not the book's)</span>Before you spend five minutes on something, ask which of these it shows. If the answer is “none”, summarise it in one sentence and move on.
+<ul>
+  <li><b>Scale:</b> where do the numbers from Step 1 hurt? (5,000 friends × every post.)</li>
+  <li><b>Correctness:</b> where can data be lost, duplicated or shown in the wrong order?</li>
+  <li><b>Failure:</b> what happens when this box dies?</li>
+  <li><b>Trade-off:</b> where did you choose between two real options, and what did you give up?</li>
+</ul></div>
+
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“I see three candidates for a deep dive: the fanout path, the feed cache and media storage. I'd start with fanout, because that's where 5,000 friends per user turns one write into thousands. Would you rather I start somewhere else?”</div>
+
+@topic ch03-deep | good | Step 3 in action: publishing and retrieval in detail | nav=Example: deep dive
+<p>In the example, the high-level design has been discussed and the interviewer is happy with the proposal. The book then investigates the two most important use cases, <b>feed publishing</b> and <b>news feed retrieval</b>, and shows a detailed design for each. It leaves the explanation to <a href="#/ch/ch11">Chapter 11</a>. Here is enough to read both figures and to see what “going deeper” added.</p>
+
+<h4>Feed publishing, in detail</h4>
+<diagram caption="Figure 3-3 (corrected) · Detailed design of feed publishing" cellw="160" cellh="80">
+dns dns "DNS" @0,0
+user u "User\n~web browser · mobile app" @1.6,0
+lb lb "Load balancer" @1.6,1.15
+servers web "Web servers\n~authentication · rate limiting" @1.6,2.3
+service post "Post service" @0,2.3
+service notif "Notification\nservice" @3.3,2.3
+cache pc "Post cache" @0,3.4
+db pdb "Post DB" @0,4.5
+service fan "Fanout service" @1.6,3.5 hl
+db graph "Graph DB" @3.3,3.5
+cache uc "User cache" @3.3,4.6
+db udb "User DB" @4.6,4.6
+queue mq "Message queue" @1.6,4.7
+workers fw "Fanout workers" @1.6,5.8
+cache nfc "News feed cache" @1.6,6.9
+u -> dns
+u -> lb "POST /v1/me/feed\n~content in the body, token in a header" loff=118,0
+lb -> web
+web -> post
+web -> notif
+web -> fan
+post -> pc
+pc -> pdb
+fan -> graph "1 · get friend IDs"
+fan -> uc "2 · get friends' data"
+uc -> udb
+fan -> mq "3"
+mq -> fw "4"
+fw -> nfc "5"
+</diagram>
+<p>Everything from Figure 3-1 is still there. The deep dive opened up two boxes:</p>
+<ul>
+  <li>The <b>web servers</b> now also enforce <b>authentication</b> and <b>rate limiting</b>: only signed-in users may post, and nobody may post without limit (rate limiting is the subject of <a href="#/ch/ch04">Chapter 4</a>).</li>
+  <li>The <b>fanout service</b> turned out to be a small pipeline of its own, numbered 1 to 5 in the figure:</li>
+</ul>
+<ol class="flow">
+  <li><b>Get friend IDs</b> from the graph database.</li>
+  <li><b>Get friends' data</b> from the user cache (backed by the user DB), for example to respect settings such as muting someone.</li>
+  <li>Send the friend list and the new post ID to the <b>message queue</b>.</li>
+  <li><b>Fanout workers</b> fetch that work from the queue.</li>
+  <li>The workers store the post ID in each friend's entry in the <b>news feed cache</b>.</li>
+</ol>
+
+<div class="callout"><span class="ctitle">“Graph DB” is a role, not a product</span>The box means “the store that answers: who are this user's friends?”. It doesn't have to be a graph database product. Facebook's own social-graph store, TAO, offers a graph API of objects and associations and keeps the data in sharded MySQL behind a cache. In an interview, name the access pattern (“fetch the friend list by user ID”) before you name a technology.</div>
+
+<h4>News feed retrieval, in detail</h4>
+<diagram caption="Figure 3-4 · Detailed design of news feed retrieval" cellw="160" cellh="80">
+dns dns "DNS" @0,0
+user u "User\n~web browser · mobile app" @1.6,0 w=190
+cdn cdn "CDN\n~images, videos" @3.3,0
+lb lb "Load balancer" @1.6,1.15
+servers web "Web servers\n~authentication · rate limiting" @1.6,2.3
+service nfs "News feed service" @1.6,3.5 hl
+cache nfc "News feed cache" @1.6,4.7
+cache uc "User cache" @3.3,3.5
+db udb "User DB" @4.6,3.5
+cache pc "Post cache" @3.3,4.7
+db pdb "Post DB" @4.6,4.7
+u -> dns
+u -> cdn "media files"
+u -> lb "1 · GET /v1/me/feed" loff=-80,0
+lb -> web "2"
+web -> nfs "3"
+nfs -> nfc "4 · post IDs"
+nfs -> uc "5 · user objects"
+nfs -> pc "5 · post objects"
+uc -> udb
+pc -> pdb
+web -> u "6 · feed as JSON" from=n+76 to=s+76 loff=66,0
+</diagram>
+<ol class="flow">
+  <li>The user sends a request for their feed: <code>GET /v1/me/feed</code>.</li>
+  <li>The load balancer passes it to a web server (which again authenticates and rate-limits).</li>
+  <li>The web server calls the <b>news feed service</b>.</li>
+  <li>The news feed service gets a list of post IDs from the <b>news feed cache</b>.</li>
+  <li>IDs are not a feed. The service fetches the complete user objects and post objects from the <b>user cache</b> and the <b>post cache</b> (each backed by its database) to build the full feed. Both arrows carry the number 5 in the book's figure.</li>
+  <li>The complete feed is returned to the client as JSON for rendering. Media files such as images and videos are fetched from the <b>CDN</b>.</li>
+</ol>
+
+<h4>What the deep dive added</h4>
+<table>
+  <thead><tr><th>High-level box (Step 2)</th><th>What Step 3 found inside or beside it</th><th>The question it answers</th></tr></thead>
+  <tbody>
+    <tr><td>Web servers</td><td>Authentication, rate limiting</td><td>Who may call this, and how often?</td></tr>
+    <tr><td>Fanout service</td><td>Graph DB, user cache and user DB, message queue, fanout workers</td><td>How does one post reach up to 5,000 feeds without making the author wait?</td></tr>
+    <tr><td>News feed service and news feed cache</td><td>User cache and user DB, post cache and post DB</td><td>The feed cache holds IDs. Where do names, pictures and post text come from?</td></tr>
+    <tr><td>User</td><td>CDN</td><td>Where do images and videos come from?</td></tr>
+  </tbody>
+</table>
+<p>That table is the shape of a good deep dive: no new features and no new flows. The same boxes, opened up exactly where a requirement from Step 1 was pressing on them.</p>
+
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“The author shouldn't wait while 5,000 feeds are updated, so the fanout service only looks up the friend list and puts a job on a queue. Workers do the writes asynchronously. The feed cache stores post IDs only; on a read I fill in the posts and authors from the post and user caches.”</div>
+
+@topic ch03-wrap | must | Step 4: wrap up | wrap | nav=Step 4: wrap up
+<div class="callout tip"><span class="ctitle">In one sentence</span>Use the last few minutes to show judgment about your own design: where it would break first, how you'd run it, and what you'd do next.</div>
+
+<p>In this final step the interviewer might ask a few follow-up questions, or give you the freedom to discuss additional points yourself. The book lists six directions. Have something ready for each.</p>
+
+<table>
+  <thead><tr><th>Direction</th><th>What the book says</th><th>For the news feed, that could be</th></tr></thead>
+  <tbody>
+    <tr><td><b>1. Bottlenecks and improvements</b></td><td>The interviewer might want you to identify the system's bottlenecks and discuss potential improvements. <b>Never say your design is perfect</b> and that nothing can be improved; there is always something. This is a great opportunity to show critical thinking and leave a good final impression.</td><td>“Fanout is my write bottleneck: one post can mean 5,000 cache writes. If the friend cap were lifted, I'd stop pushing posts from the largest accounts.”</td></tr>
+    <tr><td><b>2. A recap</b></td><td>It can be useful to give the interviewer a recap of your design, particularly if you suggested a few solutions. Refreshing their memory helps after a long session.</td><td>Thirty seconds: two flows, feeds precomputed at write time, IDs in the feed cache, details filled in on read.</td></tr>
+    <tr><td><b>3. Error cases</b></td><td>Server failure, network loss and the like are interesting to talk about.</td><td>A fanout worker dies mid-job. The cache cluster loses a node. A client retries a post over a flaky network.</td></tr>
+    <tr><td><b>4. Operational issues</b></td><td>How do you monitor metrics and error logs? How do you roll out the system?</td><td>Fanout queue depth and delay, cache hit rate, feed latency; a staged rollout.</td></tr>
+    <tr><td><b>5. The next scale curve</b></td><td>If your current design supports 1 million users, what changes do you need to make to support 10 million?</td><td>Which box runs out first at 10×, and what replaces it.</td></tr>
+    <tr><td><b>6. Other refinements</b></td><td>Propose the refinements you would make if you had more time.</td><td>Ranking, a hybrid push/pull fanout, search.</td></tr>
+  </tbody>
+</table>
+
+<h4>Two tools worth borrowing for direction 4</h4>
+<p>The book asks the questions and leaves the answers open. Two standard answers come from Google's SRE books:</p>
+<ul>
+  <li><b>What to monitor:</b> the four golden signals of a user-facing system are <b>latency, traffic, errors and saturation</b>. Name them per service and you have a monitoring plan in one sentence.</li>
+  <li><b>How to roll out:</b> a <b>canary</b>, which the SRE workbook defines as a partial and time-limited deployment of a change, together with an evaluation that decides whether to proceed. Ship to a small slice, compare it with the rest, then widen or roll back.</li>
+</ul>
+
+<h4>A recap you can say in under a minute</h4>
+<ol class="flow">
+  <li><b>Requirements:</b> “We scoped it to posting and reading a feed, reverse-chronological, 10 million DAU, at most 5,000 friends.”</li>
+  <li><b>Design:</b> “Two flows. Posts are stored once, then fanned out through a queue into precomputed feeds in a cache. Reads fetch IDs from that cache and fill in the details.”</li>
+  <li><b>Weakest point:</b> “The fanout path. It's the first thing I'd watch and the first thing I'd change.”</li>
+  <li><b>Next step:</b> “With more time I'd look at accounts with very many connections, and at how the caches are rebuilt after a failure.”</li>
+</ol>
+
+<div class="callout warn"><span class="ctitle">The one sentence to avoid</span>“I think that covers everything.” It's the polite cousin of “my design is perfect”. If you can't see a weakness in your own design, the interviewer will assume you can't see weaknesses in designs at work either.</div>
+
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“We have a few minutes left. Let me summarise, and then tell you the two things I'd worry about if this went to production tomorrow.”</div>
+
+@topic ch03-dos | must | Dos and Don'ts | nav=Dos and Don'ts
+<p>The book closes the framework with two lists. They read like a summary of the chapter because they are one: every line points back to a step or a signal. All of the book's items are here, in the book's order, with one item moved to the column where it belongs (see the note under the lists).</p>
+
+<proscons pros="Dos" cons="Don’ts">
++ <b>Always ask for clarification.</b> Do not assume your assumption is correct.
++ <b>Understand the requirements</b> of the problem.
++ <b>There is neither a right answer nor a best answer.</b> A solution designed for a young startup is different from one for an established company with millions of users. Make sure you understand the requirements.
++ <b>Let the interviewer know what you are thinking.</b> Communicate with them.
++ <b>Suggest multiple approaches</b> if possible.
++ <b>Once you agree on the blueprint, go into details on each component.</b> Design the most critical components first.
++ <b>Bounce ideas off the interviewer.</b> A good interviewer works with you as a teammate.
++ <b>Never give up.</b>
++ <b>If you get stuck, ask for hints.</b> Don't hesitate. (The book prints this one in its Don'ts list.)
+- <b>Don't be unprepared</b> for typical interview questions.
+- <b>Don't jump into a solution</b> without clarifying the requirements and assumptions.
+- <b>Don't go into too much detail on a single component at the beginning.</b> Give the high-level design first, then drill down.
+- <b>Don't think in silence.</b> Again: communicate.
+- <b>Don't think the interview is done once you give the design.</b> You are not done until the interviewer says you are done. Ask for feedback early and often.
+</proscons>
+{{errata:ch03-e-hints}}
+
+<h4>Where each line belongs in the four steps</h4>
+<table>
+  <thead><tr><th>When</th><th>Do</th><th>Don't</th></tr></thead>
+  <tbody>
+    <tr><td><b>Before the day</b></td><td></td><td>Be unprepared for typical questions.</td></tr>
+    <tr><td><b>Step 1</b></td><td>Ask for clarification. Understand the requirements. Remember that the right design depends on them.</td><td>Jump into a solution.</td></tr>
+    <tr><td><b>Step 2</b></td><td>Suggest multiple approaches. Bounce ideas off the interviewer.</td><td>Go deep on one component before the high-level design exists.</td></tr>
+    <tr><td><b>Step 3</b></td><td>Go into details once the blueprint is agreed, most critical components first. Ask for hints when stuck.</td><td></td></tr>
+    <tr><td><b>Step 4</b></td><td>Ask for feedback.</td><td>Decide for yourself that you're done.</td></tr>
+    <tr><td><b>The whole time</b></td><td>Say what you are thinking. Never give up.</td><td>Think in silence.</td></tr>
+  </tbody>
+</table>
+
+<div class="callout"><span class="ctitle">The advice that appears twice</span>“Communicate” is the only item the book puts in both lists: let the interviewer know what you're thinking (a Do), and don't think in silence (a Don't, introduced with “again”). When a short list repeats itself, the author is telling you which line to keep if you forget the rest.</div>
+
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“I'm stuck on how to keep these two caches consistent. Here's what I've considered so far. Is there a constraint I'm missing?” That is a request for a hint that also shows your reasoning, which is the only kind worth making.</div>
+
+@topic ch03-time | must | Time allocation: the 45-minute clock | nav=Time allocation
+<div class="callout tip"><span class="ctitle">In one sentence</span>In a 45-minute session, spend roughly 3–10 minutes on scope, 10–15 on the high-level design, 10–25 on the deep dive and 3–5 on the wrap-up, and remember that the ranges can't all be maxed out at once.</div>
+
+<p>System design questions are usually very broad, and the book says plainly that 45 minutes or an hour is <b>not enough to cover the entire design</b>. So time management is essential. The book offers what it calls a very rough guide for a 45-minute session, and repeats that the actual split depends on the scope of the problem and on what the interviewer asks for.</p>
+
+<table>
+  <thead><tr><th>Step</th><th class="num">The book's guide</th><th class="num">One split that adds up</th><th>On the clock</th></tr></thead>
+  <tbody>
+    <tr><td>1 · Understand the problem and establish design scope</td><td class="num nw">3–10 min</td><td class="num">5</td><td class="nw">0:00–0:05</td></tr>
+    <tr><td>2 · Propose high-level design and get buy-in</td><td class="num nw">10–15 min</td><td class="num">15</td><td class="nw">0:05–0:20</td></tr>
+    <tr><td>3 · Design deep dive</td><td class="num nw">10–25 min</td><td class="num">20</td><td class="nw">0:20–0:40</td></tr>
+    <tr><td>4 · Wrap up</td><td class="num nw">3–5 min</td><td class="num">5</td><td class="nw">0:40–0:45</td></tr>
+    <tr><td><b>Sum</b></td><td class="num nw"><b>26–55 min</b></td><td class="num"><b>45</b></td><td></td></tr>
+  </tbody>
+</table>
+
+<div class="barsm"><span>1 · Scope</span><div class="bar"><div style="margin-left:0;width:11.1%"></div></div><span>min 0–5</span></div>
+<div class="barsm"><span>2 · High level</span><div class="bar"><div style="margin-left:11.1%;width:33.3%"></div></div><span>min 5–20</span></div>
+<div class="barsm"><span>3 · Deep dive</span><div class="bar"><div style="margin-left:44.4%;width:44.5%"></div></div><span>min 20–40</span></div>
+<div class="barsm"><span>4 · Wrap up</span><div class="bar"><div style="margin-left:88.9%;width:11.1%"></div></div><span>min 40–45</span></div>
+
+<div class="callout warn"><span class="ctitle">The ranges are a menu, not a schedule</span>Add up the low ends and you get 26 minutes. Add up the high ends and you get 55: ten minutes more than the session holds. So every minute you spend above the low end of Steps 1 and 2 comes out of the deep dive, which is where most of your signals are produced. The third column and the bars show one split that fits; it is the playbook's, not the book's.</div>
+
+<h4>Three checkpoints to memorise</h4>
+<div class="kv">
+  <div><b>Minute 5</b><span>Scope is on the board. Start drawing.</span></div>
+  <div><b>Minute 20</b><span>The interviewer has agreed to the high-level design. Start the deep dive.</span></div>
+  <div><b>Minute 40</b><span>Stop digging. Recap, bottlenecks, next steps.</span></div>
+</div>
+<p>Glance at the clock at each one. If you're behind, say so and cut scope: “I'm going to park media uploads so that we have time for the fanout path.” Managing the clock aloud is a signal too.</p>
+
+<calc title="Scale the checkpoints to your slot">{"inputs":[{"id":"t","label":"Session length","value":45,"unit":"minutes","hint":"try 30 or 60"}],
+ "outputs":[{"label":"Scope on the board by minute","expr":"t*5/45","fmt":"num","show":"session × 5/45"},
+ {"label":"Buy-in on the high-level design by minute","expr":"t*20/45","fmt":"num","show":"session × 20/45"},
+ {"label":"Start wrapping up at minute","expr":"t*40/45","fmt":"num","show":"session × 40/45"},
+ {"label":"Length of the deep dive","expr":"t*20/45","fmt":"num","unit":"min"}],
+ "note":"Scales the 5 / 15 / 20 / 5 split. The book's guide is written for 45 minutes; it mentions hour-long interviews but gives no separate numbers for them."}</calc>
+
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“We're about twenty minutes in. I'd like to move from the overview into the fanout service now, unless you'd rather stay here.” A time check and an offer in one sentence.</div>
+
+@topic ch03-whatif | must | What if the interviewer said otherwise? | whatif | nav=What if…?
+<p>The news-feed dialogue closed five doors, one per answer. The framework is the same behind every one of them; the system is not. Here is each fork replayed with the other answer (the two “smaller product” answers share a block), followed by two forks that are about the interview itself: an interviewer who won't answer, and a clock or an agenda that isn't the book's.</p>
+
+<whatif title="What if… the feed had to be ranked, not reverse-chronological?" taken="To keep things simple, assume reverse chronological order." other="Ranked. Each post gets a score, and close friends count for more.">
+<h5>What you'd be building instead</h5>
+<p>A recommendation system that happens to be fed by friends' posts. The question on every read changes from “what are the newest N posts?” to “which N of the candidates will this person care about most?”</p>
+<h5>How the design changes</h5>
+<ul>
+  <li><b>The read path gets heavy.</b> Gather candidates (many more than you show), fetch features for each, score them with a model, then re-order for variety. Meta's 2021 engineering write-up of the Facebook feed describes this shape: more than 1,000 candidate posts per person per day, a lightweight first pass that keeps about 500, a main scoring pass, and a final contextual pass that applies rules such as content-type diversity.</li>
+  <li><b>New boxes appear.</b> A ranking service; a store of features (how often you interact with this author, how many people have liked the post, how fresh it is); a training pipeline; and a log of what was shown and what was clicked, because that log is the training data.</li>
+  <li><b>The feed cache changes meaning.</b> A precomputed, ordered list goes stale the moment scores change, and scores depend on time and on what the reader did a minute ago. So the cache holds <i>candidates</i> (post IDs) and the ordering happens at read time.</li>
+  <li><b>Fanout survives as candidate generation.</b> Pushing post IDs towards friends is still a cheap way to know what could be shown. The “aggregate” step moves from write time to read time.</li>
+  <li><b>You need a fallback.</b> If the ranking service is slow or down, serve the candidates newest-first. The chronological feed becomes your degraded mode.</li>
+</ul>
+<h5>What it costs you</h5>
+<p>A latency budget spent on scoring hundreds of items per request, a machine-learning platform to run and staff, experiments to prove that each change helps, and a product that is harder to explain (“why am I seeing this?”).</p>
+<h5>Choose it or avoid it?</h5>
+<p>Rank when there is more content than attention: large networks where a chronological feed would bury what matters. Stay chronological when volume is low, when users expect to see everything in order (a team's activity log, a group chat), or when you have no interaction data to learn from yet. In the interview, design the chronological feed first and present ranking as a stage you can insert between “fetch candidates” and “return the feed”. Then stop. This is exactly where the book warns against disappearing into the algorithm.</p>
+</whatif>
+
+<whatif title="What if… users had followers by the million instead of 5,000 friends?" taken="A user can have at most 5,000 friends." other="It's a follow model. A few accounts have 50 million followers.">
+<h5>How the design changes</h5>
+<ul>
+  <li><b>Push-to-everyone breaks for the biggest accounts.</b> One post from an account with 50 million followers is 50 million feed-cache writes. Even at 100,000 writes per second that takes 500 seconds, more than eight minutes. Meanwhile followers see the post at different times, and everyone else's fanout waits in the same queue.</li>
+  <li><b>The standard fix is a hybrid.</b> Keep fanout on write for ordinary accounts. For the few huge ones, write nothing to followers at post time; when a follower opens their feed, merge the precomputed feed with the recent posts of the big accounts they follow. <a href="#/ch/ch11">Chapter 11</a>'s design adopts this hybrid.</li>
+  <li><b>The graph becomes one-directional.</b> “Friends” is symmetric; “follows” is not. You now keep two lists per user, and they can be wildly different in size: a few hundred accounts that I follow, tens of millions that follow me.</li>
+  <li><b>Skew shows up everywhere else too.</b> A celebrity's post is read by millions, so it is a hot key in the post cache. One notification per follower would be a storm. Each needs its own damping.</li>
+</ul>
+<h5>Real world</h5>
+<p>Twitter described this problem in a 2013 talk (summarised on High Scalability): with fanout on write, it could take up to five minutes for a tweet to reach Lady Gaga's 31 million followers, and the team was moving to merge such accounts in at read time instead of fanning their tweets out.</p>
+<h5>Choose it or avoid it?</h5>
+<p>The 5,000 cap is a product decision that buys engineering simplicity; that's why the book's interviewer could offer it. A follow model is right when the product is broadcast: creators, news, brands. In an interview, “friends or followers?” and “what's the largest audience one account can have?” are worth asking early, because the answer picks your fanout strategy.</p>
+</whatif>
+
+<whatif title="What if… it were 1 billion daily users? Or 10,000?" taken="10 million daily active users." other="1 billion DAU. Or, in the other direction, a product with 10,000 users.">
+<h5>At 100× (1 billion DAU)</h5>
+<ul>
+  <li><b>Redo the arithmetic first.</b> With the assumptions from the second drill below (2 posts and 10 feed opens per user per day, 200 friends on average), feed reads go from about 1,200 to about 116,000 per second, and fanout writes from about 46,000 to about 4.6 million per second.</li>
+  <li><b>Every box becomes a fleet, and every store is sharded.</b> Posts, the friend graph and the feed cache are each partitioned across many machines. Caching 500 post IDs for a billion users is about 4 TB of memory before replication, so you'd keep feeds only for people who have been active recently.</li>
+  <li><b>One region is no longer an option.</b> Users are everywhere, so you serve from several regions, and a post written in one must reach friends' feeds in the others. Replication lag and consistency between regions become design topics.</li>
+  <li><b>Cost becomes a requirement.</b> At this size a 10% saving in cache memory is a budget line. Efficiency work that would be over-engineering at 10 million users is the job at a billion.</li>
+</ul>
+<p>What doesn't change: the two flows, and the boxes of Figure 3-1. The shape of the design survives two orders of magnitude. What's inside each box doesn't.</p>
+<h5>At 1/1,000 (10,000 users)</h5>
+<ul>
+  <li><b>One application server and one relational database.</b> The feed is a query: the latest posts whose author is in my friend list, newest first, limit 20.</li>
+  <li><b>No fanout service, no queue, no feed cache.</b> Computing the feed at read time is fine while the tables are small. Add a cache when a measurement says you need one.</li>
+</ul>
+<h5>Choose it or avoid it?</h5>
+<p>Design for the scale you were given, show that you know the next step up, and name the trigger for taking it. The book's own wrap-up question is one order of magnitude (from 1 million to 10 million users), not three. Drawing Figure 3-3 for 10,000 users is the over-engineering red flag from the start of this chapter. Drawing a single database for a billion is the opposite mistake.</p>
+</whatif>
+
+<whatif title="What if… it were web only, and text only?" taken="Both mobile and web. Posts can contain images and videos." other="A web app only, and posts are plain text.">
+<h5>Web only: what changes</h5>
+<ul>
+  <li><b>One client, and you ship it on every page load.</b> There are no old app versions in the wild, so API changes are easier to make. With mobile apps, a version from two years ago is still calling you.</li>
+  <li><b>No mobile push.</b> “New post” alerts can't go through Apple's and Google's push services (<a href="#/ch/ch10">Chapter 10</a>). You're left with in-page updates and email.</li>
+  <li><b>Server-side rendering becomes an option,</b> and sessions can ride on cookies. The backend flows of Figures 3-1 and 3-2 don't change at all.</li>
+</ul>
+<h5>Text only: what changes</h5>
+<ul>
+  <li><b>The media path disappears.</b> No upload pipeline, no object storage for originals, no image resizing or video transcoding (<a href="#/ch/ch14">Chapter 14</a> shows what video alone costs), and Figure 3-4 loses the CDN for media.</li>
+  <li><b>Everything gets smaller.</b> A text post is a few hundred bytes; a photo is typically hundreds of kilobytes and a video is megabytes. Storage and bandwidth stop being interesting numbers.</li>
+</ul>
+<h5>Choose it or avoid it?</h5>
+<p>These are the cheap simplifications, and that makes them useful in an interview: when time is short, offer them. “I'll treat posts as text for now; media would add an upload path, blob storage and a CDN, and the feed would carry URLs.” The one thing not to simplify away is the API boundary. Design the backend as an API even for a web-only product, and adding mobile later is a new client, not a rewrite.</p>
+</whatif>
+
+<whatif title="What if… the interviewer won't answer your questions?" taken="Direct answers: “Both.” “5,000.” “10 million DAU.”" other="“What do you think?” Or “you decide”. Or a neutral face and no feedback at all.">
+<h5>What it means</h5>
+<p>Usually nothing bad. The book covers the first half of this case in one sentence: an interviewer either answers your question or asks you to make your own assumptions, and then you write them down. Some do it to see how you resolve ambiguity, which is one of the four signals. Some stay neutral on purpose so that every candidate gets the same treatment.</p>
+<h5>How the session changes</h5>
+<ul>
+  <li><b>You become the product manager as well.</b> State each assumption as a number with a reason: “I'll assume 10 million daily users and a cap of 5,000 friends, because that lets me precompute feeds.”</li>
+  <li><b>Choose the interesting version, not the trivial one.</b> Assuming 100 users to make the problem disappear shows nothing. Assume a scale at which at least one real trade-off appears.</li>
+  <li><b>Attach a one-line what-if to each assumption.</b> “If it were followers rather than friends, I'd change the fanout.” That shows you know the fork exists without spending time on it.</li>
+  <li><b>Keep offering openings, without begging for approval.</b> At each step boundary: “I can go deeper on fanout or on the cache. I'll take fanout unless you'd prefer the other.” Then proceed. Asking “is this OK?” every thirty seconds reads as insecurity.</li>
+</ul>
+<h5>What not to do</h5>
+<p>Don't go quiet in return. The Don'ts list has no exception for unresponsive interviewers: don't think in silence. A silent interviewer can only grade what you say and draw, so narrate more, not less.</p>
+</whatif>
+
+<whatif title="What if… you get 30 minutes, or they want the whole session on one component?" taken="A 45-minute session with room for all four steps." other="“We have 30 minutes.” Or: “Skip the overview. How exactly does the fanout work?”">
+<h5>A 30-minute slot</h5>
+<ul>
+  <li><b>Scale the budget, keep the steps.</b> Thirty minutes is two thirds of forty-five, so the book's ranges become roughly 2–7, 7–10, 7–17 and 2–3 minutes. A split that fits: 3 / 8 / 16 / 3.</li>
+  <li><b>Compress Step 1 to three questions:</b> features, scale, and the one answer that would most change the design. State everything else as an assumption.</li>
+  <li><b>One deep dive, not two.</b> Pick the component with the most risk and say what you're skipping.</li>
+  <li><b>Wrap up in two sentences:</b> the weakest point, and the first thing you'd do with more time.</li>
+</ul>
+<h5>“Go deep on one thing”</h5>
+<ul>
+  <li><b>Follow the interviewer.</b> The book says some interviewers prefer the high-level view and most want detail on some components; this one has told you which. Don't fight for your four steps.</li>
+  <li><b>Still spend a minute on a frame.</b> Two sentences of scope and a four-box sketch, so that the component has a context: what calls it, what it calls, how much traffic it sees.</li>
+  <li><b>Go down in layers:</b> interface, data model, the core algorithm, concurrency and failure, scaling, monitoring. Check in after each layer.</li>
+  <li><b>The “needless detail” rule flips.</b> The book's warning about explaining a ranking algorithm in detail assumes nobody asked for it. If the interviewer asks for exactly that, it is now the signal they want.</li>
+</ul>
+<h5>And a 60-minute slot?</h5>
+<p>The extra fifteen minutes go to the deep dive, not to a longer Step 1. The requirements don't get more ambiguous because the meeting is longer.</p>
+</whatif>
+
+@compare The four steps at a glance
+Step | Minutes (of 45) | Your goal | On the board when you leave it | The classic way to blow it
+<b>1 · Understand the problem and establish design scope</b> | 3–10 | Know what to build, for whom and at what scale | Features, numbers, written assumptions | Answering before you understand the question (“Jimmy”), or interrogating for 15 minutes
+<b>2 · Propose high-level design and get buy-in</b> | 10–15 | A blueprint the interviewer has agreed to | Box diagram, main flows, a sanity-check estimate; APIs and schema if the problem is small enough | Detailing one box before the whole picture exists; never asking “does this look right?”
+<b>3 · Design deep dive</b> | 10–25 | Depth on the few components that matter for this problem | Detailed flows, data in each store, trade-offs, bottlenecks | Minute details that show nothing (the ranking-formula rabbit hole)
+<b>4 · Wrap up</b> | 3–5 | Show judgment about your own design | Bottlenecks, failure cases, operations, the next scale step | “It's perfect”, or running out of time before you get here
+
+@drill ch03-d1 | Make the 45 minutes add up
+<p>The book's guide for a 45-minute session is 3–10 minutes for scope, 10–15 for the high-level design, 10–25 for the deep dive and 3–5 for the wrap-up. You tend to be thorough early: you use the full <b>10</b> minutes on scope and the full <b>15</b> on the high-level design, and you want to keep <b>5</b> minutes for the wrap-up. How long is your deep dive? And how long would it have been with a tighter start (5 and 10 minutes)?</p>
+@step
+<p><b>Check the ranges against the session.</b> Low ends: 3 + 10 + 10 + 3 = <b>26 minutes</b>. High ends: 10 + 15 + 25 + 5 = <b>55 minutes</b>. The high ends overshoot a 45-minute session by 10 minutes, so something has to give.</p>
+@step
+<p><b>The thorough-early plan.</b> 45 − 10 (scope) − 15 (high level) − 5 (wrap-up) = <b>15 minutes</b> of deep dive. That is inside the book's 10–25 range, but near the bottom of it.</p>
+@step
+<p><b>The tight-start plan.</b> 45 − 5 − 10 − 5 = <b>25 minutes</b> of deep dive: the top of the range.</p>
+@step
+<p><b>Compare.</b> 25 − 15 = <b>10 minutes</b>. Ten extra minutes of questions and overview cost you ten minutes in the step where the detailed signals are produced. Your deep dive is 40% shorter.</p>
+@answer
+<p><b>15 minutes instead of 25.</b> The first two steps are where time leaks, because they feel productive. Set two checkpoints (scope done by about minute 5, buy-in by minute 15 to 20) and look at the clock when you pass them.</p>
+<calc title="Deep-dive time left">{"inputs":[{"id":"total","label":"Session length","value":45,"unit":"min"},
+ {"id":"s1","label":"Step 1: scope","value":10,"unit":"min","hint":"book: 3–10"},
+ {"id":"s2","label":"Step 2: high-level design","value":15,"unit":"min","hint":"book: 10–15"},
+ {"id":"s4","label":"Step 4: wrap-up","value":5,"unit":"min","hint":"book: 3–5"}],
+ "outputs":[{"id":"s3","label":"Left for the deep dive","expr":"total-s1-s2-s4","fmt":"num","unit":"min","show":"session − scope − high level − wrap-up"},
+ {"label":"Shorter than with a tight start (5 + 10 + 5)","expr":"(total-20)-s3","fmt":"num","unit":"min"},
+ {"label":"Deep dive as a share of the session","expr":"s3/total*100","fmt":"pct"}],
+ "note":"The book's range for the deep dive is 10–25 minutes of a 45-minute session."}</calc>
+
+@drill ch03-d2 | Does the news-feed blueprint fit the scale?
+<p>Step 2 says to check the blueprint against the scale with a quick estimate. The dialogue gave two numbers: <b>10 million DAU</b> and <b>at most 5,000 friends</b>. The book stops there, so add assumptions of your own and say them out loud: each active user <b>posts 2 times a day</b>, <b>opens the feed 10 times a day</b> and has <b>200 friends on average</b>; the feed cache keeps the latest <b>500 post IDs</b> per user at <b>8 bytes</b> each. Work out posts per second, feed reads per second, feed-cache writes per second caused by fanout, and the memory the feed cache needs.</p>
+@step
+<p><b>Seconds in a day.</b> 24 × 3,600 = <b>86,400</b>. In your head, round it to 100,000; the exact figure is used here.</p>
+@step
+<p><b>Posts per second.</b> 10,000,000 × 2 ÷ 86,400 ≈ <b>231 posts/s</b>. A single database primary can take that write rate.</p>
+@step
+<p><b>Feed reads per second.</b> 10,000,000 × 10 ÷ 86,400 ≈ <b>1,157 reads/s</b>, call it 1,200. Reads outnumber posts 5 to 1, which is why the design makes a read cheap: one cache lookup.</p>
+@step
+<p><b>Fanout writes per second.</b> Each post goes into every friend's cached feed: 231 × 200 ≈ <b>46,300 cache writes/s</b>. That is the biggest number on the board, 200 times the post rate. If every user were at the 5,000-friend cap it would be 231 × 5,000 ≈ 1.16 million writes/s. The cap bounds the worst case; the average sets the bill.</p>
+@step
+<p><b>Feed cache memory.</b> 10,000,000 users × 500 IDs × 8 bytes = 40,000,000,000 bytes = <b>40 GB</b>. A small cache cluster holds that. Storing whole posts instead of IDs would multiply it by the size of a post, which is why the detailed design keeps only IDs in the feed cache.</p>
+@answer
+<p><b>About 231 posts/s, 1,200 feed reads/s, 46,000 fanout writes/s and 40 GB of feed cache.</b> The blueprint fits: nothing here needs exotic hardware. The estimate has also told you where to dig in Step 3. The fanout path carries 200 times more writes than the post service, so that's the deep dive, and a message queue between “post accepted” and “feeds updated” (Figure 3-3) is what keeps the author from waiting for it.</p>
+<calc title="News feed: does the blueprint fit?">{"inputs":[{"id":"dau","label":"Daily active users","value":10000000,"hint":"from the dialogue"},
+ {"id":"posts","label":"Posts per user per day","value":2,"hint":"assumption"},
+ {"id":"reads","label":"Feed opens per user per day","value":10,"hint":"assumption"},
+ {"id":"friends","label":"Average friends per user","value":200,"hint":"assumption; the cap is 5,000"},
+ {"id":"ids","label":"Post IDs kept per cached feed","value":500,"hint":"assumption"},
+ {"id":"idbytes","label":"Bytes per post ID","value":8}],
+ "outputs":[{"id":"pps","label":"Posts per second","expr":"dau*posts/86400","fmt":"num","show":"DAU × posts ÷ 86,400"},
+ {"label":"Feed reads per second","expr":"dau*reads/86400","fmt":"num","show":"DAU × opens ÷ 86,400"},
+ {"label":"Fanout writes per second","expr":"pps*friends","fmt":"num","show":"posts/s × average friends"},
+ {"label":"Fanout writes if everyone had 5,000 friends","expr":"pps*5000","fmt":"si","unit":"per second"},
+ {"label":"Feed cache memory","expr":"dau*ids*idbytes","fmt":"bytes","show":"DAU × IDs × bytes per ID"}],
+ "note":"Only the first input comes from the book. Change an assumption and watch which output moves most."}</calc>
+
+@drill ch03-d3 | Rescale the clock for a 30-minute and a 60-minute slot
+<p>The book's guide is written for 45 minutes: 3–10, 10–15, 10–25 and 3–5 minutes. Your phone screen is <b>30 minutes</b>; your on-site round is <b>60</b>. Scale the ranges, then pick a split for each that adds up.</p>
+@step
+<p><b>Find the factors.</b> 30 ÷ 45 = 2/3. 60 ÷ 45 = 4/3.</p>
+@step
+<p><b>Scale the ranges for 30 minutes.</b> Multiply each end by 2/3: scope 2–6.7, high level 6.7–10, deep dive 6.7–16.7, wrap-up 2–3.3. In whole minutes: about 2–7, 7–10, 7–17 and 2–3.</p>
+@step
+<p><b>Pick a 30-minute split.</b> 3 + 8 + 16 + 3 = <b>30</b>. Each part is inside its scaled range, and the deep dive still gets more than half of the session.</p>
+@step
+<p><b>Scale the ranges for 60 minutes.</b> Multiply each end by 4/3: scope 4–13.3, high level 13.3–20, deep dive 13.3–33.3, wrap-up 4–6.7.</p>
+@step
+<p><b>Pick a 60-minute split.</b> 6 + 16 + 32 + 6 = <b>60</b>. Compared with 5 / 15 / 20 / 5 for 45 minutes, twelve of the fifteen extra minutes went to the deep dive.</p>
+@answer
+<p><b>30 minutes: 3 / 8 / 16 / 3. 60 minutes: 6 / 16 / 32 / 6.</b> Scope stays near a tenth of the session and the deep dive near half, whatever the length. What changes is how much fits into the deep dive: one component in 30 minutes, two or three in 60.</p>
+<calc title="The book's ranges, scaled to your slot">{"inputs":[{"id":"t","label":"Session length","value":30,"unit":"min"}],
+ "outputs":[{"label":"Step 1 scope: at least","expr":"3*t/45","fmt":"num","unit":"min"},
+ {"label":"Step 1 scope: at most","expr":"10*t/45","fmt":"num","unit":"min"},
+ {"label":"Step 2 high level: at least","expr":"10*t/45","fmt":"num","unit":"min"},
+ {"label":"Step 2 high level: at most","expr":"15*t/45","fmt":"num","unit":"min"},
+ {"label":"Step 3 deep dive: at least","expr":"10*t/45","fmt":"num","unit":"min"},
+ {"label":"Step 3 deep dive: at most","expr":"25*t/45","fmt":"num","unit":"min"},
+ {"label":"Step 4 wrap-up: at least","expr":"3*t/45","fmt":"num","unit":"min"},
+ {"label":"Step 4 wrap-up: at most","expr":"5*t/45","fmt":"num","unit":"min"}],
+ "note":"A straight proportional scaling of the 45-minute guide. The book gives no separate numbers for other lengths."}</calc>
+
+@card ch03-c1 | Twenty-five minutes in, you realise your design can't meet a requirement that is written on the board. What do you do? | recovering
+<p><b>Say it, straight away.</b> “I've noticed a problem. We said a user can have 5,000 friends, and I've drawn the web server updating every friend's feed before it answers the author. That's up to 5,000 writes inside one request.” Catching your own mistake is a positive signal. Hoping nobody notices is a gamble you usually lose, because the interviewer wrote the requirement down too.</p>
+<ul>
+  <li><b>Localise the damage.</b> Which boxes are affected, and which still stand? Usually one path is wrong, not the whole diagram. Saying so keeps the fix small.</li>
+  <li><b>Offer options, then choose.</b> “I can move the fanout behind a queue with workers, or drop precomputing and build feeds on read. Reads are the hot path, so I'll keep precomputing and add the queue.”</li>
+  <li><b>Fix the board,</b> so that the diagram and your words match again.</li>
+  <li><b>Re-plan the clock out loud.</b> “That cost us three minutes, so I'll skip media storage and keep the time for the wrap-up.”</li>
+</ul>
+<p>What not to do: start over, defend the broken design, or quietly reinterpret the requirement. The interview simulates working with a colleague, and the colleague who says “I was wrong, here's the fix” is the one people want on their team.</p>
+
+@card ch03-c2 | I'm not convinced by precomputing feeds at write time. Why not build the feed when the user opens the app? | pushback
+<p>Start by taking the alternative seriously. It's a real design (fanout on read), and for some products it's the better one.</p>
+<ul>
+  <li><b>What it would buy us:</b> no wasted work for people who never open the app, no write amplification, and no problem with accounts that have huge audiences.</li>
+  <li><b>What it would cost here:</b> every feed open becomes a query across up to 5,000 friends' recent posts, merged and sorted while the user waits. With my assumptions that happens about 1,200 times a second, against about 230 posts a second. Reads are the hot path, and theirs is the latency users feel.</li>
+  <li><b>Why I chose push:</b> the 5,000-friend cap bounds the write cost (about 46,000 small cache writes a second, done asynchronously), and it makes a read one cache lookup.</li>
+  <li><b>Where you're right:</b> for inactive users and for very large audiences, push is wasteful. So I'd go hybrid: push for ordinary active users, build on read for the rest.</li>
+</ul>
+<p>Then hand it back: “Which matters more for this product, read latency or write cost? If it's write cost, I'll switch the default.” Defending a choice with numbers while conceding the part that is valid avoids both failure modes: folding at the first objection, and stubbornness.</p>
+
+@card ch03-c3 | Your design supports 1 million users. What has to change for 10 million? | scale ×10
+<p>This is the book's own example of a wrap-up question. Don't answer with a list of technologies; answer with a method.</p>
+<ol>
+  <li><b>Redo the numbers.</b> Ten times the users is ten times the requests, the storage growth and the fanout. Say the new figures.</li>
+  <li><b>Find what breaks first.</b> Walk the request path and ask of each box: is it stateless (add machines behind the load balancer and you're done) or stateful (it needs a plan)? The first things to run out are usually the write capacity of a single database primary, the memory of one cache node, and anything whose work grows with users × connections.</li>
+  <li><b>Apply the cheapest fix that removes that limit:</b> read replicas before sharding, a partitioned cache, a queue to absorb bursts, static media moved to a CDN.</li>
+  <li><b>Name what gets worse.</b> Sharding costs you easy cross-shard queries. Replicas cost you read-your-own-write consistency. More machines make failure routine, so you need health checks and automatic failover.</li>
+  <li><b>Say what doesn't change:</b> the API, the two flows, the data model. A design that needs a rewrite for every 10× was the wrong design.</li>
+</ol>
+<p>Close with a trigger: “I'd watch write latency on the primary and memory in the cache. When either gets close to its limit, I start the next step.”</p>
+
+@card ch03-c4 | How would you roll this out, and how would you know it's healthy? | operations
+<p>The book raises both questions under operational issues and leaves them open. A solid answer has three parts.</p>
+<ul>
+  <li><b>Metrics.</b> For each service, the four golden signals from Google's SRE book: latency, traffic, errors, saturation. Then the two or three numbers specific to this system. For a news feed: the delay between “post accepted” and “visible in friends' feeds”, the depth of the fanout queue, and the feed-cache hit rate.</li>
+  <li><b>Logs and tracing.</b> Structured error logs, and one request ID carried through web server, fanout service, queue and worker, so that a missing post can be followed end to end.</li>
+  <li><b>Rollout.</b> Never to everyone at once. Put the new path behind a flag; run it in the dark next to the old one and compare results; then canary: a small share of users, watch the metrics above, widen in steps, and keep rollback one switch away. If data must be migrated or caches pre-filled, do that before the switch, not during it.</li>
+</ul>
+<p>Finish with your alerting philosophy in one line: page a human for symptoms that users feel (feeds are slow, posts are missing), not for every cause. That one sentence tells the interviewer you have been on call.</p>
+
+@card ch03-c5 | Where is the bottleneck in your design? | bottlenecks
+<p>Don't guess. Derive it, out loud.</p>
+<ol>
+  <li><b>Follow one request with numbers attached.</b> For the news feed: about 230 posts a second in, about 1,200 feed reads a second out, and about 46,000 feed-cache writes a second in between.</li>
+  <li><b>Look for multiplication.</b> The step where one input becomes many outputs is the usual suspect. Here it's fanout: every post becomes 200 writes on average, and up to 5,000.</li>
+  <li><b>Look for the box that doesn't scale by adding machines.</b> Stateless web servers do. A single database primary, a cache that must hold every active user's feed, and a queue whose consumers fall behind do not.</li>
+  <li><b>Look for the shared dependency.</b> If the post cache is down, both flows suffer. How far does one failure spread?</li>
+</ol>
+<p>Then commit: “My first bottleneck is the fanout path, and it will show up as queue delay. My second is the write capacity of the post database.” Pair each with a mitigation: more workers and batched writes for the first, with hybrid fanout if audiences grow; replicas and then sharding for the second. The book's rule applies here: never claim there is nothing to improve.</p>
+
+@card ch03-c6 | I don't think you know how a CDN decides when to drop a cached image. Do you? | not knowing
+<p>If you don't know, say what you do know, mark where it ends, and reason from there. That takes four sentences, and it beats both alternatives: bluffing, or a bare “no”.</p>
+<ul>
+  <li><b>What I know:</b> “A CDN keeps a copy for a freshness lifetime that the origin sets with caching headers such as <code>Cache-Control: max-age</code>.”</li>
+  <li><b>Where my knowledge ends:</b> “I haven't operated one, so I can't describe a specific vendor's purge mechanics.”</li>
+  <li><b>Reasoning from first principles:</b> “There are only a few ways to get rid of a cached object early: wait for it to expire, ask the CDN to purge it, or change the URL so that the old copy is never requested again. For user-uploaded images I'd give every upload a new URL, so I never have to invalidate anything.”</li>
+  <li><b>Hand it back:</b> “Is there a behaviour you'd like me to design around?”</li>
+</ul>
+<p>The book's lists say the same in two lines: don't think in silence, and when you're stuck, ask for hints. Interviewers probe until they find the edge of your knowledge on purpose; what they grade is how you behave when you reach it. A confident wrong answer is the worst outcome, because it makes them doubt your right ones.</p>
+
+@card ch03-c7 | You have half the team and half the time. What do you cut from this design? | cost
+<p>Cut by requirement, not by taste. Go back to the scope on the board and ask which boxes exist only for a scale you don't have yet.</p>
+<ul>
+  <li><b>Keep</b> the API contract and the data model (posts, users, friendships). They are expensive to change later and cheap to get right now.</li>
+  <li><b>Cut the fanout pipeline.</b> No fanout service, queue, workers or feed cache. Build the feed on read with one indexed query over friends' recent posts, and cache the result briefly. That holds until read latency says otherwise.</li>
+  <li><b>Cut the notification service</b> down to an email, or to nothing. It wasn't one of the two required features.</li>
+  <li><b>Simplify media:</b> upload straight to object storage and serve through a managed CDN, with no processing of your own.</li>
+  <li><b>One region, one database with a replica.</b></li>
+</ul>
+<p>Then say what you'd measure so that the cut is reversible: feed read latency, database load, the size of the largest friend list. “When the feed query gets slower than our target, I add the feed cache and the push model. The API doesn't change.” This is the over-engineering lesson turned around: a senior engineer is judged as much by what they decide not to build as by what they could build.</p>
+
+@q ch03-q1 | concept | at=ch03-why
+The book says the final design matters less than the work you put into the design process. What follows from that?
+* A sound design reached through visible, well-argued steps beats a cleverer one that appears without explanation. :: The interview simulates two colleagues solving an ambiguous problem. The interviewer can only credit reasoning they can see: how you chose, defended and adjusted.
+- It doesn't matter whether the design would work, as long as you explain a lot. :: Process is weighted more heavily, not exclusively. A design that ignores a stated requirement is still a bad sign.
+- You should spend most of the session on requirements and draw very little. :: Scoping gets 3 to 10 minutes out of 45. Most of the time still goes into designing.
+- You should present several complete designs and let the interviewer pick one. :: Suggesting more than one approach is a Do, but you are expected to compare them and make the recommendation yourself.
+
+@q ch03-q2 | scenario | at=ch03-signals
+A candidate is asked to design a feed for an internal tool with 10,000 users. They propose multi-region active-active databases, a service mesh and an event-sourcing pipeline, and can't say what any of it would cost to run. Which of the book's red flags is this?
+- Stubbornness :: That would be refusing to move when given feedback. Nobody has pushed back yet.
+- Narrow-mindedness :: That would be seeing only one possible approach. The problem here is too much machinery, not too few ideas.
+* Over-engineering :: The book's description fits exactly: delight in design purity, trade-offs ignored, and no awareness of the compounding costs of building and running all of it.
+- Asking too many clarifying questions :: That isn't a red flag the book names, and it isn't what happened: the scale was known and then ignored.
+
+@q ch03-q3 | scenario
+The interviewer opens with: “Design a news feed system.” What is the best first move?
+- Draw a load balancer, web servers and a database, since every design needs them. :: That's the Jimmy move: an answer before the question is understood. You may be drawing the wrong system.
+* Ask which features matter most, who uses it and at what scale, and write the answers down. :: Step 1: understand the problem and establish the design scope before proposing anything.
+- Describe how Facebook's feed works, to show that you know the domain. :: The interview is not a trivia contest. Reciting an existing system shows memory, not design ability, and it may not match what this interviewer wants.
+- Ask the interviewer which architecture they have in mind, then build that. :: Asking about constraints is good. Asking for the answer is not: they want to see your choices.
+
+@q ch03-q4 | concept | at=ch03-step1
+You ask how many users the product has. The interviewer replies: “What do you think is reasonable?” What does the book tell you to do?
+- Keep asking until you get a real number. :: You've been asked to assume. Pressing wastes minutes and misses the signal they are looking for: resolving ambiguity yourself.
+* Make an assumption, say it out loud and write it on the whiteboard. :: When the interviewer asks you to make your own assumptions, write them down. You might need them later.
+- Leave scale out and keep the design generic. :: Scale decides the architecture. A design with no stated size can't be checked against anything.
+- Assume the largest number you can think of, to be safe. :: Designing for a scale nobody asked for is over-engineering, and “safe” isn't free.
+
+@q ch03-q5 | tradeoff | at=ch03-scope
+In the news-feed dialogue, which answer most directly makes “deliver every post to every friend's feed at write time” a workable design?
+- The product is both a mobile and a web app. :: That shapes the client-facing API, not the cost of delivering a post.
+- There are 10 million daily active users. :: That sets the total volume, but without a cap on connections a single post could still mean millions of writes.
+- The feed can contain images and videos. :: Media is stored and served separately. Fanout only moves post IDs.
+* A user can have at most 5,000 friends. :: The cap bounds the work per post. With millions of followers the same approach can take minutes per post.
+
+@q ch03-q6 | tradeoff | at=ch03-step2
+When should API endpoints and a database schema be part of your high-level design in Step 2?
+- Always. A design without a schema is incomplete. :: For very large problems the book calls this too low-level: it takes time without showing the important decisions.
+- Never. They are implementation details. :: For a contained problem, such as the backend of a multi-player poker game, the book calls them fair game.
+* It depends on the problem: too low-level for “design the Google search engine”, fair game for a poker-game backend. Check with the interviewer. :: That is the book's answer, including the instruction to communicate.
+- Only when the interviewer is a database specialist. :: The deciding factor is the size of the problem, not the interviewer's speciality.
+
+@q ch03-q7 | concept
+In the book's high-level design (Figure 3-2), what does the news feed service do when a user opens their feed?
+* It reads the feed from the news feed cache, which was filled when the posts were published. :: The fanout service in Figure 3-1 populated each friend's cached feed at write time, so the read is one lookup.
+- It queries the post database for every friend's posts and sorts them. :: That would be building the feed at read time. The figure shows no path from the news feed service to the post database.
+- It asks the fanout service to deliver any pending posts first. :: Fanout belongs to the publishing flow. It is not called on reads.
+- It asks the notification service which posts are new. :: The notification service tells friends that new content exists. It is not where the feed comes from.
+
+@q ch03-q8 | scenario | at=ch03-step3
+The high-level news feed design is agreed and you have 20 minutes for the deep dive. The interviewer says: “Go wherever you think is most interesting.” Which choice makes the best use of the time?
+- The formula Facebook uses to rank posts, term by term. :: The book's own example of a detail that takes precious time and proves nothing about designing a scalable system. This feed isn't even ranked.
+- How round-robin and least-connections load balancing differ. :: True of every system. It shows nothing about this problem's specific risks.
+- The complete column list of the user-profile table. :: Detail without difficulty. Nothing in the requirements presses on it.
+* The fanout path: how one post reaches up to 5,000 feeds without making the author wait. :: It's where the numbers from Step 1 bite, and it's the component the book's detailed design opens up (Figure 3-3).
+
+@q ch03-q9 | factcheck | at=ch03-hld
+The book's Figure 3-1 labels the publish request <code>v1/me/feed?content=Hello&amp;auth_token={auth_token}</code>. What is wrong with sending it that way?
+- Nothing. HTTPS encrypts the URL, so the token is safe. :: TLS protects the URL on the wire, but the URL is still written to server and proxy logs, kept in browser history and can leak through Referer headers.
+* Credentials in a URL leak through logs, history and Referer headers. The token belongs in the Authorization header, and the post in the body of a POST. :: RFC 6750 said SHOULD NOT. The OAuth security best practice (RFC 9700) says clients MUST NOT pass access tokens in a URI query parameter.
+- Query strings are too short to carry a token. :: Tokens fit comfortably. Length is not the issue; exposure is.
+- The token should move from the query string into the URL path. :: Paths are logged, bookmarked and shared exactly like query strings.
+
+@q ch03-q10 | factcheck
+The book's example of needless detail is “the EdgeRank algorithm of Facebook feed ranking”. What is EdgeRank's actual status?
+* It was Facebook's original formula (affinity × weight × time decay), replaced by machine-learned ranking around 2011. :: A 2013 report quoted Facebook's News Feed ranking manager estimating about 100,000 weights in the model that had replaced it. The book's advice (don't go down that hole) still stands.
+- It is the current name of Facebook's feed-ranking algorithm. :: It was the original one. Facebook stopped using the name around 2011.
+- It never existed; the name was invented by journalists. :: Facebook engineers presented it themselves at the f8 conference in April 2010.
+- It was replaced by PageRank. :: PageRank is Google's link-analysis algorithm for web pages. It was never a feed ranker.
+
+@q ch03-q11 | concept | at=ch03-deep
+In the detailed retrieval design (Figure 3-4), the news feed service reads the news feed cache and then also calls the user cache and the post cache. Why?
+- To check whether the user is allowed to see the feed. :: Authentication happens at the web servers, before the news feed service is called.
+- Because the news feed cache is too slow to be used alone. :: The feed cache is the fast path. The extra calls are about what it contains, not how fast it is.
+* The feed cache stores only post IDs; the full post and user objects are fetched to build the complete feed. :: Storing IDs keeps the feed cache small. Names, pictures and post content are added at read time.
+- To push the feed on to the user's friends. :: Pushing to friends is the publishing flow (fanout). Retrieval only reads.
+
+@q ch03-q12 | concept | at=ch03-wrap
+During the wrap-up the interviewer asks: “What would you improve?” Which reply follows the book's advice?
+- “Nothing major. The design meets all the requirements we listed.” :: The book is blunt: never say your design is perfect. There is always something to improve.
+- “I'd start again with a different architecture.” :: The wrap-up is for refinements and next steps. Abandoning the design suggests you never believed in it.
+- A list of every technology that could still be added. :: Improvements should answer a named weakness. A shopping list is over-engineering in summary form.
+* Name the weakest point, such as a bottleneck or an unhandled failure, and say what you'd do about it. :: This is the chance to show critical thinking and leave a good final impression.
+
+@q ch03-q13 | tradeoff | at=ch03-dos
+You're stuck: you can't see how to keep two caches consistent. What does the book recommend?
+- Think silently until you have a complete answer. :: “Don't think in silence” is on the Don'ts list. Minutes of silence give the interviewer nothing to assess.
+* Say where you're stuck, keep reasoning aloud, and ask for a hint if you need one. :: The book says not to hesitate to ask for hints. The line is printed in the Don'ts list, but it is advice to do it.
+- Move on to another component and hope the gap isn't noticed. :: You are not done until the interviewer says so. They noticed.
+- Cover the gap with confident terminology. :: Interviewers probe. A confident wrong answer costs more than an honest “I'm not sure, here's how I'd reason about it”.
+
+@q ch03-q14 | calc | at=ch03-time
+In a 45-minute session you spent 10 minutes on scope and 15 on the high-level design. You want to keep 5 minutes for the wrap-up. How long is your deep dive?
+- 10 minutes :: That's the bottom of the book's range. You have five more than that.
+* 15 minutes :: 45 − 10 − 15 − 5 = 15. Inside the 10–25 range, but ten minutes short of what a tighter start would have left.
+- 20 minutes :: 45 − 10 − 15 = 20, which leaves nothing for the wrap-up.
+- 25 minutes :: That's the top of the book's range, but 10 + 15 + 25 + 5 = 55 minutes.
+
+@q ch03-q15 | calc
+The book's time guide gives ranges of 3–10, 10–15, 10–25 and 3–5 minutes for a 45-minute session. If you used the top of every range, how long would the interview run?
+- 45 minutes :: That's the session length, not the sum of the high ends.
+- 50 minutes :: That's the sum without the wrap-up: 10 + 15 + 25 = 50.
+* 55 minutes :: 10 + 15 + 25 + 5 = 55, ten minutes more than the session. The high ends can't all be used at once; time taken by one step is taken from another.
+- 60 minutes :: The book does mention hour-long interviews, but the high ends of its 45-minute guide add up to 55.
+
+@q ch03-q16 | calc
+A feed product has 10 million daily active users. Assume each one posts twice a day and has 200 friends on average, and that every post is pushed into every friend's cached feed. Roughly how many feed-cache writes per second is that?
+- About 230 :: That's posts per second (10 million × 2 ÷ 86,400), before fanout multiplies it.
+- About 4,600 :: A factor of ten too low. 231 posts/s × 200 friends is about 46,000.
+* About 46,000 :: 10,000,000 × 2 ÷ 86,400 ≈ 231 posts per second, times 200 friends ≈ 46,300 writes per second.
+- About 1.2 million :: That's the figure if every user had the maximum of 5,000 friends (231 × 5,000).
+
+@q ch03-q17 | scenario | at=ch03-whatif
+The interviewer changes one answer: “It's a follow model, and some accounts have 50 million followers.” What is the most important change to the publishing flow?
+- Add more fanout workers so that the queue drains faster. :: One post is still 50 million writes. More workers shorten the delay somewhat and raise the bill; the shape of the problem is unchanged.
+- Drop the feed cache and build every feed at read time. :: That throws away fast reads for the great majority of users, who follow ordinary accounts.
+* Go hybrid: keep pushing posts from ordinary accounts, but don't fan out the huge ones; merge their recent posts in when a follower reads. :: This bounds the write cost per post while keeping reads cheap. Twitter described moving this way in 2013, and Chapter 11 adopts it.
+- Cap followers at 5,000. :: That changes the product, which isn't yours to change. The interviewer has removed that cap.
+
+@q ch03-q18 | scenario
+Midway through, the interviewer says: “I don't think you need a message queue between the fanout service and the workers.” What is the best response?
+* Say what the queue buys (the author doesn't wait, bursts are absorbed, failed writes can be retried), ask what concerns them, and change the design if their argument holds. :: Defending a choice with reasons and responding constructively to feedback are two of the things the interview exists to show.
+- Remove it at once; the interviewer knows the right answer. :: Dropping a decision without discussing it suggests you never had a reason for it.
+- Explain that every scalable system uses queues. :: A rule is not a reason, and repeating it is how stubbornness sounds.
+- Move on to a part of the design you're more confident about. :: Avoiding the challenge wastes the best opportunity in the session to show how you handle feedback.
+
+@q ch03-q19 | scenario
+You were told 45 minutes, but the interviewer arrives late and says: “We have 30 minutes.” Which adaptation is best?
+- Run the same plan and talk faster. :: Speed doesn't compress thinking, and a rushed interviewer can't follow you.
+- Skip the questions and go straight to the diagram to save time. :: That's the Jimmy move with an excuse. Unstated assumptions cost more time later.
+- Skip the high-level design and spend everything on one component. :: Only if the interviewer asks for that. Without a frame, nobody knows what the component is part of.
+* Ask the two or three questions that most change the design, state the rest as assumptions, sketch quickly and do one deep dive. :: All four steps survive, each scaled to about two thirds: roughly 3, 8, 16 and 3 minutes.
+
+@q ch03-q20 | tradeoff
+“There is neither the right answer nor the best answer.” What does the book mean by that?
+- Any design is as good as any other. :: Designs can still be wrong for the stated requirements. The claim is that no single design is correct everywhere.
+- You shouldn't commit to one approach. :: You should suggest several approaches where possible, and then choose one and justify it.
+* The right design depends on the requirements: what suits a young startup differs from what suits an established company with millions of users. :: That is the book's own explanation, and why the same item ends by telling you to make sure you understand the requirements.
+- Interviewers have no criteria, so presentation is all that counts. :: They are assessing specific signals: collaboration, handling pressure, resolving ambiguity, asking good questions.
+
+@errata ch03-e-token | Don't put the auth token (or the post) in the URL
+book: Figures 3-1 and 3-3 label the publish request <code>v1/me/feed?content=Hello&amp;auth_token={auth_token}</code>: the post text and the user's credential both travel in the query string.
+truth: URLs are written to web-server and proxy logs, kept in browser history and passed on in <code>Referer</code> headers, so anything secret in them leaks. RFC 6750 already said bearer tokens SHOULD NOT be passed as query parameters; the OAuth 2.0 Security Best Current Practice (RFC 9700, January 2025) tightened that to: clients MUST NOT pass access tokens in a URI query parameter. Send the token in the <code>Authorization: Bearer …</code> header. Publishing is a <code>POST</code> (the book's own Chapter 11 defines it as one), so the content belongs in the request body. The figures in this playbook are labelled that way.
+src: RFC 9700 §4.3.2 (OAuth 2.0 Security Best Current Practice) :: https://www.rfc-editor.org/rfc/rfc9700.html#section-4.3.2
+src: RFC 6750 §5.3 (Bearer Token Usage, security recommendations) :: https://www.rfc-editor.org/rfc/rfc6750.html#section-5.3
+src: RFC 9110 §17.9 (Disclosure of Sensitive Information in URIs) :: https://www.rfc-editor.org/rfc/rfc9110.html#section-17.9
+
+@errata ch03-e-edgerank | EdgeRank was retired years before the book was written
+book: “…talking about the EdgeRank algorithm of Facebook feed ranking in detail is not ideal during a system design interview…” (Step 3, p. 47). The sentence presents EdgeRank as the way Facebook ranks its feed.
+truth: The advice is right; the example is out of date. EdgeRank was Facebook's <i>original</i> ranking formula, presented at its f8 conference in April 2010: a sum, over the interactions with a post, of affinity × weight × time decay. In August 2013 a report based on interviews with Facebook's News Feed engineers said the company had not used the name internally for about two and a half years, since it moved to machine-learned ranking, and quoted its News Feed ranking manager estimating about 100,000 individual weights in the model. Meta's 2021 description is a multi-pass machine-learning pipeline. If ranking comes up in an interview, say “a learned ranking model”, not “EdgeRank”.
+src: MarTech (first published on Marketing Land, Aug 2013): EdgeRank Is Dead :: https://martech.org/edgerank-is-dead-facebooks-news-feed-algorithm-now-has-close-to-100k-weight-factors/
+src: TechCrunch (Apr 2010): EdgeRank, as presented at f8 :: https://techcrunch.com/2010/04/22/facebook-edgerank/
+src: Engineering at Meta (Jan 2021): How machine learning powers Facebook's News Feed ranking algorithm :: https://engineering.fb.com/2021/01/26/core-infra/news-feed-ranking/
+
+@errata ch03-e-hints | “Ask for hints” is a Do that is printed under Don'ts
+book: The Don'ts list (p. 50) contains the line “If you get stuck, don't hesitate to ask for hints.”
+truth: Read carefully, the sentence says the right thing: <b>do</b> ask. But it sits in a list where the other lines tell you what to avoid, so a quick skim leaves the opposite impression (“hints: don't”). Asking for a hint once you have shown your own reasoning is normal; the same chapter tells you to treat the interviewer as a teammate and to bounce ideas off them. This playbook lists the item under Dos.
+src: The book's own text (Dos and Don'ts, p. 50)
+
+@remember
+- The interview simulates two colleagues solving a vague problem. <b>How you get to the design is graded more than the design.</b>
+- Signals the interviewer wants: collaboration, calm under pressure, resolving ambiguity, good questions. Red flags: <b>over-engineering</b>, narrow-mindedness, stubbornness.
+- Four steps: <b>scope → high-level design and buy-in → deep dive → wrap-up</b>. In 45 minutes: 3–10 / 10–15 / 10–25 / 3–5. The high ends add up to 55, so they can't all be used.
+- <b>Don't be Jimmy.</b> A fast answer to a question you haven't understood earns nothing. Ask, and write down every assumption.
+- Step 2 ends with <b>explicit agreement</b>: a box diagram, a quick estimate, a use case or two. APIs and schema only when the problem is small enough.
+- Deep-dive on what makes <i>this</i> system hard (fanout for a feed, the hash for a URL shortener). Skip details that produce no signal.
+- In the wrap-up, never say “it's perfect”. Offer bottlenecks, failure cases, monitoring and rollout, and the next 10×.
+- Think out loud, ask for hints when stuck, and remember you're not done until the interviewer says so.
+
+@glossary
+Design scope :: The agreed boundary of the problem: which features, which users, what scale. Everything outside it is deliberately not designed.
+Clarifying question :: A question asked before designing that removes an ambiguity which would change the design, such as features, scale, growth or constraints.
+Assumption (stated) :: A requirement you set yourself when the interviewer won't. Say it aloud and write it down, so that the design can be checked against it later.
+Signal :: Evidence of a skill that the interviewer can write down: how you collaborate, handle pressure, resolve ambiguity, ask questions and weigh trade-offs.
+Red flag :: Behaviour that counts against you whatever the design looks like, such as over-engineering, narrow-mindedness or stubbornness.
+Over-engineering :: Building more machinery than the requirements justify, for the sake of design purity, while ignoring what it costs to build and to keep running.
+High-level design (blueprint) :: The first whole-system sketch: a handful of boxes (clients, servers, stores, caches, queues) and the main flows between them.
+Buy-in :: The interviewer's explicit agreement that the high-level design is reasonable, obtained before you spend time on details.
+Box diagram :: A whiteboard drawing in which each major component is a box and each interaction is an arrow.
+Use-case walkthrough :: One concrete user action traced through the diagram from end to end, used to test the design and to expose edge cases.
+Deep dive :: The part of the interview spent on the details of a few prioritised components.
+Scale curve :: The next order of magnitude of growth (for example from 1 million to 10 million users) and the design changes it forces.
+Recap :: A short spoken summary of the design at the end of the session, most useful when several alternatives were discussed.
+Thinking out loud :: Narrating your reasoning as you go, so that the interviewer can follow it, correct it and give you credit for it.
+EdgeRank :: Facebook's original feed-ranking formula (affinity × weight × time decay), presented in 2010 and long since replaced by machine-learned ranking.
+YAGNI :: “You aren't gonna need it”: the rule of not building a capability until it is actually required. The standard antidote to over-engineering.
+
+@sources
+ByteByteGo: A Framework for System Design Interviews (the author's online edition of this chapter) :: https://bytebytego.com/courses/system-design-interview/a-framework-for-system-design-interviews
+Google Careers: Interview tips (open-ended questions, thought process over the answer) :: https://www.google.com/about/careers/applications/interview-tips/
+System Design Primer: How to approach a system design interview question :: https://github.com/donnemartin/system-design-primer#how-to-approach-a-system-design-interview-question
+Martin Fowler: Yagni (the four costs of building too early) :: https://martinfowler.com/bliki/Yagni.html
+RFC 9700: Best Current Practice for OAuth 2.0 Security :: https://www.rfc-editor.org/rfc/rfc9700.html
+RFC 6750: OAuth 2.0 Bearer Token Usage :: https://www.rfc-editor.org/rfc/rfc6750.html
+Engineering at Meta: How machine learning powers Facebook's News Feed ranking algorithm (2021) :: https://engineering.fb.com/2021/01/26/core-infra/news-feed-ranking/
+Engineering at Meta: TAO, the power of the graph (2013) :: https://engineering.fb.com/2013/06/25/core-infra/tao-the-power-of-the-graph/
+High Scalability: The Architecture Twitter Uses to Deal with 150M Active Users (2013) :: https://highscalability.com/the-architecture-twitter-uses-to-deal-with-150m-active-users/
+Facebook Help Centre: friend limit (6,000 today; 5,000 in the archived 2019 copy) :: https://www.facebook.com/help/211926158839933
+Internet Archive: the same Help Centre page in November 2019 :: https://web.archive.org/web/20191101164527/https://www.facebook.com/help/211926158839933
+Google SRE book: Monitoring Distributed Systems (the four golden signals) :: https://sre.google/sre-book/monitoring-distributed-systems/
+Google SRE workbook: Canarying Releases :: https://sre.google/workbook/canarying-releases/
