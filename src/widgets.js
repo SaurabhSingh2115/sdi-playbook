@@ -108,7 +108,7 @@ function mountCalc(box) {
   try { cfg = JSON.parse(box.dataset.calc); } catch (e) { box.classList.add("calc-error"); box.innerHTML = `<div class="cnote">Calculator config error: ${esc(e.message)}</div>`; return; }
   const id = "calc" + (++uid);
   const outs = cfg.outputs.map(o => { try { return Object.assign({}, o, {fn: compile(String(o.expr))}); } catch (e) { box.classList.add("calc-error"); return Object.assign({}, o, {err: e.message}); } });
-  box.innerHTML = `<div class="ch"><span aria-hidden="true">🧮</span><span>${esc(box.dataset.title || "Calculator")}</span><span class="spacer"></span><button type="button" class="btn small" data-reset>Reset</button></div>
+  box.innerHTML = `<div class="ch"><span aria-hidden="true"></span><span>${esc(box.dataset.title || "Calculator")}</span><span class="spacer"></span><button type="button" class="btn small" data-reset>Reset</button></div>
     <div class="cgrid"><div class="cin">${cfg.inputs.map((inp, k) => `<label for="${id}-${k}"><span>${inp.label}${inp.unit || inp.hint ? `<small>${[inp.unit, inp.hint].filter(Boolean).join(" · ")}</small>` : ""}</span><input id="${id}-${k}" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" data-id="${esc(inp.id)}" value="${esc(fmtIn(inp.value))}"></label>`).join("")}
     <p class="think" style="margin:8px 0 0">Change any number. Shortcuts like <code>150M</code>, <code>2k</code> or <code>1e9</code> work.</p></div>
     <div class="cout" role="status"></div></div>${cfg.note ? `<div class="cnote">${cfg.note}</div>` : ""}`;
@@ -150,7 +150,7 @@ const W = {};
 function bucketWidget(leaky) {
   return (box, onCleanup) => {
     const s = {cap: 4, rate: 1, level: leaky ? 0 : 4, ok: 0, drop: 0, acc: 0};
-    frame(box, leaky ? "🚰 Try it: leaky bucket (a queue drained at a fixed rate)" : "🪙 Try it: token bucket",
+    frame(box, leaky ? "Try it: leaky bucket (a queue drained at a fixed rate)" : "Try it: token bucket",
       `<div class="wctl"><label>${leaky ? "Queue size" : "Bucket size"} <input type="number" min="1" max="12" value="4" data-k="cap"></label>
        <label>${leaky ? "Outflow (requests/sec)" : "Refill (tokens/sec)"} <input type="number" min="0" max="10" step="0.5" value="1" data-k="rate"></label>
        <button type="button" class="btn small primary" data-send="1">Send 1 request</button><button type="button" class="btn small" data-send="5">Burst of 5</button></div>
@@ -196,7 +196,7 @@ W["leaky-bucket"] = bucketWidget(true);
 
 // ---------- sliding window counter ----------
 W["window-counter"] = (box) => {
-  frame(box, "🪟 Try it: sliding window counter vs fixed window",
+  frame(box, "Try it: sliding window counter vs fixed window",
     `<div class="wctl"><label>Limit per minute <input type="number" min="1" max="1000" value="7" data-k="limit"></label>
      <label>Requests last minute <input type="number" min="0" max="1000" value="5" data-k="prev"></label>
      <label>Requests so far this minute <input type="number" min="0" max="1000" value="3" data-k="cur"></label></div>
@@ -226,7 +226,7 @@ function ringPoints(n, v) { const p = []; for (let i = 0; i < n; i++) for (let j
 function ringLookup(p, h) { let lo = 0, hi = p.length; while (lo < hi) { const mid = (lo + hi) >> 1; if (p[mid][0] < h) lo = mid + 1; else hi = mid; } return p[lo === p.length ? 0 : lo][1]; }
 W["hash-ring"] = (box) => {
   const s = {n: 4, v: 1, msg: ""};
-  frame(box, "🎡 Try it: consistent hashing with 10,000 keys",
+  frame(box, "Try it: consistent hashing with 10,000 keys",
     `<div class="wctl"><label>Virtual nodes per server <select data-k="v" class="sel" style="width:auto;padding:5px 8px">${[1, 3, 10, 50, 100, 200].map(x => `<option>${x}</option>`).join("")}</select></label>
      <button type="button" class="btn small primary" data-add="1">+ Add a server</button><button type="button" class="btn small" data-add="-1">− Remove a server</button></div>
      <div data-bars></div><div class="wout" role="status" style="margin-top:10px"></div>`);
@@ -253,7 +253,7 @@ W["hash-ring"] = (box) => {
 
 // ---------- quorum explorer ----------
 W.quorum = (box) => {
-  frame(box, "🗳️ Try it: N / W / R quorum explorer",
+  frame(box, "Try it: N / W / R quorum explorer",
     `<div class="wctl"><label>N replicas <input type="number" min="1" max="9" value="3" data-k="n"></label><label>W (write acks) <input type="number" min="1" max="9" value="2" data-k="w"></label><label>R (read replies) <input type="number" min="1" max="9" value="2" data-k="r"></label></div>
      <div class="tokrow" data-reps></div><div class="wout" role="status" style="margin-top:10px"></div>`);
   function draw() {
@@ -279,7 +279,7 @@ function parseClock(s) { const c = {}; String(s).replace(/([A-Za-z]\w*)\s*[:,=]\
 const showClock = (c) => "[" + Object.keys(c).sort().map(k => `${k}: ${c[k]}`).join(", ") + "]";
 W["vector-clock"] = (box) => {
   const P = [["D1 vs D2 (same server wrote twice)", "Sx:1", "Sx:2"], ["D3 vs D4 (two servers wrote on top of D2)", "Sx:2, Sy:1", "Sx:2, Sz:1"], ["D4 vs D5 (after the client reconciled)", "Sx:2, Sz:1", "Sx:3, Sy:1, Sz:1"]];
-  frame(box, "🕰️ Try it: compare two vector clocks",
+  frame(box, "Try it: compare two vector clocks",
     `<div class="chips" style="margin:0 0 10px">${P.map((p, i) => `<button type="button" class="chip" data-p="${i}">${p[0]}</button>`).join("")}</div>
      <div class="wctl"><label>Version A <input type="text" value="Sx:2, Sy:1" data-k="a" style="width:190px" spellcheck="false"></label><label>Version B <input type="text" value="Sx:2, Sz:1" data-k="b" style="width:190px" spellcheck="false"></label></div>
      <div class="wout" role="status"></div>`);
@@ -303,7 +303,7 @@ W["vector-clock"] = (box) => {
 const TW_EPOCH = 1288834974657n;
 W.snowflake = (box) => {
   let seq = 0n, lastMs = 0n;
-  frame(box, "❄️ Try it: take a Snowflake ID apart",
+  frame(box, "Try it: take a Snowflake ID apart",
     `<div class="wctl"><label>64-bit ID <input type="text" value="1541815603606036480" data-k="id" style="width:210px" inputmode="numeric" spellcheck="false"></label>
      </div><div class="wctl"><span class="muted" style="font-size:13px">Or mint a fresh one as</span><label>datacenter <input type="number" min="0" max="31" value="5" data-k="dc" style="width:64px"></label><label>machine <input type="number" min="0" max="31" value="12" data-k="mc" style="width:64px"></label>
      <button type="button" class="btn small primary" data-gen>Generate one now</button></div><div class="bitsrow" aria-hidden="true"></div><div class="wout" role="status" style="margin-top:10px"></div>`);
@@ -330,7 +330,7 @@ W.snowflake = (box) => {
 // ---------- base 62 ----------
 const B62 = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
 W.base62 = (box) => {
-  frame(box, "🔢 Try it: base-62 conversion",
+  frame(box, "Try it: base-62 conversion",
     `<div class="wctl"><label>Numeric ID (base 10) <input type="text" value="11157" data-k="n" style="width:210px" inputmode="numeric" spellcheck="false"></label><label>Short code (base 62) <input type="text" value="2TX" data-k="s" style="width:130px" spellcheck="false"></label></div><div class="wout" role="status"></div>`);
   const out = $(".wout", box);
   function fromNum() {
@@ -358,7 +358,7 @@ W.base62 = (box) => {
 W.trie = (box) => {
   const words = {tree: 10, "true": 35, "try": 29, toy: 14, wish: 25, win: 50, be: 15, bee: 20, beer: 10, best: 35, bet: 29, buy: 14};
   let k = 3;
-  frame(box, "🌳 Try it: trie lookups with a top-k cache on every node",
+  frame(box, "Try it: trie lookups with a top-k cache on every node",
     `<div class="wctl"><label>Prefix typed <input type="text" value="tr" data-k="p" style="width:120px" spellcheck="false" autocomplete="off"></label><label>k <input type="number" min="1" max="5" value="3" data-k="k" style="width:60px"></label>
      <label>Log a search for <input type="text" value="tree" data-k="w" style="width:110px" spellcheck="false" autocomplete="off"></label><button type="button" class="btn small" data-bump>+10 searches</button></div><div class="wout" role="status"></div>
      <div class="muted" style="font-size:12.5px;margin-top:8px" data-all></div>`);
@@ -389,7 +389,7 @@ W.trie = (box) => {
 W.bloom = (box) => {
   const M = 32, K = 3, bits = new Array(M).fill(0), added = new Set();
   const idx = (w) => [0, 1, 2].map(i => h32(i + ":" + w) % M);
-  frame(box, "🌸 Try it: Bloom filter (32 bits, 3 hash functions)",
+  frame(box, "Try it: Bloom filter (32 bits, 3 hash functions)",
     `<div class="wctl"><label>Key <input type="text" value="user:42" data-k="w" style="width:130px" spellcheck="false" autocomplete="off"></label><button type="button" class="btn small primary" data-do="add">Add key to the SSTable</button><button type="button" class="btn small" data-do="check">Might it contain this key?</button><button type="button" class="btn small" data-do="fill">Add 8 random keys</button></div>
      <div class="bitsrow" aria-hidden="true"></div><div class="wout" role="status" style="margin-top:10px">Add a few keys, then check keys you did and did not add.</div>`);
   function draw(probe) {

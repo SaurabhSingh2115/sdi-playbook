@@ -23,7 +23,7 @@ summary: The classic warm-up design. You'll size a TinyURL-style service, learn 
 
 <div class="callout"><span class="ctitle">Real world: the rack has to outlive the party</span>Google deprecated goo.gl in 2018 and stopped taking new links. In 2024 it announced that the existing ones would stop responding after 25 August 2025; after feedback it narrowed that, in August 2025, to links that had shown no activity in late 2024. The episode shows what a shortener promises: every link ever issued is a small debt that stays open. That is why “high availability” and a ten-year horizon sit in the requirements.</div>
 
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“A shortener is a key-value lookup with a redirect in front. Writes are rare, reads dominate, and a link has to keep working for years. So the interesting decisions are how I mint the key, how long it is, and which redirect I send.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“A shortener is a key-value lookup with a redirect in front. Writes are rare, reads dominate, and a link has to keep working for years. So the interesting decisions are how I mint the key, how long it is, and which redirect I send.”</div>
 
 @topic ch08-scope | must | Step 1: scope it with the interviewer | scope | nav=Scope
 <p>The question sounds small, which is exactly why it gets asked: the scoping decides whether you are building a weekend project or a multi-terabyte storage system. The book's candidate asks five questions. The dashed notes mark the branches each answer closed off; all of them are replayed with the other answer in <a href="#/ch/ch08/ch08-whatif">What if the interviewer said otherwise?</a></p>
@@ -101,7 +101,7 @@ fork: Road not taken → links can be edited, deleted or expire
   <li><b>The estimate is a floor.</b> “100 bytes” counts only the long URL. A real row also holds the ID, the code, a timestamp and index entries, and you keep more than one copy. Three copies of 36.5 TB are already about 110 TB of disk, before indexes.</li>
 </ul>
 <p>The book closes the estimate with advice that matters more than any of the digits: walk through the assumptions and the calculations with your interviewer so that both of you are on the same page. Said aloud, a slip like “times 10 years, twice” gets caught in seconds.</p>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“100 million a day is about 1,200 writes per second; at 10 reads per write, 12,000 redirects per second. Ten years of that is 365 billion records, around 36 TB at 100 bytes each. So this is a small-traffic, large-storage, read-heavy system.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“100 million a day is about 1,200 writes per second; at 10 reads per write, 12,000 redirects per second. Ten years of that is 365 billion records, around 36 TB at 100 bytes each. So this is a small-traffic, large-storage, read-heavy system.”</div>
 
 @topic ch08-api | must | Step 2: two API endpoints | nav=API endpoints
 <div class="callout tip"><span class="ctitle">In one sentence</span>The service needs exactly two REST-style endpoints: a <code>POST</code> that creates a short URL and a <code>GET</code> that turns a short URL into a redirect.</div>
@@ -141,7 +141,7 @@ Location: https://en.wikipedia.org/wiki/Systems_design</code></pre>
   <li><b>Who is calling.</b> Creation is the endpoint people abuse. Put an API key or login and a rate limiter in front of it (the book's first wrap-up point) and answer <code>429</code> when a client overdoes it.</li>
   <li><b>Clear misses.</b> An unknown code gets <code>404 Not Found</code>, not a redirect to the home page.</li>
 </ul>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Two endpoints. POST creates and returns the short URL; it is authenticated and rate limited. GET on the code answers with a redirect; it is anonymous, read-only and has to be fast, because it carries ten times the traffic.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“Two endpoints. POST creates and returns the short URL; it is authenticated and rate limited. GET on the code answers with a redirect; it is anonymous, read-only and has to be fast, because it carries ten times the traffic.”</div>
 
 @topic ch08-redirect | must | URL redirecting: one click, two requests, and 301 vs 302 | nav=301 vs 302
 <div class="callout tip"><span class="ctitle">In one sentence</span>The shortener never serves the page: it answers with a 3xx status and a <code>Location</code> header, and the browser makes a second request to the real site.</div>
@@ -216,7 +216,7 @@ Client -> Amazon server: visit long URL
   <li>Once you have the <code>longURL</code>, perform the URL redirect.</li>
 </ul>
 <p>The deep dive replaces the in-memory hash table with a database and a cache. The logic stays one key lookup.</p>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“I'd treat it as two decisions. The status code says what the link means: these mappings are permanent, so 301. The caching header says how many clicks I see. With no analytics I let browsers cache and save the load. The moment analytics, editing or takedowns are in scope I send <code>no-store</code> or a short max-age, and I accept that every click becomes a request.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“I'd treat it as two decisions. The status code says what the link means: these mappings are permanent, so 301. The caching header says how many clicks I see. With no analytics I let browsers cache and save the load. The moment analytics, editing or takedowns are in scope I send <code>no-store</code> or a short max-age, and I accept that every click becomes a request.”</div>
 
 @topic ch08-mapping | must | URL shortening at a high level: the function f(x) | nav=The mapping f(x)
 <div class="callout tip"><span class="ctitle">In one sentence</span>Shortening needs a function that turns each long URL into a short <code>hashValue</code>, the part after the slash, such that no two long URLs ever share one.</div>
@@ -245,7 +245,7 @@ fx -> short "hash"
     <tr><td><b>A counter</b></td><td>Give each URL a unique number and write that number compactly.</td><td>Somebody has to hand out unique numbers across many servers.</td></tr>
   </tbody>
 </table>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“I need a mapping in which every code points to exactly one long URL. I can derive the code from a hash of the URL and deal with collisions, or from a unique ID and deal with ID generation. Let me size the code first, then compare the two.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“I need a mapping in which every code points to exactly one long URL. I can derive the code from a hash of the URL and deal with collisions, or from a unique ID and deal with ID generation. Let me size the code first, then compare the two.”</div>
 
 @topic ch08-data | must | Step 3: the data model | nav=Data model
 <div class="callout tip"><span class="ctitle">In one sentence</span>The hash table from the high-level design becomes one narrow table in a database, because 365 billion entries do not fit in memory at a sane price.</div>
@@ -298,7 +298,7 @@ fx -> short "hash"
   <li><b>The headroom is about 10×.</b> After ten years 365 billion of 3.5 trillion codes are used: 10.4%. For codes handed out by a counter that is plenty of room. For codes picked by hashing it means one new code in ten lands on a slot that is already taken.</li>
   <li><b>Seven is the size to plan for, not the size of every link.</b> Codes that come from a counter start at one character and grow; they only reach seven characters after the first 56.8 billion links.</li>
 </ul>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“62 symbols. 62 to the sixth is 57 billion, too small for 365 billion. 62 to the seventh is 3.5 trillion. So seven characters, with about ten times headroom.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“62 symbols. 62 to the sixth is 57 billion, too small for 365 billion. 62 to the seventh is 3.5 trillion. So seven characters, with about ten times headroom.”</div>
 
 @topic ch08-hash | must | Approach 1: hash + collision resolution | nav=Hash + collisions
 <div class="callout tip"><span class="ctitle">In one sentence</span>Run the long URL through a standard hash function, keep 7 characters of the result, and when those 7 are already taken, change the input and hash again.</div>
@@ -448,7 +448,7 @@ def decode(code):               # "2TX" -&gt; 11157
   <li><b>A pre-generated key pool.</b> A background job fills a table with unused codes and application servers take them in batches. Collisions are paid for offline; the write path only pops a key. Interview folklore calls this a key generation service.</li>
 </ul>
 <p>Both appear in the comparison table at the end of the chapter.</p>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“For a public shortener I'd take base 62 over a dense counter: no collisions and a single write. Its weakness is that codes can be enumerated. If links guard private content I'd switch to long random codes and pay for a uniqueness check instead.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“For a public shortener I'd take base 62 over a dense counter: no collisions and a single write. Its weakness is that codes can be enumerated. If links guard private content I'd switch to long random codes and pay for a uniqueness check instead.”</div>
 
 @topic ch08-shorten-flow | must | URL shortening deep dive: the write path | nav=Write path
 <div class="callout tip"><span class="ctitle">In one sentence</span>Check whether the long URL is already stored; if it is not, get a new unique ID, write it in base 62, and save the row.</div>
@@ -505,7 +505,7 @@ conv -> save
 <h4>The step that is more expensive than it looks</h4>
 <p>Step 2, “is this long URL already in the database?”, is a read before every write, and it needs the long-URL hash index from the data model. It also has a race: two requests carrying the same new URL can both see “not found” and both create a row. Either accept the rare duplicate, or put a unique constraint on the long-URL hash and hand the winner's code to the loser.</p>
 <p>Whether to deduplicate at all is a product decision that the book makes silently. One shared code per long URL saves rows. Separate codes per user are what make per-customer click counts, editing and deletion possible. Bitly's public API reference, for instance, lists both a <code>200</code> and a <code>201</code> response for its shorten call, and a <code>force_new_link</code> flag, which suggests that its default is to hand back the existing link when the same account shortens the same URL again.</p>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Write path: look the long URL up by its hash; if it exists, return the code. Otherwise take the next ID from a range my server has leased, base-62 encode it, insert the row. The IDs are dense on purpose: that is what keeps the code at seven characters.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“Write path: look the long URL up by its hash; if it exists, return the code. Otherwise take the next ID from a range my server has leased, base-62 encode it, insert the row. The IDs are dense on purpose: that is what keeps the code at seven characters.”</div>
 
 @topic ch08-redirect-flow | must | URL redirecting deep dive: the read path | nav=Read path
 <div class="callout tip"><span class="ctitle">In one sentence</span>Look the code up in a cache first and in the database second, then answer with a redirect; reads outnumber writes ten to one, so the cache does most of the work.</div>
@@ -539,7 +539,7 @@ web -> d "4" from=s+20 to=n
 
 <h4>How big is that cache?</h4>
 <p>The book does not size it. A common rule of thumb: a small share of the links draws most of the clicks, so cache the hottest 20% of a day's traffic. 11,600 redirects per second is about 1 billion per day. 20% of that is 200 million entries, and at roughly 100 bytes each that is <b>about 20 GB</b>: one cache node's worth of memory, which you would still replicate.</p>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Read path: load balancer, stateless web server, cache lookup by code, database on a miss, then a redirect. The data is immutable, so the cache needs eviction but no invalidation. Unknown codes get a 404, and I cache those misses briefly so that scanners can't hammer the database.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“Read path: load balancer, stateless web server, cache lookup by code, database on a miss, then a redirect. The data is immutable, so the cache needs eviction but no invalidation. Unknown codes get a 404, and I cache those misses briefly so that scanners can't hammer the database.”</div>
 
 @topic ch08-whatif | must | What if the interviewer said otherwise? | whatif | nav=What if…?
 <p>The scoping Q&amp;A closed four doors, and the book's design walks past two more without asking (custom aliases and analytics). A good interviewer reopens them: “and what if links <i>could</i> be deleted?” Here is each branch replayed with the other answer.</p>
@@ -681,7 +681,7 @@ web <-> d "misses, writes" lpos=0.55
 web --> q "optional"
 </diagram>
 
-<div class="callout say"><span class="ctitle">🎙 The 30-second summary</span>“Two endpoints: POST to shorten, GET on the code to redirect. 100 million new links a day is 365 billion in ten years, about 36 TB, read-heavy. Codes are 7 base-62 characters: the base-62 spelling of a dense unique ID taken from leased ranges, so there are no collisions. Rows live in a sharded, replicated store; reads go to the cache first and to the database on a miss, and unknown codes get a 404. I send a 301 and use <code>Cache-Control</code> to decide how many clicks I see. Creation sits behind a rate limiter, the web tier is stateless, and analytics hangs off an asynchronous click stream.”</div>
+<div class="callout say"><span class="ctitle">The 30-second summary</span>“Two endpoints: POST to shorten, GET on the code to redirect. 100 million new links a day is 365 billion in ten years, about 36 TB, read-heavy. Codes are 7 base-62 characters: the base-62 spelling of a dense unique ID taken from leased ranges, so there are no collisions. Rows live in a sharded, replicated store; reads go to the cache first and to the database on a miss, and unknown codes get a 404. I send a 301 and use <code>Cache-Control</code> to decide how many clicks I see. Creation sits behind a rate limiter, the web tier is stateless, and analytics hangs off an asynchronous click stream.”</div>
 
 @compare Five ways to mint the short code
 Approach | Code length | Shared state on the write path | Collisions | Can outsiders guess codes? | Reach for it when

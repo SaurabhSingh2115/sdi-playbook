@@ -36,7 +36,7 @@ delta -> read "next system" bend=hv muted
 <p>In the book, 32 of the 33 architecture links are hidden behind <code>goo.gl</code> shorteners (and one behind <code>bit.ly</code>). Every link in this chapter has been resolved to its actual destination URL so you can see where you are going and avoid link rot.</p>
 {{errata:ch16-e-googl}}
 
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“I wouldn't copy Facebook's Haystack blindly for a startup, because S3 already solves small-object overhead for us—but the lesson from Haystack still applies: pack small blobs sequentially when metadata lookups become your IOPS bottleneck.” That shows you read for principles, not name-dropping.</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“I wouldn't copy Facebook's Haystack blindly for a startup, because S3 already solves small-object overhead for us—but the lesson from Haystack still applies: pack small blobs sequentially when metadata lookups become your IOPS bottleneck.” That shows you read for principles, not name-dropping.</div>
 
 @topic ch16-storage | must | Real-world systems: storage, caching &amp; filesystems | nav=Storage &amp; caching
 <div class="callout tip"><span class="ctitle">In one sentence</span>These seven foundational readings explain how hyperscalers store petabytes, serve billions of reads per second from memory, and survive machine failures without waking anyone up.</div>
@@ -151,7 +151,7 @@ kv -> blob "SSTables / blobs"
   </tbody>
 </table>
 
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Notice how both Pinterest and Twitter embedded structure into 64-bit IDs—Twitter for time ordering, Pinterest to encode the MySQL shard ID right inside the primary key so lookups never need a separate directory table.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“Notice how both Pinterest and Twitter embedded structure into 64-bit IDs—Twitter for time ordering, Pinterest to encode the MySQL shard ID right inside the primary key so lookups never need a separate directory table.”</div>
 
 @topic ch16-realtime | must | Real-world systems: chat, collaboration &amp; marketplaces | nav=Chat, collab &amp; market
 <div class="callout tip"><span class="ctitle">In one sentence</span>Five architectures where the server cannot just answer an HTTP request and forget you—it has to hold millions of live connections, converge concurrent edits, or match moving drivers and riders in real time.</div>
@@ -484,7 +484,7 @@ rt -> id "protect &amp; key" bend=hv muted
   <li><b>Read post-mortems, not just launch blogs.</b> Launch posts show the happy path; outage post-mortems (from GitHub, Slack, Cloudflare, Stripe) teach you how real distributed systems actually break—retry storms, thundering herds, clock skew, and cascading timeouts.</li>
 </ol>
 
-<div class="callout say"><span class="ctitle">🎙 The closing mindset</span>“You don't need to know every system on earth. You need a calm 4-step framework, a dozen sharp building blocks, honest trade-offs, and the curiosity to ask what breaks at 10× scale. You already have all four.”</div>
+<div class="callout say"><span class="ctitle">The closing mindset</span>“You don't need to know every system on earth. You need a calm 4-step framework, a dozen sharp building blocks, honest trade-offs, and the curiosity to ask what breaks at 10× scale. You already have all four.”</div>
 
 @compare Four ways to keep levelling up at system design
 Resource | Time investment | Freshness | Depth | Best for | Blind spot

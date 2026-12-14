@@ -14,11 +14,11 @@ summary: YouTube looks deceptively simple—upload a video, press play—until y
 <p>The solution to “Design YouTube” transfers directly to other video-sharing and streaming interview questions like <b>Netflix</b> and <b>Hulu</b>. The book opens with a screenshot of the YouTube homepage (<b>Figure 14-1</b>) to make an immediate point: a real video platform packs in search, recommendations, comments, likes, shares, playlists, channel subscriptions, and live streams. You cannot design all of that in 45 minutes, which is why scoping comes first.</p>
 
 <h4>Why video is a completely different beast from text or photos</h4>
-<p>If you design YouTube like Twitter or Instagram with bigger files, the architecture collapses under three physical realities:</p>
+<p>If you design YouTube like Twitter or Instagram with bigger files, the system breaks down for three simple reasons:</p>
 <ul>
-  <li><b>Payload size is 10,000× larger.</b> A tweet is ~300 bytes; a single 10-minute video is 300 MB. Routing video bytes through stateless web/API servers would saturate their NICs, exhaust worker threads, and blow up memory within seconds.</li>
-  <li><b>Write amplification is massive.</b> Every raw upload must be decoded and re-encoded into 5 to 15+ combinations of resolutions, bitrates, and codecs (plus thumbnails, audio tracks, and content-moderation fingerprints). One 300 MB upload can trigger hundreds of CPU-seconds of compute and 750 MB+ of transcoded output.</li>
-  <li><b>Bandwidth egress dominates your bill.</b> For most web apps, compute and database licensing are the biggest costs. For video, serving petabytes of egress from a global CDN dwarfs everything else—meaning your architecture must be cost-aware from step one.</li>
+  <li><b>Files are 10,000× larger.</b> A tweet is ~300 bytes; a single 10-minute video is 300 MB. Sending video files through normal web/API servers would clog their network links, tie up worker threads, and run them out of memory in seconds.</li>
+  <li><b>Every upload creates much more work.</b> One raw video must be converted into 5 to 15+ versions (different resolutions, bitrates, and codecs, plus thumbnails and audio tracks). A single 300 MB upload can take minutes of CPU work and produce 750 MB+ of output files.</li>
+  <li><b>Bandwidth is your biggest bill.</b> For most web apps, databases and app servers cost the most. For video, streaming petabytes of data out of a global CDN dwarfs everything else—so controlling bandwidth cost has to be part of the design from the start.</li>
 </ul>
 
 <h4>The scale of YouTube (2020 snapshot)</h4>
@@ -36,7 +36,7 @@ summary: YouTube looks deceptively simple—upload a video, press play—until y
 </ul>
 <div class="callout"><span class="ctitle">Treat these numbers as a 2020 snapshot</span>YouTube has grown further since 2020 (with Shorts, Connected TV, and AV1 adoption). In an interview nobody tests you on current corporate stats; the takeaway is that video is global, overwhelmingly read-heavy, and dominated by bandwidth cost.</div>
 
-<div class="callout say"><span class="ctitle">🎙 In the interview, say (and how to pace 45 minutes)</span>“Video platforms split cleanly into two halves: an asynchronous <b>upload and transcoding pipeline</b> on the write path, and a <b>CDN-backed adaptive streaming</b> setup on the read path. Before drawing boxes, let's spend 5 minutes locking down features, file sizes, and cloud assumptions—then 10 minutes on the high-level upload/streaming flows and API/schema contracts, 20 minutes deep-diving into the DAG transcoding pipeline, GOP optimizations, and CDN cost control, and the final 10 minutes on failure modes and scaling.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say (and how to pace 45 minutes)</span>“Video platforms split cleanly into two halves: an asynchronous <b>upload and transcoding pipeline</b> on the write path, and a <b>CDN-backed adaptive streaming</b> setup on the read path. Before drawing boxes, let's spend 5 minutes locking down features, file sizes, and cloud assumptions—then 10 minutes on the high-level upload/streaming flows and API/schema contracts, 20 minutes deep-diving into the DAG transcoding pipeline, GOP optimizations, and CDN cost control, and the final 10 minutes on failure modes and scaling.”</div>
 
 @topic ch14-scope | must | Step 1: scope it and run the numbers | scope | nav=Scope & estimates
 <p>Because the homepage (Figure 14-1) has dozens of features, the candidate asks nine focused questions to lock down the MVP. The dashed notes mark the roads not taken; every one of them is explored in <a href="#/ch/ch14/ch14-whatif">What if the interviewer said otherwise?</a></p>
@@ -80,15 +80,15 @@ fork: Road not taken → build your own CDN and object storage from scratch
 </ul>
 
 <h4>Back-of-the-envelope estimation</h4>
-<p>State every assumption out loud so the interviewer can adjust it if they want, and immediately translate each raw number into an architectural consequence:</p>
+<p>These numbers rely on assumptions, so state each one out loud to make sure the interviewer agrees. Right after each calculation, note what it forces us to build:</p>
 <ul>
-  <li><b>DAU:</b> 5 million daily active users, spending an average of 30 minutes/day on the platform.</li>
-  <li><b>Watch rate (read QPS):</b> 5 videos per user per day → <b>25 million views/day</b> (~<b>289 views/sec</b> average, ~<b>870–1,000 views/sec</b> at 3× evening peak). Note that each view triggers multiple metadata/manifest calls and dozens of chunk fetches.</li>
-  <li><b>Upload rate (write QPS):</b> 10% of users upload 1 video/day → <b>500,000 uploads/day</b> (~<b>5.8 uploads/sec</b> average, ~<b>18 uploads/sec</b> at peak). That gives a <b>50:1 read-to-write video ratio</b> (and in real-world YouTube, closer to 100:1 to 1,000:1 because far fewer than 10% of viewers upload daily).</li>
+  <li><b>Daily active users (DAU):</b> 5 million users, spending an average of 30 minutes/day on the platform.</li>
+  <li><b>Videos watched per day:</b> 5 videos per user → <b>25 million views/day</b> (~289 views/sec on average, ~900–1,000 views/sec at evening peak).</li>
+  <li><b>Videos uploaded per day:</b> 10% of users upload 1 video/day → <b>500,000 uploads/day</b> (~6 uploads/sec on average, ~18/sec at peak). That is a <b>50:1 read-to-write ratio</b> (and in real-world YouTube, closer to 100:1 or more).</li>
   <li><b>Average video size:</b> 300 MB (0.3 GB).</li>
-  <li><b>Daily storage needed (originals only):</b> <code>5,000,000 × 10% × 300 MB = 150 TB/day</code> (nearly <b>55 PB/year</b>). Going deeper than the book: once you transcode each upload into 5–7 renditions (roughly 2.5× the original size combined), total daily storage jumps to <b>~525 TB/day</b> (~<b>190 PB/year</b>), which rules out storing video files in any relational database and mandates object/blob storage with lifecycle tiering.</li>
-  <li><b>Aggregate streaming bandwidth:</b> <code>25,000,000 views/day × 0.3 GB = 7.5 PB/day</code>. Converting to bits per second: <code>7.5 × 10<sup>15</sup> bytes × 8 bits ÷ 86,400 s ≈ 694 Gbps</code> average, and <b>~2 Tbps</b> at 3× peak. No single origin data center can serve 2 Tbps globally with low latency—a distributed CDN is mandatory, not optional.</li>
-  <li><b>Daily CDN egress cost:</b> assuming 100% US traffic on Amazon CloudFront at the highest-volume tier of <b>$0.02/GB</b>: <code>5,000,000 × 5 videos × 0.3 GB × $0.02 = $150,000/day</code> (<b>$4.5 million/month</b>, or <b>$54.75 million/year</b>).</li>
+  <li><b>Daily storage needed (originals):</b> <code>5,000,000 × 10% × 300 MB = 150 TB/day</code> (~55 PB/year). Once we also store 5–7 transcoded versions per video (roughly 2.5× the original size combined), total storage grows to <b>~525 TB/day</b> (~190 PB/year). No relational database can hold that—we must use cloud blob storage.</li>
+  <li><b>Streaming bandwidth:</b> <code>25,000,000 views/day × 0.3 GB = 7.5 PB/day</code>, which works out to <b>~700 Gbps</b> on average and <b>~2 Tbps</b> at peak. No single data center can push 2 Tbps globally with low latency, so a distributed CDN is mandatory.</li>
+  <li><b>Daily CDN cost:</b> using Amazon CloudFront as our benchmark and assuming 100% US traffic at <b>$0.02/GB</b> (the high-volume tier): <code>5,000,000 × 5 videos × 0.3 GB × $0.02 = $150,000/day</code> (<b>$4.5 million/month</b>).</li>
 </ul>
 
 <p>To ground that $0.02/GB number, the book includes Amazon CloudFront's on-demand data transfer pricing table across regions (<b>Figure 14-2</b>, 2020 snapshot):</p>
@@ -118,12 +118,23 @@ fork: Road not taken → build your own CDN and object storage from scratch
 </table>
 <p>Notice two things immediately: at 7.5 PB/day (225 PB/month) we blast past the 5 PB tier on day one, and international traffic is <b>2× to 5× more expensive</b> per GB than US traffic. Even after negotiating deep enterprise discounts, CDN egress is the single biggest line item in the budget—which sets up the cost-saving deep dive later.</p>
 
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Two numbers just dictated our entire architecture: <b>~700 Gbps average egress</b> (2 Tbps peak) forces a CDN-first read path, and <b>$150,000/day in US CDN egress</b>—even higher internationally—means we'll need long-tail routing and smart transcoding tiers in our deep dive so bandwidth doesn't sink the business.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“Two numbers just dictated our entire architecture: <b>~700 Gbps average egress</b> (2 Tbps peak) forces a CDN-first read path, and <b>$150,000/day in US CDN egress</b>—even higher internationally—means we'll need long-tail routing and smart transcoding tiers in our deep dive so bandwidth doesn't sink the business.”</div>
 
 <calc title="YouTube storage &amp; CDN egress estimator">{"inputs":[{"id":"dau","label":"Daily active users (DAU)","value":5000000},{"id":"watch","label":"Videos watched per user/day","value":5},{"id":"upPct","label":"% of users uploading 1 video/day","value":10},{"id":"sizeMB","label":"Average video size (MB)","value":300},{"id":"price","label":"CDN egress price ($/GB)","value":0.02,"hint":"US >5 PB tier = $0.02; India = $0.10"}],"outputs":[{"id":"uploads","label":"Daily uploads","expr":"dau*(upPct/100)","fmt":"si"},{"id":"storage","label":"Daily original storage","expr":"uploads*sizeMB*1000000","fmt":"bytes","show":"uploads × average size"},{"id":"egressGB","label":"Daily CDN egress (GB)","expr":"dau*watch*(sizeMB/1000)","fmt":"si","unit":"GB/day"},{"id":"dailyCost","label":"Daily CDN cost","expr":"egressGB*price","fmt":"usd","show":"DAU × videos × GB × $/GB"},{"id":"monthlyCost","label":"Monthly CDN cost (30 days)","expr":"dailyCost*30","fmt":"usd"}],"note":"Uses decimal MB/GB/TB (1 GB = 1,000 MB) to match the book's 300 MB = 0.3 GB calculation."}</calc>
 
 @topic ch14-hld | must | Step 2: high-level design and the video upload flow | nav=High-level design
 <div class="callout tip"><span class="ctitle">In one sentence</span>Use managed cloud blob storage and a CDN for the heavy bytes, keep API servers focused on metadata and control flow, and split uploading into two parallel tracks: raw video bytes straight to object storage, and metadata through the API tier.</div>
+
+<h4>Roadmap: the building blocks we'll combine</h4>
+<p>Before we zoom into any single box, here is the full game plan. We will start with the simplest 3-box design (v1) and add one building block at a time until we arrive at the complete interview architecture:</p>
+<ol>
+  <li><b>Cloud blob storage + CDN (Step 2):</b> offload huge video files from API servers so API servers stay fast and stateless.</li>
+  <li><b>Two parallel upload flows (Step 2):</b> upload raw video bytes straight to storage (Flow a) while saving title/description metadata through API servers (Flow b).</li>
+  <li><b>Adaptive HTTP streaming (Step 2):</b> serve small 2–6 second chunks from the nearest CDN edge using HLS or MPEG-DASH so playback starts instantly and adjusts quality mid-stream.</li>
+  <li><b>DAG-based video transcoding pipeline (Step 3):</b> break the single “transcoding servers” box into a 6-part pipeline (preprocessor, DAG scheduler, resource manager, task workers, temporary storage, encoded output) so independent tasks run in parallel.</li>
+  <li><b>Speed optimizations (Step 3):</b> split videos along GOP boundaries for parallel resumable uploads, add regional CDN upload centers close to creators, and place message queues between pipeline stages.</li>
+  <li><b>Safety, cost control, and error handling (Step 3):</b> lock down uploads with pre-signed URLs, protect content with DRM/AES/watermarks, cut the $150,000/day CDN bill using the long-tail viewing distribution, and define a recovery step for every component failure.</li>
+</ol>
 
 <h4>Why use cloud CDN and blob storage instead of building them?</h4>
 <ul>
@@ -218,10 +229,15 @@ api -> mcache
 api -> mdb bend=vh
 </diagram>
 
-<p><b>Why Flow a and Flow b can finish in either order:</b> A creator uploading a 10 MB clip on fiber might finish uploading and transcoding <i>before</i> they finish typing the video title and description; conversely, a creator uploading a 900 MB file on hotel Wi-Fi saves metadata in 50 ms while Flow a takes 20 minutes. To prevent races, track two independent fields on the video record: <code>processing_status</code> (<code>INITIATED</code> → <code>UPLOADING</code> → <code>PROCESSING</code> → <code>READY</code> | <code>FAILED</code>, owned by Flow a) and <code>visibility</code> (<code>DRAFT</code> | <code>PRIVATE</code> | <code>UNLISTED</code> | <code>PUBLIC</code>, owned by Flow b). A video only becomes watchable by viewers when <code>processing_status = READY</code> <i>and</i> <code>visibility != DRAFT</code>. When updating the database, delete (invalidate) the cache entry rather than overwriting blindly so concurrent updates from Flow a and Flow b never leave a stale state in Redis.</p>
+<p><b>What if Flow a and Flow b finish in different orders?</b> A tiny 10 MB clip on fast fiber might finish uploading and transcoding <i>before</i> the creator finishes typing the title; a 900 MB file on slow Wi-Fi saves its title in 50 ms while transcoding takes 20 minutes. The clean fix is to store two separate fields on each video record: <code>processing_status</code> (owned by Flow a, e.g., <code>UPLOADING</code> → <code>PROCESSING</code> → <code>READY</code>) and <code>visibility</code> (owned by Flow b, e.g., <code>DRAFT</code> or <code>PUBLIC</code>). Viewers can only watch the video once it is both <code>READY</code> and <code>PUBLIC</code>. When updating the database, delete the cache entry instead of overwriting it blindly so the two flows never leave stale data in the cache.</p>
 
-<h4>Wire-level API contracts (going deeper than the book)</h4>
-<p>The book sketches the component arrows without writing down wire contracts. In a Senior/Staff interview, sketching concrete REST/HTTP contracts—including <b>idempotency keys</b>, <b>optimistic concurrency</b>, <b>cursor pagination</b>, and <b>failure status codes</b>—immediately shows production rigor.</p>
+<h4>Storing video metadata</h4>
+<p>Video metadata (title, channel, duration, status, and URLs pointing to the transcoded files) is structured and read far more often than it is written, making a sharded relational database like <b>MySQL</b> (e.g., via Vitess, originally built at YouTube) or PostgreSQL paired with a Redis cache a natural fit. Never store video files in the database—store only their object keys and manifest URLs, and shard the main <code>videos</code> table by <code>video_id</code> so every playback lookup hits a single shard.</p>
+
+<details class="faq">
+<summary>Optional deep dive: wire-level REST API contracts (idempotency, resumable uploads, playback)</summary>
+<div class="ans">
+<p>The book sketches the component arrows without writing down wire contracts. If an interviewer asks for concrete REST/HTTP endpoints—including <b>idempotency keys</b>, <b>optimistic concurrency</b>, <b>cursor pagination</b>, and <b>failure status codes</b>—here is what they look like:</p>
 
 <pre><code>// 1. Initiate a resumable upload (returns pre-signed chunk URLs)
 POST /v1/videos/uploads HTTP/1.1
@@ -294,9 +310,13 @@ Cache-Control: public, max-age=30, stale-while-revalidate=60
 }</code></pre>
 
 <p>For listing a channel's videos, avoid offset pagination (<code>OFFSET 10000</code> scans and discards 10,000 rows on every shard). Use opaque <b>keyset/cursor pagination</b>: <code>GET /v1/channels/{channel_id}/videos?limit=20&amp;cursor=eyJjcmVhdGVkX2F0IjoxNzc3NjAwMDAwLCJ2aWRlb19pZCI6InZpZF8uLi4ifQ</code> returning <code>items[]</code> and <code>next_cursor</code>.</p>
+</div>
+</details>
 
-<h4>Database schema &amp; query access patterns (going deeper than the book)</h4>
-<p>Video metadata is relational, structured, and strongly consistent for creator edits and takedowns—making sharded <b>MySQL (e.g., via Vitess, originally built at YouTube)</b> or PostgreSQL a strong fit. Keep binary blobs out of the database; store only object keys and manifest URLs.</p>
+<details class="faq">
+<summary>Optional deep dive: Metadata DB schema, sharding keys, and cache patterns</summary>
+<div class="ans">
+<p>Here is a production-ready relational layout and the exact access pattern for each core query:</p>
 
 <table>
   <thead>
@@ -337,8 +357,10 @@ Cache-Control: public, max-age=30, stale-while-revalidate=60
     <tr><td><b>Upload resume check</b></td><td><code>SELECT * FROM upload_sessions WHERE user_id=? AND idempotency_key=?</code></td><td>Read from primary (strong consistency required so retries never mint duplicate uploads).</td></tr>
   </tbody>
 </table>
+</div>
+</details>
 
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Decoupling Flow a from Flow b is critical: metadata takes milliseconds and belongs on the API tier, while multi-hundred-megabyte video bytes bypass the API servers entirely so they never tie up web worker threads. On the database side, I'd shard <code>videos</code> and <code>video_renditions</code> by <code>video_id</code> so every playback lookup hits one shard, and maintain a separate <code>channel_videos</code> table sharded by <code>channel_id</code> so channel pages never scatter-gather.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“Decoupling Flow a from Flow b is critical: metadata takes milliseconds and belongs on the API tier, while multi-hundred-megabyte video bytes bypass the API servers entirely so they never tie up web worker threads. On the database side, I'd shard <code>videos</code> and <code>video_renditions</code> by <code>video_id</code> so every playback lookup hits one shard, and maintain a separate <code>channel_videos</code> table sharded by <code>channel_id</code> so channel pages never scatter-gather.”</div>
 
 @topic ch14-streaming | must | Video streaming flow and streaming protocols | nav=Video streaming
 <div class="callout tip"><span class="ctitle">In one sentence</span>Instead of downloading an entire video before playback starts, the client fetches small, sequential chunks directly from the nearest CDN edge using an adaptive HTTP streaming protocol like HLS or MPEG-DASH.</div>
@@ -353,15 +375,17 @@ c -> cdn "request manifest + chunks" curve=32
 cdn -> c "streaming video" ok curve=32
 </diagram>
 
-<h4>What actually happens on the wire when you press Play</h4>
+<h4>What happens when you press Play</h4>
 <ol class="flow">
-  <li><b>Fetch playback metadata:</b> the player calls <code>GET /v1/videos/{id}/playback</code> on the API server (which hits the metadata cache) and gets back a signed manifest URL pointing at either the CDN or an origin video server.</li>
-  <li><b>Route to nearest edge:</b> DNS/Anycast resolves <code>cdn.example.com</code> to the geographically closest CDN Point of Presence (PoP)—typically 5–20 ms RTT away—so TCP/QUIC handshakes and TLS negotiation finish almost instantaneously.</li>
-  <li><b>Download the master manifest:</b> the client fetches a tiny (~1 KB) text file (<code>master.m3u8</code> for HLS or <code>manifest.mpd</code> for DASH) listing every available resolution, bitrate, codec, and audio track.</li>
-  <li><b>Start low, then ramp up:</b> to minimize <b>Time-To-First-Frame (TTFF)</b>, the player requests chunk #1 from a conservative rung (say 480p or 720p) so video renders in &lt;500 ms. As chunks arrive, the client's <b>Adaptive Bitrate (ABR)</b> controller measures both achieved throughput and playback buffer occupancy (typically targeting a 15–30 s buffer) and steps up to 1080p/4K—or drops down to 360p if you walk into an elevator.</li>
+  <li><b>Fetch the video info:</b> the player calls the API server (which reads from the metadata cache) and receives a manifest URL pointing at either the CDN or an origin video server.</li>
+  <li><b>Connect to the nearest edge:</b> the CDN routes your device to the closest edge server—usually just a few milliseconds away—so the connection opens almost instantly.</li>
+  <li><b>Download the manifest:</b> the player grabs a tiny (~1 KB) text file (<code>master.m3u8</code> for HLS or <code>manifest.mpd</code> for DASH) that lists every available quality (360p, 720p, 1080p) and where to fetch its chunks.</li>
+  <li><b>Start fast, then adapt:</b> to show the first frame in under a second, the player grabs chunk #1 at a safe middle quality (say 480p or 720p). As chunks arrive, the player watches your download speed and how many seconds of video are buffered ahead, stepping up to 1080p/4K on fast Wi-Fi or dropping smoothly to 360p if you walk into an elevator.</li>
 </ol>
 
-<h4>What an HLS master manifest looks like on the wire</h4>
+<details class="faq">
+<summary>Optional deep dive: what an HLS master manifest looks like on the wire</summary>
+<div class="ans">
 <pre><code>#EXTM3U
 #EXT-X-VERSION:7
 #EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360,CODECS="avc1.4d401e,mp4a.40.2"
@@ -371,6 +395,8 @@ cdn -> c "streaming video" ok curve=32
 #EXT-X-STREAM-INF:BANDWIDTH=5500000,RESOLUTION=1920x1080,CODECS="avc1.640028,mp4a.40.2"
 1080p/index.m3u8</code></pre>
 <p>Each variant playlist (e.g., <code>1080p/index.m3u8</code>) then lists the exact URLs of each 4-second media segment (<code>seg_0001.m4s</code>, <code>seg_0002.m4s</code>, …). Because every segment is an immutable, cacheable HTTP object with <code>Cache-Control: public, max-age=31536000, immutable</code>, standard HTTP caches and CDNs serve them effortlessly at multi-terabit scale.</p>
+</div>
+</details>
 
 <h4>Streaming protocols</h4>
 <p>A <b>streaming protocol</b> is a standardised way to package a video into chunks, advertise the available bitrates in a manifest file, and let the player fetch chunks over HTTP. The two dominant protocols today are:</p>
@@ -383,10 +409,12 @@ cdn -> c "streaming video" ok curve=32
 
 <div class="callout"><span class="ctitle">How Adaptive Bitrate (ABR) works under the hood</span>Modern players combine <b>throughput-based</b> estimation (measuring download speed of recent chunks) with <b>buffer-based</b> algorithms (such as Netflix's BOLA or MPC). Pure throughput estimation oscillates wildly on cellular links; factoring in buffer depth lets the player stay on 1080p through a 2-second bandwidth dip as long as 20 seconds of video are already buffered, and drop gracefully to 480p before the buffer runs dry.</div>
 
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“We serve immutable 2–6 second CMAF chunks over HTTP from the nearest CDN edge, fronted by tiny HLS (<code>.m3u8</code>) and MPEG-DASH (<code>.mpd</code>) manifests. Sharing CMAF segments across both protocols halves our transcoded storage and prevents cache fragmentation between iOS and Android viewers at the CDN edge.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“We serve immutable 2–6 second CMAF chunks over HTTP from the nearest CDN edge, fronted by tiny HLS (<code>.m3u8</code>) and MPEG-DASH (<code>.mpd</code>) manifests. Sharing CMAF segments across both protocols halves our transcoded storage and prevents cache fragmentation between iOS and Android viewers at the CDN edge.”</div>
 
 @topic ch14-transcoding | must | Step 3: video transcoding and the DAG model | nav=Transcoding & DAG
 <div class="callout tip"><span class="ctitle">In one sentence</span>Transcoding decodes a creator's uploaded file and re-encodes it into multiple codecs, resolutions, and bitrates—orchestrated as a Directed Acyclic Graph (DAG) so independent tasks run in parallel.</div>
+
+<p><b>What goes wrong with our simple Step 2 design?</b> So far, “Transcoding servers” is just one big black box. If we treat it as a single script that converts one upload from start to finish, two things break immediately: raw video files won't play cleanly across phones, browsers, and smart TVs, and different creators need different extra steps (watermarks, thumbnails, safety checks). <b>To fix this</b>, we first understand what transcoding produces, then organize the work as a <b>Directed Acyclic Graph (DAG)</b> so independent steps run in parallel.</p>
 
 <h4>Why video transcoding is non-negotiable</h4>
 <p>A phone or camera records in whatever format its hardware prefers. Before millions of viewers can play it smoothly, the backend must transcode it into compatible bitrates and formats. <b>Bitrate</b> is the rate at which bits are processed over time (e.g., 5 Mbps for 1080p): higher bitrate means sharper quality, but requires more bandwidth and decoding power.</p>
@@ -411,8 +439,8 @@ cdn -> c "streaming video" ok curve=32
 </table>
 {{errata:ch14-e-formats}}
 
-<h4>Inside a GOP: why I-frames, P-frames, and B-frames matter</h4>
-<p>Going deeper than the book: video codecs achieve 100×+ compression by exploiting temporal redundancy—most pixels don't change from one frame to the next. A <b>Group of Pictures (GOP)</b> starts with a full keyframe called an <b>I-frame</b> (Intra-coded, decodable on its own like a JPEG), followed by dozens of <b>P-frames</b> (Predicted from earlier frames) and <b>B-frames</b> (Bi-directionally predicted from both earlier and later frames). That single structural detail explains why the entire architecture aligns on GOP boundaries: if you slice a video mid-GOP, the P- and B-frames lose their reference I-frame and turn into garbled pixels. Cutting strictly on I-frames makes every 2–6 second GOP an <b>independently decodable unit</b>—unlocking parallel uploads, parallel worker transcoding, and artifact-free ABR switching.</p>
+<h4>Inside a GOP: why cutting on keyframes matters</h4>
+<p>Think of a compressed video like a flipbook. Drawing every single page from scratch would be huge, so video codecs draw one complete picture every few seconds—called an <b>I-frame</b> (keyframe)—and the pages in between (<b>P-frames</b> and <b>B-frames</b>) only record what moved since the last frame. One full I-frame plus all the delta frames before the next I-frame is called a <b>Group of Pictures (GOP)</b>, usually 2–6 seconds long. That single detail explains why our whole system cuts video on GOP boundaries: if you slice a video in the middle of a GOP, the delta frames lose their reference picture and turn into garbled pixels. Cutting strictly on I-frames makes every 2–6 second GOP an <b>independently playable unit</b>—which unlocks parallel uploads, parallel worker encoding, and glitch-free quality switching.</p>
 
 <h4>A concrete bitrate ladder (why codec choice saves millions)</h4>
 <table>
@@ -482,7 +510,7 @@ enc -> f5 bend=hvh
 @topic ch14-pipeline | must | Inside the video transcoding architecture | nav=Transcoding pipeline
 <div class="callout tip"><span class="ctitle">In one sentence</span>Six cooperating components—preprocessor, DAG scheduler, resource manager, task workers, temporary storage, and encoded output—turn a raw upload into a fault-tolerant, parallel encoding pipeline.</div>
 
-<p><b>Figure 14-10</b> shows the full transcoding architecture. (In the book, Figures 14-11, 14-14, 14-16, 14-18, 14-20, and 14-21 each highlight one of these six boxes in turn as the text walks through them.)</p>
+<p><b>What goes wrong if we just draw a DAG on a whiteboard?</b> A DAG is only a plan of what needs to happen. To run thousands of uploads at once without dropping work when a machine crashes, we need a concrete engine that splits videos into chunks, turns config files into DAGs, hands tasks to free workers, and saves intermediate results. <b>To fix this</b>, we expand the single “Transcoding servers” box from Step 2 into six cooperating components (<b>Figure 14-10</b>). (In the book, Figures 14-11, 14-14, 14-16, 14-18, 14-20, and 14-21 each highlight one of these six boxes in turn as the text walks through them.)</p>
 
 <diagram caption="Figure 14-10 · Video transcoding architecture (six core components)" cellw="142" cellh="88">
 service pre "Preprocessor" @0,1.2 accent
@@ -549,14 +577,14 @@ group "Stage 2" ve th ae dashed
 {{errata:ch14-e-dag-stages}}
 
 <h4>3. Resource manager &amp; 4. Task workers (Figures 14-16, 14-17, 14-18, 14-19)</h4>
-<p>The <b>resource manager</b> is responsible for efficient cluster resource allocation—matching heterogeneous tasks (CPU-heavy encoding, I/O-heavy muxing, GPU-heavy AI moderation) to idle worker capacity using <b>three queues and a task scheduler</b>:</p>
+<p>The <b>resource manager</b> is the traffic controller that matches waiting tasks to idle workers efficiently. Inside it are <b>three queues and a task scheduler</b>:</p>
 <ul>
-  <li><b>Task queue:</b> a priority queue of tasks waiting to execute. Priority lets you put fast, publish-blocking tasks (like 360p/720p H.264 and safety inspection) ahead of slow background tasks (like 4K AV1) so creators don't wait an hour for a playable link.</li>
-  <li><b>Worker queue:</b> a priority queue tracking live worker utilization (free CPU/GPU cores, memory headroom, and worker capability tag) so the scheduler picks the least-loaded, best-matched worker.</li>
-  <li><b>Running queue:</b> records the active <code>(task_id, worker_id, lease_expiry)</code> binding for every in-flight job. If a worker misses heartbeats past its lease expiry, the scheduler knows immediately which task was lost and re-enqueues it.</li>
-  <li><b>Task scheduler:</b> runs a continuous 5-step dispatch loop: (1) pop the highest-priority task from the task queue, (2) pop the optimal worker from the worker queue, (3) dispatch an RPC instructing that worker to execute the task, (4) bind task + worker info into the running queue, and (5) remove the binding from the running queue once the worker reports completion.</li>
+  <li><b>Task queue:</b> a priority queue of tasks waiting to run. Priority lets you put fast, essential tasks (like 360p/720p H.264 and safety checks) ahead of slow background tasks (like 4K AV1) so creators get a playable link in minutes instead of waiting an hour.</li>
+  <li><b>Worker queue:</b> a priority queue tracking how busy each worker is, so the scheduler can always pick the best available machine.</li>
+  <li><b>Running queue:</b> tracks which worker is currently running which task. If a worker stops sending heartbeats, the scheduler knows right away which task was lost and puts it back in line.</li>
+  <li><b>Task scheduler:</b> runs a simple 5-step loop: (1) pick the highest-priority task from the task queue, (2) pick the best available worker from the worker queue, (3) tell that worker to run the task, (4) record the task-worker pair in the running queue, and (5) remove it from the running queue once the job finishes.</li>
 </ul>
-<p><b>Task workers</b> (<b>Figure 14-19</b>) are specialised, stateless fleets—<b>Watermark</b>, <b>Encoder</b>, <b>Thumbnail</b>, <b>Merger</b>—that run the actual DAG tasks. Separating them into specialized pools lets you run Encoders on compute-optimized CPUs, GPUs, or custom video transcoding ASICs (like YouTube's Argos VCU), while Thumbnails and Inspection run on cheap general-purpose instances and Mergers run on high-network/disk-throughput hosts.</p>
+<p><b>Task workers</b> (<b>Figure 14-19</b>) are specialised fleets—<b>Watermark</b>, <b>Encoder</b>, <b>Thumbnail</b>, <b>Merger</b>—that run the actual DAG tasks. Splitting them by job type lets you run heavy video encoding on fast compute servers (or GPUs/custom video chips), while lightweight tasks like thumbnails run on cheaper general-purpose machines.</p>
 
 <diagram caption="Figures 14-17 &amp; 14-19 · Resource manager internals and specialised task worker pools" cellw="155" cellh="84">
 queue tq "Task queue\n~priority" @0,0
@@ -586,10 +614,12 @@ group "Task workers" wm enc th mg dashed
 <h4>6. Encoded video (Figure 14-21)</h4>
 <p>The final output of the pipeline—for example <code>funny_720p.mp4</code> or a directory of CMAF <code>.m4s</code> segments paired with <code>master.m3u8</code> and <code>manifest.mpd</code> playlists—written atomically to transcoded storage before the completion event is published to the completion queue.</p>
 
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Using a priority task queue inside the Resource Manager is a huge UX lever: we prioritize 360p and 720p H.264 first so a 1-hour upload becomes playable in minutes, while 1080p/4K VP9 and AV1 trickle through at lower priority and get appended to the manifest asynchronously.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“Using a priority task queue inside the Resource Manager is a huge UX lever: we prioritize 360p and 720p H.264 first so a 1-hour upload becomes playable in minutes, while 1080p/4K VP9 and AV1 trickle through at lower priority and get appended to the manifest asynchronously.”</div>
 
 @topic ch14-speed | must | Speed optimizations: GOP uploads, edge ingest, and parallelism | nav=Speed optimizations
 <div class="callout tip"><span class="ctitle">In one sentence</span>Make uploads and transcoding fast by splitting videos into GOP chunks for parallel resumable uploads, ingesting at regional CDN upload centers, and inserting message queues between every pipeline stage.</div>
+
+<p><b>What goes wrong with our design so far?</b> Even with a working DAG pipeline, three bottlenecks still make uploads feel painfully slow: (1) sending a 1 GB file in one single upload fails and restarts from zero on flaky Wi-Fi, (2) international creators wait forever sending raw video halfway across the planet to one data center, and (3) pipeline steps sit idle waiting on the previous step to finish. <b>To fix this</b>, we layer three speed optimizations directly onto our upload and transcoding flow.</p>
 
 <h4>Optimization 1: parallelize video uploading via GOP alignment</h4>
 <p>Uploading a 1 GB file as one monolithic HTTP request is slow and fragile: a Wi-Fi hiccup at 95% forces the client to restart from byte zero, wasting 950 MB of cellular data. Instead, split the video along <b>GOP boundaries</b> (<b>Figure 14-22</b>) on the client side and upload 4–8 MB (or per-GOP) chunks concurrently over 4–6 parallel HTTP/2 or QUIC connections (<b>Figure 14-23</b>).</p>
@@ -615,7 +645,7 @@ group "Client (splits &amp; uploads)" orig g1 g2 g3 dashed
 </diagram>
 
 <h4>Optimization 2: place upload centers close to users</h4>
-<p>Because our scoping dialogue confirmed a large international user base, sending raw 1 GB uploads from Asia or South America directly to a single US data center hits a fundamental networking wall: <b>TCP throughput drops inversely with Round-Trip Time (RTT) and packet loss</b>. A 250 ms transoceanic link with 0.5% packet loss turns a 100 Mbps uplink into a crawl. Instead, deploy <b>regional upload centers</b> around the globe—North America, South America, Europe, Asia (<b>Figure 14-24</b>)—by using <b>CDN PoPs as upload centers</b> (similar to AWS S3 Transfer Acceleration or Cloudflare Argo). The creator's TCP/TLS handshake terminates 10–20 ms away at the nearest edge PoP, and the bytes then ride the cloud provider's private, uncongested backbone with tuned long-lived connections into original storage—cutting international upload times by 2× to 5×.</p>
+<p>Because our scoping dialogue confirmed a large international user base, sending raw 1 GB uploads from Asia or South America all the way to a single US data center is slow: over long distances, every dropped packet takes hundreds of milliseconds to detect and resend, choking upload speed. Instead, we set up <b>regional upload centers</b> around the globe—North America, South America, Europe, Asia (<b>Figure 14-24</b>)—by using <b>CDN edge locations as upload centers</b> (similar to AWS S3 Transfer Acceleration). Creators upload to a nearby edge just 10–20 ms away, and the cloud provider's fast private backbone carries the video the rest of the way into original storage—cutting international upload times by 2× to 5×.</p>
 
 <diagram caption="Figure 14-24 · Global upload centers using CDN edges close to creators" cellw="155" cellh="72">
 user u1 "Creators\n~North America" @0,0
@@ -656,9 +686,9 @@ es -> cdn "distribute"
 
 <p>Insert <b>message queues</b> (such as Kafka, SQS, or RabbitMQ) between every pair of stages (<b>Figure 14-26</b>):</p>
 <ul>
-  <li><b>Before queues:</b> the encoding module sits idle waiting synchronously for the download module's output. If a spike of uploads arrives, backpressure cascades upstream and drops uploads.</li>
-  <li><b>After queues:</b> the encoding module pulls ready events from its queue independently and executes hundreds of GOP jobs in parallel across an autoscaling worker fleet. Each tier scales on its own queue depth, and bursts (like a major sports final or breaking news event) buffer safely in the queue instead of crashing downstream services.</li>
-  <li><b>Crucial wire detail:</b> the message queues carry <b>lightweight JSON/Protobuf pointers</b> (e.g., <code>{video_id, gop_index, s3_uri, codec_profile}</code>—under 1 KB), <i>never</i> raw video bytes. Heavy payloads always stay in blob storage.</li>
+  <li><b>Before queues:</b> the encoding module must wait for the download module to finish before it can start. If a sudden burst of uploads arrives, traffic backs up and slows down the whole chain.</li>
+  <li><b>After queues:</b> the encoding module pulls ready jobs from its queue and runs hundreds of GOP tasks in parallel. Each stage scales up or down independently based on its own queue depth, and sudden spikes (like a major sports final or breaking news) wait safely in the queue instead of crashing workers.</li>
+  <li><b>Important detail:</b> the queues only carry <b>tiny pointer messages</b> (like <code>video_id</code>, chunk number, and blob storage path—under 1 KB), <i>never</i> raw video bytes. Large files always stay in blob storage.</li>
 </ul>
 
 <diagram caption="Figure 14-26 · Loosely coupled pipeline: message queues between stages enable full parallelism" cellw="142" cellh="88">
@@ -683,10 +713,12 @@ q4 -> es
 es -> cdn "upload encoded"
 </diagram>
 
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Three speed levers stack multiplicatively: client-side GOP chunking gives us resumable parallel uploads and lets transcoding start before the upload finishes; CDN edge upload centers cut international TCP RTT; and message queues between pipeline stages carry tiny metadata pointers so every worker pool scales independently on queue lag.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“Three speed levers stack multiplicatively: client-side GOP chunking gives us resumable parallel uploads and lets transcoding start before the upload finishes; CDN edge upload centers cut international TCP RTT; and message queues between pipeline stages carry tiny metadata pointers so every worker pool scales independently on queue lag.”</div>
 
 @topic ch14-safety-cost | must | Safety and cost-saving optimizations | nav=Safety & cost
 <div class="callout tip"><span class="ctitle">In one sentence</span>Protect uploads with short-lived pre-signed URLs, protect content with DRM, AES encryption, or watermarks, and slash the $150,000/day CDN bill by exploiting the long-tail viewing distribution.</div>
+
+<p><b>What goes wrong with our fast design?</b> Two major problems would still block a real launch: <b>safety</b> (letting clients upload straight to blob storage opens the door to unauthorized uploads, and creators worry about video piracy) and <b>cost</b> (our Step 1 estimate showed a $150,000/day CDN bill at just 5 million DAU). <b>To fix this</b>, we add pre-signed upload URLs, content-protection options, and four long-tail cost optimizations.</p>
 
 <h4>Safety 1: pre-signed upload URLs</h4>
 <p>If clients upload directly to object storage (bypassing API servers), how do you stop unauthorized users from dumping arbitrary files into your bucket or overwriting someone else's video? Use <b>pre-signed URLs</b> (Amazon S3's term; Microsoft Azure Blob Storage calls the same mechanism a <b>Shared Access Signature (SAS)</b>, and Google Cloud Storage calls it a <b>Signed URL</b>):</p>
@@ -700,9 +732,9 @@ api -> user "2. &lt;pre-signed URL&gt;" curve=34 loff=64,0
 user -> orig "3. upload video" ok
 </diagram>
 <ol class="flow">
-  <li>The authenticated client sends <code>POST /v1/videos/uploads</code> (<code>POST /upload</code> in the book) to the API servers.</li>
-  <li>The API server verifies user authentication, quota, and permissions, then signs a time-limited (e.g., 15-minute), object-scoped <b>pre-signed URL</b> using its backend IAM secret (HMAC-SHA256). Going deeper than the book: always bind <code>Content-Length</code> bounds (≤ 1 GB or exact chunk size), <code>Content-Type</code>, and <code>Content-MD5</code>/<code>SHA256</code> into the signed headers so a malicious client cannot abuse a valid URL to upload a 500 GB junk file or an executable.</li>
-  <li>The client uploads the video directly to original storage using that URL—no proxy hop through the API servers, and no bucket credentials ever leave the backend.</li>
+  <li>The logged-in client sends an HTTP request (<code>POST /upload</code>) to the API servers asking to upload a video.</li>
+  <li>The API server checks the user's permissions and quota, then generates a short-lived (e.g., 15-minute) <b>pre-signed URL</b> that grants upload permission to one exact object path—with file-size (≤ 1 GB) and content-type limits baked into the signature so a malicious user cannot abuse it to dump a 500 GB junk file.</li>
+  <li>The client uploads the video directly to original storage using that URL—keeping API servers out of the heavy upload path and keeping storage credentials safely on the backend.</li>
 </ol>
 
 <h4>Safety 2: protect copyrighted videos</h4>
@@ -715,7 +747,12 @@ user -> orig "3. upload video" ok
     <tr><td><b>Visual watermarking</b></td><td>Burn an identifying logo, channel name, or forensic ID onto the video frames.</td><td>Deterrence and attribution—doesn't stop copying, but makes stolen clips traceable.</td></tr>
   </tbody>
 </table>
-<p><b>How DRM actually works on the wire (going deeper than the book):</b> The video segments stored on the CDN are encrypted with a symmetric content key (using Common Encryption, CENC) so the CDN itself never sees plaintext. When a viewer presses play, the player reads the key ID from the manifest, sends an authenticated license request to your <b>DRM License Server</b>, verifies entitlement, and receives an encrypted decryption key that only the device's hardware <b>Content Decryption Module (CDM)</b> (e.g., Widevine L1 inside a Trusted Execution Environment) can unwrap. Because decrypted frames go straight to the GPU display path, OS-level screen recorders see a black rectangle.</p>
+<details class="faq">
+<summary>Optional deep dive: how hardware DRM works on the wire (CENC, License Server, CDM)</summary>
+<div class="ans">
+<p>The video segments stored on the CDN are encrypted with a symmetric content key (using Common Encryption, CENC) so the CDN itself never sees plaintext. When a viewer presses play, the player reads the key ID from the manifest, sends an authenticated license request to your <b>DRM License Server</b>, verifies entitlement, and receives an encrypted decryption key that only the device's hardware <b>Content Decryption Module (CDM)</b> (e.g., Widevine L1 inside a Trusted Execution Environment) can unwrap. Because decrypted frames go straight to the GPU display path, OS-level screen recorders see a black rectangle.</p>
+</div>
+</details>
 
 <h4>Cost-saving: tame the $150,000/day CDN bill</h4>
 <p>Empirical studies of YouTube traffic show a classic <b>long-tail distribution</b>: a tiny fraction of popular videos (often 1–5% of the catalog) accounts for 80–90% of all views, while millions of long-tail videos get only a handful of views (or zero). Serving every video from a commercial CDN wastes enormous money. The book recommends <b>four cost optimizations</b>, all driven by historical viewing analytics:</p>
@@ -734,10 +771,12 @@ user -> vs "other videos (long tail)"
   <li><b>Geo-scoped distribution.</b> A local news clip popular only in Brazil or Japan does not need to be proactively pushed to edge caches in Europe or North America. Let regional popularity determine where content is replicated; non-primary regions fall back to pull-on-miss.</li>
   <li><b>Build your own CDN and partner with ISPs</b> (like <b>Netflix Open Connect</b> or <b>Google Global Cache</b>). Placing your own storage-dense caching appliances directly inside ISP networks (Comcast, AT&amp;T, Verizon, etc.) and filling them during off-peak overnight hours is a massive CapEx and networking project—but at tens of petabytes per month, it simultaneously lowers viewer latency and eliminates commercial CDN and transit fees.</li>
 </ol>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Every cost optimization here is driven by historical viewing analytics—popularity skew, regional locality, and video length. I'd start with a commercial CDN plus dynamic origin routing for the long tail and popularity-gated AV1 encoding, and only consider custom ISP-embedded caches once monthly egress hits tens of petabytes.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“Every cost optimization here is driven by historical viewing analytics—popularity skew, regional locality, and video length. I'd start with a commercial CDN plus dynamic origin routing for the long tail and popularity-gated AV1 encoding, and only consider custom ISP-embedded caches once monthly egress hits tens of petabytes.”</div>
 
 @topic ch14-errors | good | Error handling playbook | nav=Error handling
 <div class="callout tip"><span class="ctitle">In one sentence</span>Classify every failure as recoverable (retry with backoff) or non-recoverable (halt the DAG and tell the client), and make sure every single box in the architecture has a concrete recovery path.</div>
+
+<p><b>What goes wrong when we run this architecture in production?</b> With hundreds of servers, workers, and queues running 24/7, machines crash, networks drop, and users upload broken files every single day. <b>To fix this</b>, we split errors into two buckets—recoverable vs. non-recoverable—and walk through a clear recovery step for every component in our final design.</p>
 
 <h4>Two categories of errors</h4>
 <ul>
@@ -763,19 +802,34 @@ user -> vs "other videos (long tail)"
   </tbody>
 </table>
 
-<h4>Making retries safe in production (going deeper than the book)</h4>
+<details class="faq">
+<summary>Optional deep dive: making retries safe in production (fencing tokens &amp; zombie workers)</summary>
+<div class="ans">
 <p>Saying “just retry” in an interview invites an immediate Staff-level follow-up: <i>“What if the first worker wasn't actually dead—just GC-paused—and wakes up to overwrite the output?”</i> Protect every pipeline stage with three invariants:</p>
 <ul>
   <li><b>Idempotent, attempt-scoped writes:</b> Workers write encoded GOPs to a deterministic path tagged with an attempt token (e.g., <code>/tmp/{video_id}/{rendition}/gop_012_attempt_2.m4s</code>) and verify the output checksum before reporting success.</li>
   <li><b>Fencing tokens on commit:</b> Each task dispatch carries a monotonically increasing lease epoch from the Resource Manager. The Merger and Completion Handler ignore any completion message with a stale epoch, preventing zombie workers from corrupting transcoded storage or rolling back <code>READY</code> status.</li>
   <li><b>Garbage-collection TTLs:</b> Abandoned uploads and failed DAGs can leak terabytes of scratch storage per day. Attach object-storage lifecycle policies (e.g., auto-expire uncommitted multipart uploads after 48 hours and temporary GOP buckets after 72 hours) so cleanup is guaranteed even if the orchestrator crashes.</li>
 </ul>
+</div>
+</details>
 
 @topic ch14-failures | good | What breaks first at 10× scale | nav=Failure playbook
 <div class="callout tip"><span class="ctitle">In one sentence</span>At 50 million DAU (10× our scoping target), the textbook architecture doesn't fail uniformly—six specific hotspots break first: viral cold-start stampedes, celebrity metadata hot keys, transcoding queue head-of-line blocking, Flow a/b races, regional CDN degradation, and poison-pill encoder crashes.</div>
 
-<p>Going deeper than the book: in a Senior/Staff interview, proactively naming what breaks first at 10× scale—and how you detect and mitigate each failure before users notice—separates someone who memorized diagrams from someone who has operated high-throughput media systems.</p>
+<p>Once you have the core design down, Senior and Staff interviewers often ask: <i>“What breaks first if traffic grows 10× to 50 million DAU?”</i> In plain English, watch out for these six hotspots:</p>
+<ol>
+  <li><b>Viral cold-start stampede:</b> A brand-new video goes viral before CDN edges have cached it, so hundreds of edges slam your origin storage at the same millisecond. <i>Fix:</i> add a mid-tier <b>origin shield</b> and <b>edge request coalescing</b> so thousands of simultaneous misses turn into one origin fetch.</li>
+  <li><b>Celebrity metadata hot key:</b> Millions of viewers request metadata for the same <code>video_id</code>, melting one Redis cache shard. <i>Fix:</i> keep a tiny 3–5 second in-memory cache right on the API servers.</li>
+  <li><b>Slow 4K uploads blocking short clips:</b> A burst of 1-hour 4K videos hogs the encoder fleet while short 2-minute clips sit waiting. <i>Fix:</i> give fast 360p/720p H.264 encodes their own high-priority queue lane.</li>
+  <li><b>Upload vs. metadata race:</b> Flow a and Flow b finish out of order and leave stale state in the cache. <i>Fix:</i> track <code>processing_status</code> and <code>visibility</code> separately, and delete cache keys on write.</li>
+  <li><b>Regional CDN slowdown:</b> One CDN provider has an outage or congested link in a single country. <i>Fix:</i> monitor real-user playback metrics and steer traffic to a backup CDN automatically.</li>
+  <li><b>Poison-pill corrupted upload:</b> A malformed file crashes FFmpeg; if the scheduler keeps retrying it forever, it knocks out the whole worker fleet. <i>Fix:</i> cap retries per chunk (e.g., max 3) and quarantine bad jobs in a dead-letter queue.</li>
+</ol>
 
+<details class="faq">
+<summary>Optional deep dive: 10× failure-mode matrix (blast radius, detection metrics, concrete mitigations)</summary>
+<div class="ans">
 <table>
   <thead>
     <tr>
@@ -824,14 +878,20 @@ user -> vs "other videos (long tail)"
     </tr>
   </tbody>
 </table>
+</div>
+</details>
 
-<h4>Walkthrough: surviving two classic production incidents</h4>
+<details class="faq">
+<summary>Optional deep dive: walkthrough of two classic production incidents</summary>
+<div class="ans">
 <ul>
   <li><b>Incident A — The 10-million-view viral launch:</b> A major artist drops a music video and posts the link to 100M followers. Within 5 seconds, 400 CDN PoPs worldwide miss on <code>seg_0001.m4s</code> simultaneously, and 200,000 clients hit <code>GET /v1/videos/{id}/playback</code>. Without protection, 400 PoPs × hundreds of concurrent misses hammer your origin storage, while 200k QPS melts one Redis shard. With <b>L1 in-process API caching (5 s TTL)</b>, API servers absorb the metadata storm with zero Redis saturation. With <b>edge request coalescing + origin shield</b>, all 200,000 viewers collapse down to ~1–3 origin fetches per segment—origin CPU barely moves.</li>
   <li><b>Incident B — The poison-pill upload:</b> A user uploads a fuzzed MP4 whose malformed metadata atom triggers a memory leak in FFmpeg, OOM-killing the worker container. Because the worker dies without returning a clean error, a naive scheduler classifies it as a “worker crash” (recoverable) and re-dispatches the same chunk to Worker 2, Worker 3, … until the whole fleet is down. Tracking <b>per-task attempt counters</b> in the Resource Manager turns the 3rd crash into a <b>non-recoverable quarantine</b>—cancelling the video's DAG, alerting security/engineering via the DLQ, and keeping the rest of the fleet healthy.</li>
 </ul>
+</div>
+</details>
 
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Before we wrap up, I'd flag two bottlenecks that break first at 10× scale: a viral video cold-start causing an origin stampede and Redis hot-key meltdown—which we solve with origin shielding, request coalescing, and a 5-second L1 API cache—and poison-pill uploads crash-looping encoders, which we isolate with strict per-task retry caps, sandboxed workers, and a dead-letter queue.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“Before we wrap up, I'd flag two bottlenecks that break first at 10× scale: a viral video cold-start causing an origin stampede and Redis hot-key meltdown—which we solve with origin shielding, request coalescing, and a 5-second L1 API cache—and poison-pill uploads crash-looping encoders, which we isolate with strict per-task retry caps, sandboxed workers, and a dead-letter queue.”</div>
 
 @topic ch14-whatif | must | What if the interviewer said otherwise? | whatif | nav=What if…?
 <p>Every “yes” or “no” in Step 1 steered us toward a specific architecture. Interviewers love flipping one assumption mid-way through to test whether you understand the trade-offs. Here are the six biggest forks.</p>
@@ -910,7 +970,7 @@ user -> vs "other videos (long tail)"
 <p>Because API servers are <b>stateless</b>, scaling the API tier horizontally is straightforward: add instances behind Layer-7 load balancers across multiple availability zones and autoscale on CPU, request latency, and active connection count. Keep long-lived upload notification channels (WebSockets/SSE) decoupled in a lightweight notification gateway so they never starve REST worker pools.</p>
 
 <h4>2. Scale the database</h4>
-<p>Video metadata is overwhelmingly read-heavy (50:1 to 1,000:1 reads to writes), so combine three layers: (1) a <b>distributed metadata cache</b> (Redis/Memcached) absorbing 95%+ of read traffic, (2) <b>read replicas</b> serving cache misses and analytics queries, and (3) <b>horizontal sharding</b> (e.g., MySQL with Vitess). Shard <code>videos</code> and <code>video_renditions</code> by <code>video_id</code> so playback lookups hit a single shard, and keep a separate <code>channel_videos</code> table sharded by <code>channel_id</code> for channel feeds. For read-after-write consistency when a creator edits a title, pin that creator's reads to the primary (or pass a replication-LSN token) for a few seconds so they never see their own edit vanish.</p>
+<p>Video metadata is overwhelmingly read-heavy (50:1 to 1,000:1 reads to writes), so combine three layers: (1) a <b>distributed metadata cache</b> (Redis/Memcached) absorbing 95%+ of read traffic, (2) <b>read replicas</b> serving cache misses, and (3) <b>horizontal sharding</b> (e.g., MySQL with Vitess). Shard <code>videos</code> and <code>video_renditions</code> by <code>video_id</code> so playback lookups hit a single shard, and keep a separate <code>channel_videos</code> table sharded by <code>channel_id</code> for channel pages. When a creator edits their own title, route their immediate follow-up reads to the primary for a few seconds so they always see their change right away.</p>
 
 <h4>3. Live streaming</h4>
 <p>Live streaming shares the same three high-level phases as on-demand video—uploading (ingest), encoding, and streaming—but differs in three critical ways:</p>
@@ -928,7 +988,7 @@ user -> vs "other videos (long tail)"
   <li><b>User flagging &amp; DMCA takedowns after publication:</b> a moderation queue + takedown API atomically flips <code>visibility = REMOVED</code> in the Metadata DB, invalidates the Metadata cache, stops API servers from signing new playback manifests, and issues an asynchronous <b>CDN purge API</b> call (paired with short-lived signed manifest URLs) so edge PoPs stop serving segments within seconds.</li>
 </ul>
 
-<div class="callout say"><span class="ctitle">🎙 The 30-second summary</span>“Two paths: streaming goes straight from the nearest CDN edge using shared CMAF chunks with HLS/MPEG-DASH manifests; everything else goes through stateless API servers backed by a sharded, cached Metadata DB. Uploads split in parallel: metadata to the API tier (Flow b), raw GOP-aligned chunks via pre-signed URLs to regional CDN upload centers and original blob storage (Flow a). A DAG-based transcoding pipeline—preprocessor, DAG scheduler, priority resource manager, specialised workers, message queues between stages—produces multi-resolution renditions with fast 360p/720p time-to-publish. To control the $150k/day CDN bill, we route only popular videos through the CDN, gate expensive AV1 encodes on view velocity, and protect the origin against viral stampedes with origin shielding and L1 metadata caching.”</div>
+<div class="callout say"><span class="ctitle">The 30-second summary</span>“Two paths: streaming goes straight from the nearest CDN edge using shared CMAF chunks with HLS/MPEG-DASH manifests; everything else goes through stateless API servers backed by a sharded, cached Metadata DB. Uploads split in parallel: metadata to the API tier (Flow b), raw GOP-aligned chunks via pre-signed URLs to regional CDN upload centers and original blob storage (Flow a). A DAG-based transcoding pipeline—preprocessor, DAG scheduler, priority resource manager, specialised workers, message queues between stages—produces multi-resolution renditions with fast 360p/720p time-to-publish. To control the $150k/day CDN bill, we route only popular videos through the CDN, gate expensive AV1 encodes on view velocity, and protect the origin against viral stampedes with origin shielding and L1 metadata caching.”</div>
 
 @compare Streaming protocols at a glance
 Protocol | Transport &amp; format | Typical latency | Browser / device reach | Reach for it when

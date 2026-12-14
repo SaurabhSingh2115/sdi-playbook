@@ -49,7 +49,7 @@ b -> web "1, 2, 3 …" bad
 </table>
 <p>Three things to take from this table before any design work. The IDs are plain numbers of 19 digits that fit in 64 bits. The column is in ascending order, and ascending order is also chronological order. And the time was <i>inside</i> the ID all along: no lookup, no second column. (The decoding uses Twitter's layout and epoch, both explained below. You can repeat it with the widget in the timestamp topic.)</p>
 
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“On a single database I'd use auto-increment and stop there. With many writers the question becomes how much coordination each ID costs. I'll go through the options from most coordination to least and pick the one that gives 64-bit, time-sortable IDs.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“On a single database I'd use auto-increment and stop there. With many writers the question becomes how much coordination each ID costs. I'll go through the options from most coordination to least and pick the one that gives 64-bit, time-sortable IDs.”</div>
 
 @topic ch07-scope | must | Step 1: scope it with the interviewer | scope | nav=Scope
 <p>“Unique ID” leaves a lot open: unique across what, how big, in what order, how many? The book's candidate asks five questions. Each answer closes a door. The dashed notes mark those doors, and <a href="#/ch/ch07/ch07-whatif">What if the interviewer said otherwise?</a> reopens every one of them.</p>
@@ -142,7 +142,7 @@ group m1 m2 web dashed
 - IDs do not go up with time across servers.
 - Adding or removing a server means renumbering under a write freeze.
 </proscons>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Stepping by k avoids collisions by hard-coding the number of servers into the ID sequence. I get unique 64-bit numbers, but not time order, and changing k is a migration. Fine for a fixed pair of databases. Wrong for this problem.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“Stepping by k avoids collisions by hard-coding the number of servers into the ID sequence. I get unique 64-bit numbers, but not time order, and changing k is a migration. Fine for a fixed pair of databases. Wrong for this problem.”</div>
 
 @topic ch07-uuid | must | Option 2: UUID | nav=UUID
 <div class="callout tip"><span class="ctitle">In one sentence</span>A UUID is a 128-bit number that any machine can make up on the spot; the space is so large that two machines choosing at random will, for all practical purposes, never pick the same one.</div>
@@ -190,7 +190,7 @@ group w1 g1 w2 g2 w3 g3 w4 g4 dashed
 {{errata:ch07-e-uuid7}}
 
 <div class="callout"><span class="ctitle">Real world</span>Flickr turned GUIDs down for the same two reasons the book gives: they “are big, and they index badly in MySQL”. On the other side of the ledger, PostgreSQL 18 added a built-in <code>uuidv7()</code> function.</div>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“UUIDs buy zero coordination by spending bits: 122 random ones. If you let me have 128 bits I'd take UUIDv7 and we would be done early. You said 64, so randomness is off the table and I have to put structure into the ID.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“UUIDs buy zero coordination by spending bits: 122 random ones. If you let me have 128 bits I'd take UUIDv7 and we would be done early. You said 64, so randomness is off the table and I have to put structure into the ID.”</div>
 
 @topic ch07-ticket | must | Option 3: ticket server | nav=Ticket server
 <div class="callout tip"><span class="ctitle">In one sentence</span>One database server owns an <code>auto_increment</code> counter, and every application server asks it for the next number.</div>
@@ -232,7 +232,7 @@ SELECT LAST_INSERT_ID();</code></pre>
 </ul>
 
 <div class="callout"><span class="ctitle">Real world</span>Flickr had run ticket servers since January 2006 and called them an example of doing the “dumbest possible thing that will work”. Twitter looked at Flickr-style ticket servers for tweet IDs in 2010 and passed, because they “didn't give us the ordering guarantees we needed”.</div>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“A ticket server is the smallest thing that works: unique numeric IDs from one counter. I'd run two, odd and even, so it isn't a single point of failure, and accept that the IDs are then unique but not time-ordered. That last part is what disqualifies it here.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“A ticket server is the smallest thing that works: unique numeric IDs from one counter. I'd run two, odd and even, so it isn't a single point of failure, and accept that the IDs are then unique but not time-ordered. That last part is what disqualifies it here.”</div>
 
 @topic ch07-snowflake | must | Option 4: Twitter Snowflake, or how to split 64 bits | nav=Snowflake
 <p>None of the three options meets all five requirements. Stepping by <i>k</i> and ticket servers give up time order (or keep it only with a single point of failure), and UUIDs are twice too wide. The book's answer is the scheme Twitter built in 2010 for tweet IDs, called Snowflake.</p>
@@ -293,7 +293,7 @@ SELECT LAST_INSERT_ID();</code></pre>
 </table>
 
 <div class="callout"><span class="ctitle">Real world</span>The recipe has been copied widely. X (Twitter) still documents its IDs as Snowflake IDs made of a timestamp, a worker number and a sequence number. Discord uses the same layout with its own epoch, the first second of 2015. Instagram built a variant inside PostgreSQL with a 13-bit shard ID in the middle.</div>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“I'll split the 64 bits: 41 for milliseconds since a custom epoch, 10 for which generator, 12 for a per-millisecond counter. Time in the top bits makes IDs sort by time, the generator bits make them unique without any talking, and the counter gives each generator 4,096 IDs per millisecond.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“I'll split the 64 bits: 41 for milliseconds since a custom epoch, 10 for which generator, 12 for a per-millisecond counter. Time in the top bits makes IDs sort by time, the generator bits make them unique without any talking, and the counter gives each generator 4,096 IDs per millisecond.”</div>
 
 @topic ch07-deep | must | Step 3: who fills in which bits, and when | nav=Who sets which bits
 <p>The deep dive starts by relisting the layout (the book's Figure 7-6 repeats Figure 7-5). The useful way to look at it the second time: two of the fields are decided once, when a generator starts, and two are decided again for every ID.</p>
@@ -348,7 +348,7 @@ note New generator: serve IDs as machine 12
     return (now - EPOCH) &lt;&lt; 22 | datacenter_id &lt;&lt; 17 | machine_id &lt;&lt; 12 | seq</code></pre>
 <p>No disk, no network, no other server: a clock read and a few bit operations. That is why a generator can run as a small service of its own (Twitter's was a Thrift service) or as a library inside every application process.</p>
 
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Machine IDs are handed out once, at startup, through a registry, so two generators can never share one. After that every generator is on its own: read the clock, bump or reset the sequence, shift, OR, return. The only shared state is a lock inside one process.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“Machine IDs are handed out once, at startup, through a registry, so two generators can never share one. After that every generator is on its own: read the clock, bump or reset the sequence, shift, OR, return. The only shared state is a lock inside one process.”</div>
 
 @topic ch07-timestamp | must | The timestamp: 41 bits that make IDs sortable | nav=Timestamp (41 bits)
 <div class="callout tip"><span class="ctitle">In one sentence</span>The top 41 bits count milliseconds since a custom epoch. That is what makes a larger ID a later ID, and it gives the scheme an expiry date about 69.7 years after that epoch.</div>
@@ -392,7 +392,7 @@ u -> t "convert milliseconds to UTC time" loff=116,0
 <p>The largest value 41 bits can hold is 2<sup>41</sup> − 1 = 2,199,023,255,551 milliseconds. Divide by 1,000 (seconds), by 3,600 (hours), by 24 (days) and by 365 (years) and you get about <b>69.7 years</b>; the book rounds down to 69. With Twitter's epoch the field overflows on 10 July 2080.</p>
 <p>This is why the epoch is a custom one. Had the count started at the Unix epoch of 1970, forty years would have been spent before the first ID was made, and 41 bits would run out in September 2039. An epoch close to launch day pushes the overflow as far away as it will go. After 69 years, says the book, you need a new epoch or some other technique to migrate IDs. (What such a migration involves is one of the follow-up cards.)</p>
 
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Forty-one bits of milliseconds last about 69.7 years from whatever epoch I pick, so I pick one close to launch. Time in the top bits gives rough time order for free, and I can turn any ID back into its creation time with a shift and an add.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“Forty-one bits of milliseconds last about 69.7 years from whatever epoch I pick, so I pick one close to launch. Time in the top bits gives rough time order for free, and I can turn any ID back into its creation time with a shift and an add.”</div>
 
 @topic ch07-sequence | must | The sequence number: 12 bits for the busy millisecond | nav=Sequence (12 bits)
 <div class="callout tip"><span class="ctitle">In one sentence</span>The last 12 bits are a counter that separates IDs made by the same machine in the same millisecond; it restarts at 0 every millisecond and allows 4,096 IDs before the generator has to wait.</div>
@@ -426,7 +426,7 @@ u -> t "convert milliseconds to UTC time" loff=116,0
 <p>On paper, far more than enough. A real generator is limited by how fast its callers can reach it long before the sequence field becomes the limit: Twitter's own stated requirement was a minimum of 10k IDs per second per process. One machine covers this chapter's requirement. You run several for availability, not for capacity.</p>
 
 <div class="callout warn"><span class="ctitle">Watch out: the low bits are not random</span>At ordinary traffic most milliseconds see at most one ID per machine, so the sequence is almost always 0 and most IDs end in twelve zero bits. Two of the five IDs in Figure 7-1 are exact multiples of 4,096. If you choose a shard with <code>id % 16</code>, or any other power of two, nearly everything lands in shard 0. Hash the ID first, or shard on something else.</div>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Twelve sequence bits give each generator 4,096 IDs per millisecond, about four million per second. If a burst exceeds that, the generator waits for the next millisecond instead of wrapping. We need 10,000 per second in total, so capacity is not the constraint. Clocks and machine IDs are.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“Twelve sequence bits give each generator 4,096 IDs per millisecond, about four million per second. If a burst exceeds that, the generator waits for the next millisecond instead of wrapping. We need 10,000 per second in total, so capacity is not the constraint. Clocks and machine IDs are.”</div>
 
 @topic ch07-clock | good | When the clock lies: the failure mode that matters | nav=When the clock lies
 <p>The book leaves clocks to a single bullet in the wrap-up. They deserve a card of their own, because “what if the clock goes backwards?” is usually the first follow-up question about this design.</p>
@@ -460,7 +460,7 @@ u -> t "convert milliseconds to UTC time" loff=116,0
 </ol>
 <p>One tool does not solve this on its own: the operating system's <i>monotonic</i> clock never goes backwards, but it counts from an arbitrary starting point (on Linux, from boot), so it cannot be the timestamp. A generator can read the wall clock once at startup and advance by the monotonic clock from then on. Steps no longer touch it while it runs, and the restart safeguard covers the rest.</p>
 
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Skew between machines only blurs the ordering; the machine bits keep IDs unique. The dangerous case is one machine's clock stepping backwards. My generator tracks the last timestamp it used and refuses to go below it, the time service is set to slew, and after a restart the generator waits until the clock has passed a persisted high-water mark.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“Skew between machines only blurs the ordering; the machine bits keep IDs unique. The dangerous case is one machine's clock stepping backwards. My generator tracks the last timestamp it used and refuses to go below it, the time service is set to slew, and after a restart the generator waits until the clock has passed a persisted high-water mark.”</div>
 
 @topic ch07-whatif | must | What if the interviewer said otherwise? | whatif | nav=What if…?
 <p>The scoping dialogue closed five doors, and the design quietly assumed a sixth thing that nobody asked about. Interviewers like to reopen them (“and if it didn't have to fit in 64 bits?”), so here is each branch replayed with the other answer.</p>
@@ -603,7 +603,7 @@ g3 --> ntp "clock sync"
 group "Data center 1" g1 g2 g3
 </diagram>
 
-<div class="callout say"><span class="ctitle">🎙 The 30-second summary</span>“Requirements: unique, numeric, 64-bit, time-sortable, 10,000 per second. Auto-increment needs a single database; stepping by k and ticket servers lose time order or add a central dependency; UUIDs are 128 bits. So Snowflake: 41 bits of milliseconds since a custom epoch, 10 bits of generator ID claimed from a registry at startup, 12 bits of per-millisecond sequence. That is about 69.7 years, 1,024 generators and 4,096 IDs per millisecond each. IDs are roughly time-ordered, not strictly. A generator refuses to go backwards in time, the time service slews, and I run several generators per data center because they share nothing.”</div>
+<div class="callout say"><span class="ctitle">The 30-second summary</span>“Requirements: unique, numeric, 64-bit, time-sortable, 10,000 per second. Auto-increment needs a single database; stepping by k and ticket servers lose time order or add a central dependency; UUIDs are 128 bits. So Snowflake: 41 bits of milliseconds since a custom epoch, 10 bits of generator ID claimed from a registry at startup, 12 bits of per-millisecond sequence. That is about 69.7 years, 1,024 generators and 4,096 IDs per millisecond each. IDs are roughly time-ordered, not strictly. A generator refuses to go backwards in time, the time service slews, and I run several generators per data center because they share nothing.”</div>
 
 @compare The four approaches at a glance (plus one the book predates)
 Approach | Coordination needed | Size and format | Ordered by time? | Biggest weakness | Reach for it when

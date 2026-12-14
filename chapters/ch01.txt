@@ -74,7 +74,7 @@ Web server --> User: 4. HTML page (or JSON)
 
 <h4>What's wrong with one box</h4>
 <p>On day one, nothing. But two problems are already baked in. The server is a <b>single point of failure</b>: when it stops, everything stops. And the web app and the database <b>compete for the same CPU, memory and disk</b>, so you can't give one of them more room without squeezing the other. The next step deals with the second problem; the load balancer and replication deal with the first.</p>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“I'll start with the simplest thing that could work, a single server, and walk the request through it: DNS lookup, HTTP request, response. Then I'll scale it step by step, and each step will be a response to a specific bottleneck or failure.” Interviewers like this because every box you add afterwards comes with a reason.</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“I'll start with the simplest thing that could work, a single server, and walk the request through it: DNS lookup, HTTP request, response. Then I'll scale it step by step, and each step will be a response to a specific bottleneck or failure.” Interviewers like this because every box you add afterwards comes with a reason.</div>
 
 @topic ch01-db | must | Give the database its own server: SQL or NoSQL? | nav=Database tier
 <div class="callout tip"><span class="ctitle">In one sentence</span>Put the database on its own machine so the web tier and the data tier can grow independently, and default to a relational database unless your data or your scale gives you a concrete reason not to.</div>
@@ -124,7 +124,7 @@ database -> web "return data" shift=-11
   <li>you need to store a <b>massive amount</b> of data.</li>
 </ul>
 <div class="callout"><span class="ctitle">The lines have blurred since the book was written</span>“NoSQL can't do joins or transactions” is not a safe one-liner any more. DynamoDB and MongoDB both offer ACID transactions, MongoDB's <code>$lookup</code> stage is a left outer join, and graph databases exist precisely to follow relationships. Going the other way, PostgreSQL stores and indexes JSON documents. Choose by <i>access pattern</i> (how you will read and write the data) and by the consistency you need, not by the label on the box.</div>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“The data here is relational (users, orders, payments) and I want transactions and ad-hoc queries, so I'll start with a relational database. If we later have a part of the system with a simple key-based access pattern and huge volume, such as sessions or an activity feed, I'd move that part to a NoSQL store.” The book's own final design does exactly this.</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“The data here is relational (users, orders, payments) and I want transactions and ad-hoc queries, so I'll start with a relational database. If we later have a part of the system with a simple key-based access pattern and huge volume, such as sessions or an activity feed, I'd move that part to a NoSQL store.” The book's own final design does exactly this.</div>
 
 @topic ch01-scaling | must | Vertical vs horizontal scaling | nav=Scale up vs out
 <div class="callout tip"><span class="ctitle">In one sentence</span>Scaling up (vertical) means a more powerful machine; scaling out (horizontal) means more machines sharing the work.</div>
@@ -148,7 +148,7 @@ database -> web "return data" shift=-11
 </ul>
 <p>A load balancer is the technique that addresses both, and it's the next step.</p>
 <p>This either/or shows up twice in the chapter. Here it is about web servers. It returns at the end for the database, where “scale out” turns into sharding and is much more painful, so the answer there is less one-sided (see <a href="#/ch/ch01/ch01-dbscale">Scaling the database</a>).</p>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Scaling up is the cheapest thing in engineering time, so I'd do it first while traffic is low. It has a hard ceiling and it leaves a single point of failure, so for the web tier I'll go horizontal early: that's cheap once the servers hold no state.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“Scaling up is the cheapest thing in engineering time, so I'd do it first while traffic is low. It has a hard ceiling and it leaves a single point of failure, so for the web tier I'll go horizontal early: that's cheap once the servers hold no state.”</div>
 
 @topic ch01-lb | must | Load balancer: one public door, many servers behind it | nav=Load balancer
 <div class="callout tip"><span class="ctitle">In one sentence</span>A load balancer spreads incoming traffic evenly across a set of web servers, so one server can fail, or ten can be added, without users noticing.</div>
@@ -184,7 +184,7 @@ label lw "Web servers\n~on a private network" @4.7,2.9
 <b>How does it know a server is offline?</b> Health checks: the load balancer keeps probing each server and only routes to the ones that answer. <b>How does it pick a server?</b> Round robin and “least loaded” are the common defaults; the choice rarely matters as long as servers are interchangeable. <b>Isn't the load balancer itself now the single point of failure?</b> Yes, unless you run more than one. Cloud load balancers do this for you (AWS places a load balancer node in every availability zone you enable), and self-hosted setups run a pair: Stack Overflow's 2013 hardware list has two HAProxy load balancers for exactly this reason.</div>
 
 <p>The web tier now looks good. The data tier doesn't: there is still exactly one database, with no failover and no redundancy. Database replication is the common technique for that.</p>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Clients hit the load balancer's public IP; the web servers sit behind it on private addresses. That gives me failover and horizontal scaling for the web tier. The load balancer itself runs as a redundant pair, and it health-checks the servers so a dead one drops out of rotation automatically.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“Clients hit the load balancer's public IP; the web servers sit behind it on private addresses. That gives me failover and horizontal scaling for the web tier. The load balancer itself runs as a redundant pair, and it health-checks the servers so a dead one drops out of rotation automatically.”</div>
 
 @topic ch01-replication | must | Database replication: one primary, many replicas | nav=DB replication
 <div class="callout tip"><span class="ctitle">In one sentence</span>One database (the primary) takes every write and streams its changes to copies (replicas), which serve reads and stand ready to take over if the primary dies.</div>
@@ -266,7 +266,7 @@ label ld "Data tier" @3.5,4.1
   <li>A web server routes any data-modifying operation (write, update, delete) to the primary database.</li>
 </ol>
 <p>The web and data tiers are now in decent shape. Next up is load and response time, which improve by adding a cache layer and by moving static content (JavaScript, CSS, image and video files) to a content delivery network.</p>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Writes go to one primary; reads fan out over replicas, which also give me a hot standby. Replication is asynchronous, so I'll name two consequences up front: replicas can serve slightly stale data, and a failover can lose the last few writes unless I pay for synchronous replication.” Naming the lag before the interviewer does is what makes this a senior answer.</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“Writes go to one primary; reads fan out over replicas, which also give me a hot standby. Replication is asynchronous, so I'll name two consequences up front: replicas can serve slightly stale data, and a failover can lose the last few writes unless I pay for synchronous replication.” Naming the lag before the interviewer does is what makes this a senior answer.</div>
 
 @topic ch01-cache | must | Cache tier: keep the answers you just worked out | nav=Cache tier
 <div class="callout tip"><span class="ctitle">In one sentence</span>A cache is a temporary store, held in memory, for the results of expensive or frequently repeated lookups, so the next request for the same thing never reaches the database.</div>
@@ -317,7 +317,7 @@ c <-> d "on a miss, the cache loads it"
 <p>Vendors use these names loosely (the ElastiCache guide, for instance, calls it write-through when your <i>application</i> updates the cache on every database write). The question that cuts through the naming is always the same: <b>who talks to the database, the application or the cache?</b></p>
 
 <div class="callout"><span class="ctitle">Real world</span>Facebook's memcache paper, which the book cites, describes exactly cache-aside; its phrase is “demand-filled look-aside cache”. On a write, the web server updates the database and then <i>deletes</i> the key from the cache. That is deliberate: deletes are idempotent, so a repeated or reordered delete does no harm, whereas two racing “set” calls can leave the older value in the cache.</div>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“I'll use cache-aside: read from the cache, fall back to the database on a miss, and populate the cache with a TTL. On writes I update the database and delete the key. The cache is an optimisation, so if it is down the site gets slower, not broken.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“I'll use cache-aside: read from the cache, fall back to the database on a miss, and populate the cache with a TTL. On writes I update the database and delete the key. The cache is an optimisation, so if it is down the site gets slower, not broken.”</div>
 
 @topic ch01-cache-ops | must | Five things to get right when you use a cache | nav=Cache considerations
 <p>A cache is easy to add and easy to get subtly wrong. The book lists five considerations; each one is a question an interviewer can ask the moment you draw the cache box.</p>
@@ -369,7 +369,7 @@ rt -- app
 <div class="callout"><span class="ctitle">Beyond the book: the two classic cache accidents</span>
 <b>Stampede.</b> A hot key expires, a few hundred requests miss at the same instant, and all of them run the same expensive query. Facebook's fix was a <i>lease</i>: the first client to miss gets a token that entitles it to refill the key, and the others are told to wait briefly and retry. On a set of stampede-prone keys this cut the peak database query rate from 17,000 to 1,300 per second. Cheaper versions of the same idea: let one request rebuild while the rest wait, and add random jitter to TTLs so keys cached together don't expire together.
 <b>Cold cache.</b> A cache node dies and its share of the reads lands on the database. Facebook keeps a small spare pool (they call it Gutter, about 1% of the memcached servers in a cluster) that takes over for failed servers.</div>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“For the cache I'll state five things: what goes in it (read-heavy, rarely changing data), the TTL, how writes invalidate it, how it fails (several nodes, spare memory), and the eviction policy, LRU unless there's a reason.” Five short sentences, and the cache box is no longer a hand-wave.</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“For the cache I'll state five things: what goes in it (read-heavy, rarely changing data), the TTL, how writes invalidate it, how it fails (several nodes, spare memory), and the eviction policy, LRU unless there's a reason.” Five short sentences, and the cache box is no longer a hand-wave.</div>
 
 @topic ch01-cdn | must | Content delivery network (CDN) | nav=CDN
 <div class="callout tip"><span class="ctitle">In one sentence</span>A CDN is a network of geographically dispersed servers that cache your static content (images, videos, CSS, JavaScript files) and deliver it from a location close to each user.</div>
@@ -452,7 +452,7 @@ label ld "Data tier" @-0.1,4.1
   <li>Static assets (JS, CSS, images and so on) are no longer served by the web servers. They are fetched from the CDN for better performance.</li>
   <li>The database load is lightened by caching data.</li>
 </ol>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Static assets go to a CDN: the first request for a file pulls it from the origin, later ones are served from the edge until <code>Cache-Control</code> says it's stale. I'll version file names so a deploy never needs an invalidation, and the site should still work, more slowly, if the CDN is down.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“Static assets go to a CDN: the first request for a file pulls it from the origin, later ones are served from the edge until <code>Cache-Control</code> says it's stale. I'll version file names so a deploy never needs an invalidation, and the site should still work, more slowly, if the CDN is down.”</div>
 
 @topic ch01-stateless | must | Stateless web tier | nav=Stateless web tier
 <div class="callout tip"><span class="ctitle">In one sentence</span>Move session state out of the web servers into a shared data store, so any server can handle any request; that is what makes it safe to add and remove web servers automatically.</div>
@@ -524,7 +524,7 @@ group r1 p r2
 <b>“Persistent”?</b> The book says persistent storage and then lists Memcached, which keeps everything in memory. The property that matters is <i>shared</i>: every web server can reach it. How durable it needs to be depends on whether logging everybody out after a store failure is acceptable for your product.
 <b>The profile image.</b> Figure 1-12 also keeps User A's profile image on Server 1. The book only moves the session data, but uploaded files have the same problem: they belong in shared object storage (the S3-style origin from the CDN section), not on a web server's local disk.</div>
 <p>The site keeps growing and now attracts a significant number of users internationally. To improve availability and give a better experience across wider geographical areas, the next step is more than one data center.</p>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“The web servers keep no session state; it lives in a shared store keyed by session ID. Any server can take any request, so the load balancer needs no stickiness, a dead server costs nobody their login, and I can auto-scale on CPU or request rate.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“The web servers keep no session state; it lives in a shared store keyed by session ID. Any server can take any request, so the load balancer needs no stickiness, a dead server costs nobody their login, and I can auto-scale on CPU or request rate.”</div>
 
 @topic ch01-dc | must | Multiple data centers | nav=Data centers
 <div class="callout tip"><span class="ctitle">In one sentence</span>Run the full stack in two (or more) data centers, send each user to the closest one, and send everybody to the survivor when one goes dark.</div>
@@ -607,7 +607,7 @@ group lb2 w2 d2 c2 n2 dim
 <b>The data may be behind.</b> Replication between data centers is asynchronous, so the surviving site can be missing the last writes of the failed one: the same problem as promoting a lagging replica, at continental scale.
 Netflix's 2013 post describes how they handled it: data replicated asynchronously in both directions between regions, caches replicated as well, and regular drills that take a whole region out of service.</div>
 <p>To scale further, the components of the system have to be decoupled so they can be scaled independently. A message queue is a key strategy that many real-world distributed systems use for exactly that.</p>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Two data centers, each with a full stack and its own load balancer. GeoDNS sends users to the nearer one, and health checks pull a failed site out of DNS. The hard part is the data: I replicate across sites asynchronously, so I accept that a failover can lose or delay the last few writes, and I size each site to carry the full load.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“Two data centers, each with a full stack and its own load balancer. GeoDNS sends users to the nearer one, and health checks pull a failed site out of DNS. The hard part is the data: I replicate across sites asynchronously, so I accept that a failover can lose or delay the last few writes, and I size each site to carry the full load.”</div>
 
 @topic ch01-mq | must | Message queue: decouple with a buffer | nav=Message queue
 <div class="callout tip"><span class="ctitle">In one sentence</span>A message queue is a buffer between services: producers drop messages in, consumers pick them up when they can, and neither side has to be up, or fast, at the same moment as the other.</div>
@@ -653,7 +653,7 @@ q -> w "consume"
 <div class="callout"><span class="ctitle">Beyond the book: two things a queue changes for your code</span>
 <b>The user no longer gets the result in the response.</b> The web server answers “accepted”, and the client learns about completion later (by polling, or through a notification).
 <b>Messages can arrive twice.</b> Most queues promise at-least-once delivery (that's the wording for Amazon SQS standard queues), because a worker can crash after doing the work and before acknowledging it. So make the consumer idempotent: processing the same job twice must be harmless.</div>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Anything slow that the user doesn't need in the response goes onto a queue. The web tier stays fast, the workers scale on queue depth, and if the workers are down the jobs wait instead of failing. The consumers are idempotent because delivery is at-least-once.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“Anything slow that the user doesn't need in the response goes onto a queue. The web tier stays fast, the workers scale on queue depth, and if the workers are down the jobs wait instead of failing. The consumers are idempotent because delivery is at-least-once.”</div>
 
 @topic ch01-ops | good | Logging, metrics, automation | nav=Logs, metrics, automation
 <div class="callout tip"><span class="ctitle">In one sentence</span>On a few servers these tools are a nice-to-have; once the site serves a large business, you can't run it without seeing what it is doing (logs, metrics) or change it safely by hand (automation).</div>
@@ -709,7 +709,7 @@ group "DC1" web q dbs ca w all
   <li><b>Logging, monitoring, metrics and automation</b> tools are included.</li>
 </ol>
 <p>As the data grows every day, the database gets more and more overloaded. It is time to scale the data tier.</p>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“I'd aggregate logs centrally, collect metrics at three levels (host, tier, business) and alert on what users feel: error rate and latency. Builds, tests and deploys are automated, so the same change reaches every server and every data center the same way.” One or two sentences is enough; interviewers mostly check that you remembered operations exist.</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“I'd aggregate logs centrally, collect metrics at three levels (host, tier, business) and alert on what users feel: error rate and latency. Builds, tests and deploys are automated, so the same change reaches every server and every data center the same way.” One or two sentences is enough; interviewers mostly check that you remembered operations exist.</div>
 
 @topic ch01-dbscale | must | Scaling the database: up, or out? | nav=DB: up or out
 <div class="callout tip"><span class="ctitle">In one sentence</span>The database faces the same choice the web tier did, a bigger machine or more machines, but scaling out is far more painful for data, so you squeeze the single machine for much longer.</div>
@@ -751,7 +751,7 @@ group "Horizontal scaling\n(add more servers)" h1 h2 h3 h4 h5 h6 h7 h8 more
 {{errata:ch01-e-sharding}}
 
 <div class="callout"><span class="ctitle">Beyond the book: sharding is the last rung of the ladder, not the first</span>The usual order of moves when a database struggles: (1) fix slow queries and missing indexes; (2) cache; (3) add read replicas, if the pressure is reads; (4) buy a bigger machine; (5) move whole features or tables to a database of their own (GitHub's incident report calls this functional sharding, and the book's final figure does it by moving non-relational features to NoSQL); (6) only then split one table across servers. Each rung is cheaper than the next, and the last one is the hardest to climb back down.</div>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“For the database I'd scale up and add read replicas and caching first; a single primary handles more than people expect. I'd shard only when writes or data volume outgrow one machine, because sharding costs me joins, cross-shard transactions and easy operations.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“For the database I'd scale up and add read replicas and caching first; a single primary handles more than people expect. I'd shard only when writes or data volume outgrow one machine, because sharding costs me joins, cross-shard transactions and easy operations.”</div>
 
 @topic ch01-sharding | must | Sharding: one database becomes many | nav=Sharding
 <div class="callout tip"><span class="ctitle">In one sentence</span>Sharding separates a large database into smaller, more easily managed parts called shards: every shard has the same schema, each holds different rows, and a sharding key decides which shard a row lives in.</div>
@@ -829,7 +829,7 @@ group "DC1" web q dbg ca w all
   <li>The databases are sharded to support rapidly increasing data traffic.</li>
   <li>Some of the non-relational functionality is moved to a NoSQL data store to reduce the database load. (The book points to a High Scalability article on what NoSQL is actually used for.)</li>
 </ol>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“I'll shard by <code>user_id</code>, because nearly every query is for one user's data, so it routes to a single shard. I know what I'm signing up for: resharding as data grows, which I'd soften with consistent hashing or logical shards; hot keys, which may need a shard of their own; and no cross-shard joins, so I denormalize.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“I'll shard by <code>user_id</code>, because nearly every query is for one user's data, so it routes to a single shard. I know what I'm signing up for: resharding as data grows, which I'd soften with consistent hashing or logical shards; hot keys, which may need a shard of their own; and no cross-shard joins, so I denormalize.”</div>
 
 @topic ch01-whatif | must | What if the interviewer said otherwise? | whatif | nav=What if…?
 <p>This chapter has no candidate-and-interviewer dialogue. What it has is a string of either/or decisions, each settled in a sentence: relational, scale out, stateless, cache-aside (under the wrong name), one primary, two data centers, <code>user_id % 4</code>. A real interviewer will pick at every one of them: “why not NoSQL?”, “why not a bigger box?”. Here are those decisions replayed with the other answer. Where the cards say “the book's interviewer said”, read “the chapter decided”.</p>
@@ -949,7 +949,7 @@ group "DC1" web q dbg ca w all
   </tbody>
 </table>
 <p>The book signs off by congratulating you on getting this far. It's earned: this chapter is the vocabulary for everything after it. Every design chapter starts from Figure 1-23 without saying so, and then spends its pages on the one part that is special to that problem.</p>
-<div class="callout say"><span class="ctitle">🎙 The 30-second summary</span>“Clients resolve the domain through DNS and reach a redundant load balancer. Behind it is a stateless, auto-scaled web tier with sessions in a shared store. Reads hit a cache first (cache-aside, with TTLs) and then database replicas; writes go to the primary. Static assets come from a CDN. Slow work goes through a message queue to workers. Two data centers sit behind geoDNS with asynchronous replication between them. When one primary can no longer carry the writes, I shard by user ID. And logs, metrics and automated deploys cover all of it.”</div>
+<div class="callout say"><span class="ctitle">The 30-second summary</span>“Clients resolve the domain through DNS and reach a redundant load balancer. Behind it is a stateless, auto-scaled web tier with sessions in a shared store. Reads hit a cache first (cache-aside, with TTLs) and then database replicas; writes go to the primary. Static assets come from a CDN. Slow work goes through a message queue to workers. Two data centers sit behind geoDNS with asynchronous replication between them. When one primary can no longer carry the writes, I shard by user ID. And logs, metrics and automated deploys cover all of it.”</div>
 
 @compare The scaling building blocks at a glance
 Building block | Bottleneck it solves | What it adds or trades away | Reach for it when

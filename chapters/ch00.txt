@@ -46,7 +46,7 @@ summary: Ten minutes that make the other twenty hours work: what the book promis
   </tbody>
 </table>
 
-<div class="callout say"><span class="ctitle">🎙 The one habit that matters most</span>Say your answers out loud. A design interview is a spoken exam; reading silently and nodding is the least effective way to prepare for it.</div>
+<div class="callout say"><span class="ctitle">The one habit that matters most</span>Say your answers out loud. A design interview is a spoken exam; reading silently and nodding is the least effective way to prepare for it.</div>
 
 @topic ch00-whatif | must | Why every chapter replays the interview with different answers | nav=Roads not taken
 <div class="callout tip"><span class="ctitle">In one sentence</span>The book's interviewer always narrows the problem to one path; real interviewers pick different paths, so each chapter here has a “What if the interviewer said otherwise?” section that walks the others.</div>

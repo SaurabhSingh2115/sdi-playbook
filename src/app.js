@@ -140,12 +140,25 @@ function navActive(v) {
   if (v.name === "mock") return n === "mock" || n === "mockrun" || n === "mockresult";
   return n === v.name;
 }
+const ICO = {
+  home: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/></svg>`,
+  review: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>`,
+  mock: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2"/><path d="M9 2h6"/></svg>`,
+  cards: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 9h10M7 13h6"/></svg>`,
+  drills: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="2" width="16" height="20" rx="2"/><path d="M8 6h8M8 10h2M14 10h2M8 14h2M14 14h2M8 18h8"/></svg>`,
+  cheats: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16M4 10h16M4 15h10M4 20h8"/></svg>`,
+  whatif: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3v12"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>`,
+  errata: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22c5.5 0 10-4.5 10-10S17.5 2 12 2 2 6.5 2 12s4.5 10 10 10z"/><path d="m9 12 2 2 4-4"/></svg>`,
+  glossary: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>`,
+  search: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>`,
+};
+const ico = (k) => `<span class="ico" aria-hidden="true">${ICO[k] || ""}</span>`;
 function renderNav() {
   const T = totals();
   const item = (inner, v, label) => `<a class="navitem ${navActive(v) ? "active" : ""}" href="${hashFor(v)}"${navActive(v) ? ' aria-current="page"' : ""}${label ? ` aria-label="${esc(label)}"` : ""}>${inner}</a>`;
-  let h = `<button type="button" class="btn small navclose" data-act="closenav">✕ Close menu</button><div class="brand">${ring(T.overall)}<div><h1>System Design Interview</h1><small>Interactive study playbook · Alex Xu, 2nd ed.</small></div></div>`;
-  h += `<div style="margin:0 6px 4px">${store.mode === "local" ? `<span class="pill">● Progress saved automatically</span>` : `<span class="pill warn" title="This view blocks browser storage">● Saved in this tab only. Use Export</span>`}</div>`;
-  h += item(`<span class="ico" aria-hidden="true">🏠</span> Home &amp; progress`, {name: "home"});
+  let h = `<button type="button" class="btn small navclose" data-act="closenav">Close menu</button><div class="brand"><div><div class="b-kicker">Interactive Edition</div><h1>System Design Interview</h1><small>Alex Xu · 2nd Edition</small></div><div class="b-prog"><div class="b-progrow"><span>Progress</span><b>${Math.round(T.overall)}%</b></div>${bar(T.overall, T.overall >= 100)}</div></div>`;
+  h += `<div class="navsave">${store.mode === "local" ? `<span class="savedot"></span>Progress saved locally` : `<span class="savedot warn"></span>Tab-only storage · use Export`}</div>`;
+  h += item(`${ico("home")} Overview &amp; progress`, {name: "home"});
   let part = "";
   for (const l of LESSONS) {
     if (l.part !== part) { part = l.part; h += `<div class="navsec">${esc(part)}</div>`; }
@@ -153,20 +166,20 @@ function renderNav() {
     h += item(`${tick(d, n)}<span>${l.num ? `<span class="chn">${l.num}.</span> ` : ""}${esc(l.nav || l.title)}</span><span class="cnt">${d}/${n}</span>`, {name: "lesson", id: l.id},
       `${l.num ? "Chapter " + l.num + ": " : ""}${l.title}, ${d} of ${n} topics done`);
   }
-  h += `<div class="navsec">Test yourself</div>`;
+  h += `<div class="navsec">Practice</div>`;
   h += item(`${tick(T.mastered, QUIZ.length)}<span>Chapter quizzes</span><span class="cnt">${T.mastered}/${QUIZ.length}</span>`, {name: "quizhub"});
-  h += item(`<span class="ico" aria-hidden="true">🔁</span> Review my mistakes<span class="cnt">${T.wrong.length}</span>`, {name: "review"});
-  h += item(`<span class="ico" aria-hidden="true">⏱️</span> Mock test (25 questions)`, {name: "mock"});
-  h += item(`<span class="ico" aria-hidden="true">🎤</span> Mock-interview cards<span class="cnt">${T.got}/${ALLCARDS.length}</span>`, {name: "cards"});
-  h += item(`<span class="ico" aria-hidden="true">🧮</span> Estimation gym<span class="cnt">${T.drills}/${ALLDRILLS.length}</span>`, {name: "drills"});
+  h += item(`${ico("review")} Review mistakes<span class="cnt">${T.wrong.length}</span>`, {name: "review"});
+  h += item(`${ico("mock")} Timed mock test`, {name: "mock"});
+  h += item(`${ico("cards")} Interview follow-ups<span class="cnt">${T.got}/${ALLCARDS.length}</span>`, {name: "cards"});
+  h += item(`${ico("drills")} Estimation drills<span class="cnt">${T.drills}/${ALLDRILLS.length}</span>`, {name: "drills"});
   h += `<div class="navsec">Reference</div>`;
-  h += item(`<span class="ico" aria-hidden="true">🧠</span> Cheat sheet`, {name: "cheats"});
-  h += item(`<span class="ico" aria-hidden="true">🔀</span> Roads not taken`, {name: "whatif"});
-  h += item(`<span class="ico" aria-hidden="true">🔎</span> Errata ledger<span class="cnt">${ALLERRATA.length}</span>`, {name: "errata"});
-  h += item(`<span class="ico" aria-hidden="true">📖</span> Glossary<span class="cnt">${GLOSSARY.length}</span>`, {name: "glossary"});
-  h += item(`<span class="ico" aria-hidden="true">🔍</span> Search everything`, {name: "search", q: ""});
+  h += item(`${ico("cheats")} Cheat sheet`, {name: "cheats"});
+  h += item(`${ico("whatif")} Roads not taken`, {name: "whatif"});
+  h += item(`${ico("errata")} Errata ledger<span class="cnt">${ALLERRATA.length}</span>`, {name: "errata"});
+  h += item(`${ico("glossary")} Glossary<span class="cnt">${GLOSSARY.length}</span>`, {name: "glossary"});
+  h += item(`${ico("search")} Search`, {name: "search", q: ""});
   const cur = themeGet();
-  h += `<div class="navsec">Appearance</div><div class="themeseg" role="group" aria-label="Colour theme">${[["", "System"], ["light", "Light"], ["dark", "Dark"]].map(([v, t]) => `<button type="button" data-act="theme" data-v="${v}" aria-pressed="${cur === v}">${t}</button>`).join("")}</div>`;
+  h += `<div class="navsec">Theme</div><div class="themeseg" role="group" aria-label="Colour theme">${[["", "System"], ["light", "Light"], ["dark", "Dark"]].map(([v, t]) => `<button type="button" data-act="theme" data-v="${v}" aria-pressed="${cur === v}">${t}</button>`).join("")}</div>`;
   $("#nav").innerHTML = h;
 }
 
@@ -205,16 +218,16 @@ document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeNav()
 function checkBtn(on, id, labelOn, labelOff) { return `<button type="button" class="check ${on ? "on" : ""}" data-act="tick" data-id="${id}" aria-pressed="${on}"><span class="box" aria-hidden="true">${on ? "✓" : ""}</span><span class="lbl">${on ? labelOn : labelOff}</span></button>`; }
 function errataHtml(e, withCh) {
   const src = (e.src || []).map(([t, u]) => u ? `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(t)}</a>` : esc(t)).join(" · ");
-  return `<div class="errata" id="e-${e.id}"><div class="eh"><span aria-hidden="true">🔎</span> Errata / fact-check${withCh ? " · " + esc(chLabel(LBY[e.ch])) : ""} <span class="et">— ${e.title}</span></div><div class="eb"><div class="said"><span class="lbl">The book says</span>${e.book}</div><div class="truth"><span class="lbl">What's actually true</span>${e.truth}</div></div>${src ? `<div class="es">Checked against: ${src}</div>` : ""}</div>`;
+  return `<div class="errata" id="e-${e.id}"><div class="eh">Fact-check${withCh ? " · " + esc(chLabel(LBY[e.ch])) : ""} <span class="et">— ${e.title}</span></div><div class="eb"><div class="said"><span class="lbl">The book says</span>${e.book}</div><div class="truth"><span class="lbl">Correction</span>${e.truth}</div></div>${src ? `<div class="es">Verified against: ${src}</div>` : ""}</div>`;
 }
 function cardHtml(c, withCh) {
   const s = st.cards[c.id] || "";
-  return `<details class="mockcard ${s}" data-card="${c.id}"><summary><span><span class="who">🎤 Interviewer follow-up${withCh ? " · " + esc(chLabel(LBY[c.ch])) : ""}${c.tag ? " · " + esc(c.tag) : ""}</span>${c.q}</span><span class="flip">Think, then flip ▾</span></summary><div class="ans content"><span class="lvl">A strong, Staff-level answer</span>${c.a}<div class="rate"><span>How did your answer compare?</span><button type="button" class="btn small" data-act="rate" data-id="${c.id}" data-v="got" aria-pressed="${s === "got"}">✓ Nailed it</button><button type="button" class="btn small" data-act="rate" data-id="${c.id}" data-v="shaky" aria-pressed="${s === "shaky"}">~ Shaky, revisit</button></div></div></details>`;
+  return `<details class="mockcard ${s}" data-card="${c.id}"><summary><span><span class="who">Interviewer follow-up${withCh ? " · " + esc(chLabel(LBY[c.ch])) : ""}${c.tag ? " · " + esc(c.tag) : ""}</span>${c.q}</span><span class="flip">Reveal answer</span></summary><div class="ans content"><span class="lvl">Strong interview answer</span>${c.a}<div class="rate"><span>How did your answer compare?</span><button type="button" class="btn small" data-act="rate" data-id="${c.id}" data-v="got" aria-pressed="${s === "got"}">Nailed it</button><button type="button" class="btn small" data-act="rate" data-id="${c.id}" data-v="shaky" aria-pressed="${s === "shaky"}">Revisit</button></div></div></details>`;
 }
 function drillHtml(d, withCh) {
   const done = !!st.drills[d.id];
   const steps = d.steps.map((s, i) => `<div class="dstep" hidden><span class="sn">Step ${i + 1} of ${d.steps.length}</span>${s}</div>`).join("");
-  return `<div class="drill ${done ? "done" : ""}" data-drill="${d.id}"><div class="dh2"><h4>${done ? "✅ " : "🧮 "}${withCh ? esc(chLabel(LBY[d.ch])) + " · " : ""}${d.title}</h4><button type="button" class="btn small primary" data-act="reveal">Reveal step 1</button><button type="button" class="btn small" data-act="revealall">Show all</button></div><div class="dbody content">${d.prompt}<p class="think">Try it on paper first. Round aggressively, label your units.</p>${steps}<div class="dstep danswer" hidden><span class="sn">Answer</span>${d.answer}</div></div></div>`;
+  return `<div class="drill ${done ? "done" : ""}" data-drill="${d.id}"><div class="dh2"><h4>${done ? "<span class=\"d-tag\">Done</span> " : ""}${withCh ? esc(chLabel(LBY[d.ch])) + " · " : ""}${d.title}</h4><button type="button" class="btn small primary" data-act="reveal">Reveal step 1</button><button type="button" class="btn small" data-act="revealall">Show all</button></div><div class="dbody content">${d.prompt}<p class="think">Try it on paper first. Round aggressively, label your units.</p>${steps}<div class="dstep danswer" hidden><span class="sn">Answer</span>${d.answer}</div></div></div>`;
 }
 function optionOrder(q) { return shuffle(q.options.map((_, i) => i)); }
 function qcheckHtml(q) {
@@ -236,24 +249,24 @@ function renderHome() {
   const next = LESSONS.find(l => lessonDone(l) < l.topics.length);
   let h = `<div class="card"><div class="eyebrow">Your study playbook</div><h2 class="title">System Design Interview — An Insider's Guide <span class="muted" style="font-weight:500;font-size:18px">(2nd ed., Alex Xu)</span></h2>
     <p class="summary">All 16 chapters, rebuilt as a hands-on course: every concept, diagram and estimate from the book; the <b>roads the interviewer didn't take</b>; the book's mistakes <b>fixed and flagged</b>; and quizzes, drills and mock-interview cards that remember where you're weak. Work through the chapters in order, tick each topic once it makes sense, then test yourself.</p>
-    ${next ? `<div class="row" style="margin-top:16px"><a class="btn primary" href="${hashFor({name: "lesson", id: next.id})}">${T.doneTopics ? "Continue" : "Begin"}: ${esc(next.title)} →</a><a class="btn" href="#/quiz">Chapter quizzes</a><a class="btn" href="#/mock">Mock test</a></div>` : `<div class="callout tip" style="margin-top:14px">🎉 Every topic is ticked. Take the mock test and clear your shaky cards.</div>`}</div>`;
-  h += `<div class="grid4" style="margin-bottom:16px">
+    ${next ? `<div class="row" style="margin-top:18px"><a class="btn primary" href="${hashFor({name: "lesson", id: next.id})}">${T.doneTopics ? "Continue" : "Start reading"}: ${esc(next.title)}</a><a class="btn" href="#/quiz">Chapter quizzes</a><a class="btn" href="#/mock">Mock test</a></div>` : `<div class="callout tip" style="margin-top:14px">Every topic is ticked. Take the mock test and clear your shaky cards.</div>`}</div>`;
+  h += `<div class="grid4" style="margin-bottom:18px">
     <div class="stat"><b>${Math.round(T.overall)}%</b><span>overall progress</span></div>
-    <div class="stat"><b>${T.doneTopics}/${ALLTOPICS}</b><span>topics ticked</span></div>
+    <div class="stat"><b>${T.doneTopics}/${ALLTOPICS}</b><span>topics read</span></div>
     <div class="stat"><b>${T.mastered}/${QUIZ.length}</b><span>quiz questions mastered</span></div>
-    <div class="stat"><b>${T.got}/${ALLCARDS.length}</b><span>interviewer follow-ups nailed</span></div></div>`;
+    <div class="stat"><b>${T.got}/${ALLCARDS.length}</b><span>follow-ups nailed</span></div></div>`;
   const errCount = LESSONS.reduce((n, l) => n + (l.errata || []).length, 0);
   const wifCount = LESSONS.reduce((n, l) => n + (l.whatifs || []).length, 0);
   const drillCount = LESSONS.reduce((n, l) => n + (l.drills || []).length, 0);
-  h += `<div class="card"><h3>⚡ What you get here that the static book doesn't have</h3>
+  h += `<div class="card"><h3>Beyond the printed book</h3>
     <div class="kv">
-      <div><a href="#/errata"><b>${errCount} book errata fixed</b></a><span>Arithmetic, schema typos, and outdated claims corrected in-place with RFC &amp; paper citations.</span></div>
-      <div><a href="#/whatif"><b>${wifCount} “roads not taken”</b></a><span>Every scoping Q&amp;A fork replayed with the alternative architecture when the interviewer pivots.</span></div>
-      <div><a href="#/drills"><b>${drillCount} drills + live simulators</b></a><span>Interactive Token Bucket, Consistent Hash Ring, Quorum, Vector Clock, Snowflake, Trie &amp; Delta-Sync playgrounds.</span></div>
-      <div><a href="#/cards"><b>${ALLCARDS.length} Staff follow-ups &amp; ${QUIZ.length} quizzes</b></a><span>Active recall with per-option explanations, wire-level APIs/schemas, failure playbooks &amp; timed mock exams.</span></div>
+      <div><a href="#/errata"><b>${errCount} book errata fixed</b></a><span>Arithmetic errors, schema typos, and outdated claims corrected in-place with RFC and paper citations.</span></div>
+      <div><a href="#/whatif"><b>${wifCount} roads not taken</b></a><span>Every scoping Q&amp;A fork replayed with the alternative architecture when the interviewer pivots.</span></div>
+      <div><a href="#/drills"><b>${drillCount} drills &amp; live simulators</b></a><span>Interactive Token Bucket, Consistent Hash Ring, Quorum, Vector Clock, Snowflake, Trie, and Delta-Sync labs.</span></div>
+      <div><a href="#/cards"><b>${ALLCARDS.length} follow-ups &amp; ${QUIZ.length} quizzes</b></a><span>Active recall with per-option explanations, step-by-step estimation drills, and timed mock exams.</span></div>
     </div></div>`;
   const weak = weakAreas().slice(0, 5);
-  h += `<div class="card"><h3>🎯 Where you're weak right now</h3>${weak.length ? `<p class="muted" style="margin:0 0 4px;font-size:13.5px">Ranked from your quiz answers and the cards you marked shaky. Fix the top one first.</p>` + weak.map(w =>
+  h += `<div class="card"><h3>Where you're weak right now</h3>${weak.length ? `<p class="muted" style="margin:0 0 6px;font-size:13.5px">Ranked from your quiz answers and the cards you marked to revisit.</p>` + weak.map(w =>
     `<div class="lessonrow"><div class="t"><a href="${hashFor({name: "lesson", id: w.l.id})}">${esc(chLabel(w.l))} · ${esc(w.l.title)}</a><small>${esc(w.why.join(" · "))}</small></div>${w.S.qs ? `<button type="button" class="btn small primary" data-act="practice" data-ch="${w.l.id}" data-mode="weak">Practise</button>` : ""}<a class="btn small" href="${hashFor({name: "lesson", id: w.l.id})}">Re-read</a></div>`).join("")
     : `<p class="muted" style="margin:0;font-size:13.5px">Nothing flagged yet. Answer some quiz questions and rate a few follow-up cards, and this list fills in with the chapters that need another pass.</p>`}</div>`;
   let rows = "", part = "";
@@ -301,13 +314,13 @@ function renderLesson(id, focusTopic) {
     h += `<section class="card topic k-${t.kind || "core"} ${on ? "done" : ""}" id="${t.id}" aria-labelledby="h-${t.id}"><div class="topichead"><span class="num" aria-hidden="true">${on ? "✓" : j + 1}</span><h3 id="h-${t.id}">${t.title}</h3>${badge}</div><div class="content">${t.html}${checks}</div>
       ${checkBtn(on, t.id, "Got it, ticked", "I understand this: tick it")}</section>`;
   });
-  if (l.compare) h += `<div class="card"><h3>📊 ${esc(l.compare.title || "At a glance")}</h3>${compareTable(l)}</div>`;
-  if (l.drills && l.drills.length) h += `<div class="card"><h3>🧮 Back-of-the-envelope drills</h3><p class="muted" style="margin:0 0 6px;font-size:13.5px">Estimate first, then reveal one step at a time. A drill counts once you've walked through every step.</p>${l.drills.map(d => drillHtml(d)).join("")}</div>`;
-  if (l.cards && l.cards.length) h += `<div class="card"><h3>🎤 If the interviewer pushes further…</h3><p class="muted" style="margin:0 0 6px;font-size:13.5px">Answer out loud for 60–90 seconds first, then flip the card and rate yourself honestly. Shaky cards show up on your home page.</p>${l.cards.map(c => cardHtml(c)).join("")}</div>`;
-  if (l.errata && l.errata.length) h += `<div class="card"><h3>🔎 Fact-check ledger for this chapter</h3><p class="muted" style="margin:0 0 6px;font-size:13.5px">${l.errata.length} place${l.errata.length > 1 ? "s" : ""} where this playbook corrects or updates the book. The main text above already uses the corrected version.</p>${l.errata.map(e => `<details class="faq"><summary>${e.title}</summary><div class="ans">${errataHtml(e)}</div></details>`).join("")}</div>`;
-  if (l.remember && l.remember.length) h += `<div class="card"><h3>🧠 Remember</h3><ul class="remember">${l.remember.map(r => `<li>${r}</li>`).join("")}</ul></div>`;
-  if (QBY[id]) h += `<div class="card"><h3>✅ Chapter quiz</h3><p class="muted" style="margin:0;font-size:13.5px">${S.qs} questions: concepts, trade-offs, "pick the best architecture" scenarios and quick estimates. Every option explains itself.</p><div class="meta"><span>Mastered ${S.mastered}/${S.qs}</span>${bar(100 * S.mastered / S.qs, S.mastered === S.qs)}<span>Best ${st.quizBest[id] != null ? st.quizBest[id] + "%" : "—"}</span></div><div class="row" style="margin-top:12px"><button type="button" class="btn primary" data-act="practice" data-ch="${id}" data-mode="all">Start the ${S.qs}-question quiz</button>${S.mastered && S.mastered < S.qs ? `<button type="button" class="btn" data-act="practice" data-ch="${id}" data-mode="weak">Only the ${S.qs - S.mastered} not mastered yet</button>` : ""}</div></div>`;
-  if (l.sources && l.sources.length) h += `<div class="card"><h3>📚 Read more</h3><ul>${l.sources.map(([t, u]) => `<li>${u ? `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(t)}</a>` : esc(t)}</li>`).join("")}</ul></div>`;
+  if (l.compare) h += `<div class="card"><h3>${esc(l.compare.title || "At a glance")}</h3>${compareTable(l)}</div>`;
+  if (l.drills && l.drills.length) h += `<div class="card"><h3>Back-of-the-envelope drills</h3><p class="muted" style="margin:0 0 6px;font-size:13.5px">Estimate first, then reveal one step at a time. A drill counts once you've walked through every step.</p>${l.drills.map(d => drillHtml(d)).join("")}</div>`;
+  if (l.cards && l.cards.length) h += `<div class="card"><h3>If the interviewer pushes further</h3><p class="muted" style="margin:0 0 6px;font-size:13.5px">Answer out loud for 60–90 seconds first, then reveal the answer and rate yourself honestly.</p>${l.cards.map(c => cardHtml(c)).join("")}</div>`;
+  if (l.errata && l.errata.length) h += `<div class="card"><h3>Fact-check ledger for this chapter</h3><p class="muted" style="margin:0 0 6px;font-size:13.5px">${l.errata.length} place${l.errata.length > 1 ? "s" : ""} where this playbook corrects or updates the book. The main text above already uses the corrected version.</p>${l.errata.map(e => `<details class="faq"><summary>${e.title}</summary><div class="ans">${errataHtml(e)}</div></details>`).join("")}</div>`;
+  if (l.remember && l.remember.length) h += `<div class="card"><h3>Key takeaways</h3><ul class="remember">${l.remember.map(r => `<li>${r}</li>`).join("")}</ul></div>`;
+  if (QBY[id]) h += `<div class="card"><h3>Chapter quiz</h3><p class="muted" style="margin:0;font-size:13.5px">${S.qs} questions covering concepts, trade-offs, architecture choices, and quick estimates. Every option explains itself.</p><div class="meta"><span>Mastered ${S.mastered}/${S.qs}</span>${bar(100 * S.mastered / S.qs, S.mastered === S.qs)}<span>Best ${st.quizBest[id] != null ? st.quizBest[id] + "%" : "—"}</span></div><div class="row" style="margin-top:12px"><button type="button" class="btn primary" data-act="practice" data-ch="${id}" data-mode="all">Start the ${S.qs}-question quiz</button>${S.mastered && S.mastered < S.qs ? `<button type="button" class="btn" data-act="practice" data-ch="${id}" data-mode="weak">Only the ${S.qs - S.mastered} not mastered yet</button>` : ""}</div></div>`;
+  if (l.sources && l.sources.length) h += `<div class="card"><h3>Further reading &amp; sources</h3><ul>${l.sources.map(([t, u]) => `<li>${u ? `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(t)}</a>` : esc(t)}</li>`).join("")}</ul></div>`;
   h += `<div class="row">${i > 0 ? `<a class="btn" href="${hashFor({name: "lesson", id: LESSONS[i - 1].id})}">← ${esc(LESSONS[i - 1].nav || LESSONS[i - 1].title)}</a>` : ""}<span class="spacer"></span>${i < LESSONS.length - 1 ? `<a class="btn primary" href="${hashFor({name: "lesson", id: LESSONS[i + 1].id})}">${esc(LESSONS[i + 1].nav || LESSONS[i + 1].title)} →</a>` : `<a class="btn primary" href="#/mock">Take the mock test →</a>`}</div>`;
   $("#main").innerHTML = h;
   if (focusTopic) { const el = document.getElementById(focusTopic); if (el) { el.scrollIntoView(); return true; } }
@@ -422,7 +435,7 @@ function submitMock() {
   view = {name: "mockresult"}; renderNav();
   const p = pct(score, m.qs.length);
   const secs = LESSONS.filter(l => by[l.id]).map(l => { const v = by[l.id]; return `<div style="margin:8px 0"><div class="row" style="font-size:14px"><a href="${hashFor({name: "lesson", id: l.id})}">${esc(chLabel(l))} · ${esc(l.title)}</a><span class="spacer"></span><b>${v[0]}/${v[1]}</b></div>${bar(100 * v[0] / v[1], v[0] === v[1], v[0] / v[1] < 0.5)}</div>`; }).join("");
-  const det = m.qs.map((q, j) => { const a = m.ans[q.id], ok = a != null && !!q.options[a].ok; return `<details class="faq"><summary>${ok ? "✅" : "❌"} ${j + 1}. ${strip(q.q)}</summary><div class="ans content">${a == null ? `<p><i>Not answered.</i></p>` : ""}${answeredOpts(q, m.order[q.id], a == null ? -1 : a)}${srcLine(q)}</div></details>`; }).join("");
+  const det = m.qs.map((q, j) => { const a = m.ans[q.id], ok = a != null && !!q.options[a].ok; return `<details class="faq"><summary><span class="res-tag ${ok ? "ok" : "bad"}">${ok ? "Correct" : "Missed"}</span> ${j + 1}. ${strip(q.q)}</summary><div class="ans content">${a == null ? `<p><i>Not answered.</i></p>` : ""}${answeredOpts(q, m.order[q.id], a == null ? -1 : a)}${srcLine(q)}</div></details>`; }).join("");
   $("#main").innerHTML = `<div class="card"><div class="eyebrow">Mock test results</div><h2 class="title">${score}/${m.qs.length} (${p}%)</h2><p class="summary">${p >= 80 ? "Strong result. You can hold your own when the interviewer starts pulling threads." : p >= 60 ? "A good base. Revisit the chapters below that are under 100%." : "Re-read your weakest chapters, then try again. The per-option explanations below tell you exactly what to fix."}</p>${secs}<div class="row" style="margin-top:14px"><button type="button" class="btn primary" data-act="startmock">New mock test</button><a class="btn" href="#/review">Review my mistakes</a></div></div><div class="card"><h3>Every question, explained</h3>${det}</div>`;
   window.scrollTo(0, 0);
 }
@@ -464,7 +477,7 @@ function renderCheats() {
   let h = `<div class="card"><div class="eyebrow">Reference</div><h2 class="title">Cheat sheet</h2><p class="summary">Every chapter's “Remember” list and comparison table on one page. Read it the night before. If a line doesn't ring a bell, follow the link back to the chapter.</p></div>`;
   for (const l of LESSONS) {
     if (!(l.remember || []).length && !l.compare) continue;
-    h += `<div class="card"><h3><a href="${hashFor({name: "lesson", id: l.id})}">${esc(chLabel(l))} · ${esc(l.title)}</a></h3>${(l.remember || []).length ? `<ul class="remember">${l.remember.map(r => `<li>${r}</li>`).join("")}</ul>` : ""}${l.compare ? `<details class="faq"><summary>📊 ${esc(l.compare.title || "At a glance")}</summary><div class="ans">${compareTable(l)}</div></details>` : ""}</div>`;
+    h += `<div class="card"><h3><a href="${hashFor({name: "lesson", id: l.id})}">${esc(chLabel(l))} · ${esc(l.title)}</a></h3>${(l.remember || []).length ? `<ul class="remember">${l.remember.map(r => `<li>${r}</li>`).join("")}</ul>` : ""}${l.compare ? `<details class="faq"><summary>${esc(l.compare.title || "At a glance")}</summary><div class="ans">${compareTable(l)}</div></details>` : ""}</div>`;
   }
   $("#main").innerHTML = h;
 }

@@ -50,7 +50,7 @@ summary: The arithmetic behind every design decision. You'll learn the three ref
     <tr><td><b>Availability target</b></td><td>How much redundancy you pay for.</td></tr>
   </tbody>
 </table>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Before I draw boxes, let me size this. I'll write my assumptions down, round hard, and we can swap in any number you'd rather use. All I need to know is whether we're talking hundreds, thousands or millions per second.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“Before I draw boxes, let me size this. I'll write my assumptions down, round hard, and we can swap in any number you'd rather use. All I need to know is whether we're talking hundreds, thousands or millions per second.”</div>
 
 @topic ch02-pow2 | must | Power of two: the units of data volume | nav=Powers of two
 <div class="callout tip"><span class="ctitle">In one sentence</span>Every extra 10 in the exponent is one step up the unit ladder: 2<sup>10</sup> is about a thousand (KB), 2<sup>20</sup> a million (MB), 2<sup>30</sup> a billion (GB), 2<sup>40</sup> a trillion (TB), 2<sup>50</sup> a quadrillion (PB).</div>
@@ -103,7 +103,7 @@ summary: The arithmetic behind every design decision. You'll learn the three ref
  {"label":"Appears to be missing","expr":"(1-1e9/2^30)*100","fmt":"pct"}],
  "note":"Nothing is missing. The same bytes are being divided by 1,073,741,824 instead of 1,000,000,000."}</calc>
 
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“I'll use decimal units, so a gigabyte is a billion bytes. If we were ordering hardware I'd check whether the quote is in GB or GiB, because that is a 7% difference at this size.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“I'll use decimal units, so a gigabyte is a billion bytes. If we were ordering hardware I'd check whether the quote is in GB or GiB, because that is a 7% difference at this size.”</div>
 
 @topic ch02-latency | must | Latency numbers every programmer should know (Table 2-2) | nav=Latency numbers
 <div class="callout tip"><span class="ctitle">In one sentence</span>A dozen typical operations, spread over eight orders of magnitude from a CPU cache hit (0.5 ns) to a packet crossing an ocean and back (150 ms); learn the ratios, not the digits.</div>
@@ -157,7 +157,7 @@ summary: The arithmetic behind every design decision. You'll learn the three ref
   <li>A 150 ms round trip allows <b>6 to 7 back-to-back round trips per second</b> between continents.</li>
 </ul>
 <p>And two ratios that settle most arguments: one disk seek costs as much as <b>100,000 main-memory references</b>, and one cross-continent round trip as much as <b>300 round trips inside the data center</b>.</p>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Roughly: memory 100 nanoseconds, a hop inside the data center half a millisecond, a disk seek 10 milliseconds, another continent 150 milliseconds. So I want reads served from memory, few hops in sequence, and nothing on the hot path that crosses an ocean.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“Roughly: memory 100 nanoseconds, a hop inside the data center half a millisecond, a disk seek 10 milliseconds, another continent 150 milliseconds. So I want reads served from memory, few hops in sequence, and nothing on the hot path that crosses an ocean.”</div>
 
 @topic ch02-fig | good | Figure 2-1: the 2020 picture, and what is measured today | nav=Figure 2-1 today
 <p>After the table the book shows a picture from a tool built by a Google software engineer (Colin Scott's interactive page), which redraws the list for any year; the book's copy is set to 2020. The picture works by nesting units. One black square is 1 ns. A full block of 100 black squares equals one blue square (100 ns). A hundred blue squares equal one green one (10 µs), and a hundred green ones equal one red one (1 ms).</p>
@@ -263,7 +263,7 @@ group "One data center (California)" app c d
 
 <div class="callout"><span class="ctitle">What changed since these lists were written</span>Conclusion 2 was written for spinning disks, where a random read meant moving a mechanical arm for about 10 ms. On an SSD a random read costs roughly 0.1 to 0.2 ms, some 50 to 100 times less, so “avoid seeks” matters much less for data on flash. It still matters in three places: spinning disks (still used where cheap bulk capacity counts), network-attached cloud disks (about 1 ms per read), and any code that does thousands of small reads where one large sequential read would do. Conclusion 1 survives intact: a memory reference is still more than a thousand times cheaper than the fastest SSD read. The network conclusions have not aged at all.</div>
 
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Hot reads come from memory. Writes go to disk sequentially. Payloads leaving the data center are compressed. And I count round trips: inside a data center they're half a millisecond each, across regions I get about seven per second, so anything chatty stays local.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“Hot reads come from memory. Writes go to disk sequentially. Payloads leaving the data center are compressed. And I count round trips: inside a data center they're half a millisecond each, across regions I get about seven per second, so anything chatty stays local.”</div>
 
 @topic ch02-availability | must | Availability numbers: nines, SLAs and downtime (Table 2-3) | nav=Availability
 <div class="callout tip"><span class="ctitle">In one sentence</span>Availability is the share of time a service is operational, and each extra nine cuts the allowed downtime by ten: from 3.65 days a year at 99% to about half a minute at 99.9999%.</div>
@@ -321,7 +321,7 @@ group "One data center (California)" app c d
 
 <div class="callout"><span class="ctitle">Availability is not durability</span>Availability asks “can I reach it right now?”. Durability asks “is my data still there?”. Amazon S3, for example, is designed for 99.999999999% (eleven nines) durability of objects. That is a statement about not losing data, and says nothing about how many minutes a year the service may be unreachable.</div>
 
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Three nines is about nine hours of downtime a year, four nines under an hour, five nines about five minutes. For this product I'd target four nines on the read path. That is roughly four minutes a month, which no human on call can meet by hand, so it implies redundancy across zones and automatic failover.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“Three nines is about nine hours of downtime a year, four nines under an hour, five nines about five minutes. For this product I'd target four nines on the read path. That is roughly four minutes a month, which no human on call can meet by hand, so it implies redundancy across zones and automatic failover.”</div>
 
 @topic ch02-avail-math | good | Combining nines: chains and redundancy | nav=Combining nines
 <div class="callout tip"><span class="ctitle">In one sentence</span>Components that all have to work multiply their availabilities, so the whole is worse than its worst part; redundant copies multiply their <i>failure</i> probabilities, so the whole is better than its best part, as long as they fail independently.</div>
@@ -370,7 +370,7 @@ l -> b
   <li><b>Count requests, not minutes.</b> A service spread over many servers and regions is rarely “down”; it fails some requests. So availability is often measured as successful requests ÷ all requests. The SRE book's example: 2.5 million requests a day at a 99.99% target leaves room for 250 failures. That allowance is the <b>error budget</b>.</li>
   <li><b>Fail less often, or recover faster.</b> Availability = MTBF ÷ (MTBF + MTTR): mean time between failures, over that plus mean time to recover. A component that fails every 150 days and takes an hour to bring back is 99.97% available. Halving the recovery time buys as much as doubling the time between failures, and is usually far cheaper.</li>
 </ul>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“My request path has four hard dependencies at three nines each, so I can't promise better than about 99.6% without changing the structure. I'd either make some of them soft, with a cache or a fallback, or make each one redundant across zones.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“My request path has four hard dependencies at three nines each, so I can't promise better than about 99.6% without changing the structure. I'd either make some of them soft, with a cache or a fallback, or make each one redundant across zones.”</div>
 
 @topic ch02-twitter | must | Worked example: Twitter QPS and storage | nav=Twitter example
 <div class="callout tip"><span class="ctitle">In one sentence</span>Five assumptions and a handful of multiplications: 150 million daily users posting twice a day is about 3,500 tweets per second, and a megabyte of media on every tenth tweet is 30 TB a day, about 55 PB in five years.</div>
@@ -472,7 +472,7 @@ day -> five "× 365 × 5"
   <li><b>55 PB of media:</b> that is not a database. It is an object store, with a CDN in front for reads.</li>
   <li><b>45 GB of text a day</b> (about 80 TB in five years): the tweet table and the media differ in size by a factor of about 700. They are two storage problems; design them separately.</li>
 </ul>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“300 million monthly users, half of them daily, two posts each: 300 million posts a day, so about 3,500 writes per second, 7,000 at a 2× peak. A tenth carry a megabyte of media: 30 terabytes a day, roughly 55 petabytes over five years. So the write path needs partitioning, and media goes to object storage behind a CDN.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“300 million monthly users, half of them daily, two posts each: 300 million posts a day, so about 3,500 writes per second, 7,000 at a 2× peak. A tenth carry a megabyte of media: 30 terabytes a day, roughly 55 petabytes over five years. So the write path needs partitioning, and media goes to object storage behind a CDN.”</div>
 
 @topic ch02-recipe | must | A recipe for the estimates you will be asked for | nav=The recipe
 <div class="callout tip"><span class="ctitle">In one sentence</span>Nearly every capacity estimate is the same ladder: users, actions per day, per second, peak; then separately bytes per day and bytes kept. Cache size and server count hang off those.</div>
@@ -659,7 +659,7 @@ day -> five "× 365 × 5"
 </table>
 <p>One more habit catches most of these: a <b>sanity check against something you know</b>. If your estimate says a chat app needs more storage than a video site, or a startup needs more servers than a search engine, go back up the chain.</p>
 
-<div class="callout say"><span class="ctitle">🎙 The 30-second summary</span>“I estimate in four moves. Assumptions on the board, with units. Users to actions per day to QPS, times a peak factor. Bytes per day times retention times copies. Then I hold each result against a threshold that changes the design: can one machine do it, does it fit in memory, is it a database or an object store. I round hard, and I'd rather be roughly right in a minute than exactly right in ten.”</div>
+<div class="callout say"><span class="ctitle">The 30-second summary</span>“I estimate in four moves. Assumptions on the board, with units. Users to actions per day to QPS, times a peak factor. Bytes per day times retention times copies. Then I hold each result against a threshold that changes the design: can one machine do it, does it fit in memory, is it a database or an object store. I round hard, and I'd rather be roughly right in a minute than exactly right in ten.”</div>
 <p>The book ends the chapter with congratulations for getting this far and a pat on the back. Take it, then do the drills.</p>
 
 

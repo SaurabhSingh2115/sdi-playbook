@@ -237,7 +237,7 @@ ATTR_RE = re.compile(r'([a-zA-Z_][\w-]*)\s*=\s*"([^"]*)"')
 
 def errata_html(e, anchor=False):
     src = " · ".join(('<a href="%s" target="_blank" rel="noopener">%s</a>' % (esc(u), esc(t))) if u else esc(t) for t, u in e["src"])
-    return ('<div class="errata"%s><div class="eh"><span aria-hidden="true">🔎</span> Errata / fact-check <span class="et">— %s</span></div>'
+    return ('<div class="errata"%s><div class="eh">Errata / fact-check <span class="et">— %s</span></div>'
             '<div class="eb"><div class="said"><span class="lbl">The book says</span>%s</div>'
             '<div class="truth"><span class="lbl">What\'s actually true</span>%s</div></div>%s</div>') % (
         ' id="e-%s"' % e["id"] if anchor else "", e["title"], e["book"], e["truth"],

@@ -20,13 +20,20 @@ summary: Your first real design question. You'll learn where a rate limiter live
 
 <h4>Why bother? Three reasons</h4>
 <ol>
-  <li><b>Stop resource starvation from denial-of-service (DoS)</b>, deliberate or accidental. A buggy client stuck in a tight retry loop—or a fleet of mobile apps all waking up on the same cron tick—is a DoS attack with good intentions. Almost every large public API enforces limits: at the time the book was written Twitter allowed 300 tweets per 3 hours, and the Google Docs API allowed 300 read requests per user per 60 seconds. Without a hard cap at the edge, one noisy tenant can saturate thread pools, exhaust database connection limits, and starve every well-behaved customer sharing the same backend.</li>
-  <li><b>Cut cost.</b> Fewer excess requests means fewer autoscaled servers, smaller database clusters, and more headroom reserved for high-priority APIs. It matters most when <i>you</i> are paying per call for someone else's API: credit checks, payment gateways, SMS verification codes, or health-record lookups. An unthrottled SMS OTP endpoint at $0.03 per message can burn $30,000 in a single hour of credential-stuffing traffic.</li>
-  <li><b>Keep servers from being overloaded.</b> Scrapers, bots, and misbehaving users get filtered at the cheap outer door instead of inside expensive application logic, full-text search, or primary database writes.</li>
+  <li><b>Prevent resource starvation from Denial of Service (DoS)</b>, intentional or accidental. A buggy client stuck in a retry loop—or millions of mobile apps waking up at the same time—can overwhelm your servers just like an attack. Almost all public APIs enforce limits: at the time the book was written, Twitter allowed 300 tweets per 3 hours, and the Google Docs API allowed 300 read requests per user per 60 seconds. Blocking excess calls at the door keeps one noisy caller from starving everyone else.</li>
+  <li><b>Reduce cost.</b> Blocking excess requests means fewer servers and more resources for high-priority APIs. This matters even more when <i>you</i> pay per call for a third-party API—credit checks, payments, SMS verification codes, or health-record lookups. Leaving an SMS endpoint unthrottled can burn thousands of dollars in minutes.</li>
+  <li><b>Prevent servers from being overloaded.</b> Filtering out excess requests from bots or misbehaving users at the outer door keeps expensive application servers and databases healthy.</li>
 </ol>
-<p>Going a step deeper than the book: in production, rate limiting is one piece of a three-part <b>admission control</b> stack. <b>Rate limiting</b> caps requests per unit of time (protecting fairness and cost per tenant). <b>Concurrency limiting</b> caps requests <i>in flight</i> at the same instant (protecting against slow endpoints that hold threads open). <b>Load shedding</b> drops low-priority traffic globally when the fleet is saturated, even if every caller is under their personal quota. Naming that boundary in the first two minutes signals Senior/Staff maturity.</p>
+<details class="faq"><summary>Optional deep dive: how rate limiting fits into admission control</summary><div class="ans">
+<p>In large production systems, rate limiting is one piece of a three-part <b>admission control</b> stack:</p>
+<ul>
+  <li><b>Rate limiting</b> caps requests per unit of time (protecting fairness and cost per tenant).</li>
+  <li><b>Concurrency limiting</b> caps requests <i>in flight</i> at the same instant (protecting against slow endpoints that hold threads open).</li>
+  <li><b>Load shedding</b> drops low-priority traffic globally when the fleet is saturated, even if every caller is under their personal quota.</li>
+</ul>
+</div></details>
 <div class="callout"><span class="ctitle">Treat the example limits as a 2020 snapshot</span>Published API limits change constantly (Twitter/X's did, several times). In an interview nobody expects the current number; they expect you to know that such limits exist, are published, and are enforced per user, per app or per IP.</div>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“A rate limiter protects availability, fairness, and third-party API cost. Before picking an algorithm, I'll spend 3 minutes clarifying <i>who</i> we are limiting, <i>where</i> the limiter sits, and <i>what happens</i> when a request goes over—then budget 10 minutes for algorithms and high-level architecture, 20 minutes for distributed Redis state, atomicity, and failure modes, and 5 minutes for monitoring and wrap-up.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“A rate limiter protects availability, fairness, and third-party API cost. Before picking an algorithm, I'll clarify who we are limiting, where the limiter sits, and what happens when a request goes over—then we'll compare the core algorithms and build up from a simple v1 design to a distributed architecture.”</div>
 
 @topic ch04-scope | must | Step 1: scope it with the interviewer | scope | nav=Scope
 <p>“Design a rate limiter” could mean ten different systems. The book's candidate asks six questions; each one closes off a branch of the design. Here is the conversation in short form. The dashed notes mark the branches the interviewer closed, and each of them gets replayed with the <i>other</i> answer in <a href="#/ch/ch04/ch04-whatif">What if the interviewer said otherwise?</a></p>
@@ -65,8 +72,8 @@ fork: Road not taken → throttle silently
 </table>
 <div class="callout warn"><span class="ctitle">The requirement people forget</span>“High fault tolerance” hides a decision the book doesn't spell out: when the limiter itself is broken, do you <b>fail open</b> (let everything through and risk overload) or <b>fail closed</b> (reject everything and cause an outage yourself)? Most API limiters fail open with a short timeout; limiters guarding money, SMS sends or login attempts usually fail closed. Say which one you are choosing and why.</div>
 
-<h4>Anchor the numbers before drawing boxes (beyond the book)</h4>
-<p>The book stops at “a large number of requests.” In a Senior or Staff interview, spend 60 seconds putting concrete bounds on the board so every later choice (Redis vs. disk, token bucket vs. sliding log, local AZ vs. cross-region) has a reason:</p>
+<details class="faq"><summary>Optional deep dive: anchoring scale numbers in a Senior/Staff interview</summary><div class="ans">
+<p>The book stops at “a large number of requests.” In a Senior or Staff interview, spending 60 seconds putting concrete bounds on the board gives every later choice (Redis vs. disk, token bucket vs. sliding log, local AZ vs. cross-region) a clear reason:</p>
 <table>
   <thead><tr><th>Dimension</th><th>Working Assumption</th><th>Architectural Implication</th></tr></thead>
   <tbody>
@@ -76,10 +83,29 @@ fork: Road not taken → throttle silently
     <tr><td><b>Failure posture</b></td><td>Per-rule policy</td><td>Fail-open + local fallback for read/browse APIs; fail-closed for billing, SMS, and credential endpoints.</td></tr>
   </tbody>
 </table>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“To anchor our design, I'll target 500k peak RPS across stateless gateways, 30M active rate-limit buckets, and under 2 ms p99 overhead. Because the check sits on the critical path of every API call, I'll design for fail-open on general traffic and fail-closed on money or security endpoints. Does that scope match what you have in mind?”</div>
+</div></details>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“So we are building a distributed, server-side API rate limiter with flexible rules, low latency, low memory use, clear 429 responses, and high fault tolerance. I'll also decide fail-open vs. fail-closed per rule class so a cache issue never causes a surprise outage. Does that scope match what you have in mind?”</div>
 
 @topic ch04-where | must | Step 2: where does the limiter live? | nav=Where it lives
 <div class="callout tip"><span class="ctitle">In one sentence</span>Enforce limits on the server side, usually in a middleware or API gateway that sits in front of your API servers; never rely on the client alone.</div>
+
+<h4>Roadmap: the building blocks and algorithms we'll combine</h4>
+<p>Before diving into the details, here is the step-by-step path we will follow to build the final interview architecture:</p>
+<ol>
+  <li><b>Pick where the limiter sits</b> — client vs. inside the API server vs. a middleware/API gateway in front of the servers.</li>
+  <li><b>Choose the counting algorithm</b> — we'll walk through the five classic approaches and their trade-offs:
+    <b>Token bucket</b> (allows bursts, tiny memory),
+    <b>Leaking bucket</b> (fixed outflow rate),
+    <b>Fixed window counter</b> (simplest, but 2× edge bursts),
+    <b>Sliding window log</b> (exact rolling window, high memory), and
+    <b>Sliding window counter</b> (two-counter hybrid: smooth and memory-light).</li>
+  <li><b>Assemble our simple v1 design</b> — stateless rate limiter middleware backed by fast in-memory counters in Redis (<code>INCR</code> and <code>EXPIRE</code>).</li>
+  <li><b>Evolve v1 into the final distributed design (Step 3)</b> — fixing one gap at a time:
+    where rules live and how clients learn they are throttled (HTTP 429 + headers + optional queue),
+    how to stop <b>race conditions</b> under concurrency (atomic Lua scripts / sorted sets),
+    how to <b>synchronise</b> multiple limiter servers (shared Redis instead of sticky sessions),
+    and how to stay fast and safe at global scale (multi-region edge, eventual consistency, monitoring, and failure guardrails).</li>
+</ol>
 
 <h4>Option 1: on the client</h4>
 <p>Tempting, because the request never even leaves the device. But the client is an unreliable place to <i>enforce</i> anything: requests can be forged by anyone with <code>curl</code>, and you often don't control the client implementation at all (third-party apps, old versions, scripts).</p>
@@ -102,7 +128,7 @@ servers api "API servers" @3,0
 c -> rl "HTTP request"
 rl -> api
 </diagram>
-<p>Here is the middleware at work. The API allows <b>2 requests per second</b>; a client sends 3 within the same second. On the wire, the client reuses a single persistent TLS/HTTP connection to the middleware. Requests 1 and 2 pass the counter check, so the middleware proxies them to the upstream API servers and streams back <code>200 OK</code>. Request 3 fails the counter check at the door: the middleware short-circuits immediately and writes HTTP <b>429 Too Many Requests</b> back on the socket. The upstream API server never parses its JSON body, never wakes a worker thread, and never touches a database connection.</p>
+<p>Here is the middleware at work. Assume our API allows <b>2 requests per second</b>, and a client sends 3 requests within the same second. Requests 1 and 2 pass the check and are forwarded to the API servers. Request 3 is stopped at the door: the rate limiter middleware throttles it and returns HTTP <b>429 Too Many Requests</b>. The API servers never have to process that third request at all.</p>
 <diagram type="seq" caption="Figure 4-3 · Limit of 2 requests/second: the third request never reaches the API servers">
 actors: Client | Rate limiter | API servers
 Client -> Rate limiter: request 1
@@ -118,7 +144,7 @@ Rate limiter --> Client: 429 Too Many Requests
 {{errata:ch04-e-gateway}}
 {{errata:ch04-e-tls}}
 
-<h4>Comparing placement options in production (beyond the book)</h4>
+<details class="faq"><summary>Optional deep dive: comparing four production placement topologies</summary><div class="ans">
 <p>The book contrasts client, in-app server code, and middleware/gateway. In real distributed systems you choose between four concrete deployment topologies—and mature companies often layer two or three of them:</p>
 <table>
   <thead><tr><th>Placement</th><th>What runs on the wire</th><th>Pros</th><th>Cons</th></tr></thead>
@@ -129,6 +155,7 @@ Rate limiter --> Client: 429 Too Many Requests
     <tr><td><b>In-App Middleware / Library</b></td><td>Runs inside the API server after auth and request parsing, calling shared Redis.</td><td>Full business context (account tier, payload size, GraphQL query cost, DB rows).</td><td>Every language needs a library; rejected requests still burn app CPU and sockets.</td></tr>
   </tbody>
 </table>
+</div></details>
 
 <h4>Gateway or your own code? The book's four guidelines</h4>
 <ul>
@@ -137,7 +164,7 @@ Rate limiter --> Client: 429 Too Many Requests
   <li><b>Already have a gateway</b> doing authentication and IP allowlisting? Add rate limiting there.</li>
   <li><b>Building a rate limiting service takes time.</b> If you don't have the engineers to spare, a commercial gateway is the better option.</li>
 </ul>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“There's no single right place. I'll use defence in depth: coarse IP limits at the edge, standard per-user and per-endpoint limits in the API gateway (so rejected calls never burn app threads), and keep the option of an in-app cost limiter for expensive business operations like report exports. The client can cooperate, but it is never the enforcement point.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“There's no single right place. I'll use defence in depth: coarse IP limits at the edge, standard per-user and per-endpoint limits in the API gateway (so rejected calls never burn app threads), and keep the option of an in-app cost limiter for expensive business operations like report exports. The client can cooperate, but it is never the enforcement point.”</div>
 
 @topic ch04-token | must | Algorithm 1: token bucket | nav=Token bucket
 <div class="callout tip"><span class="ctitle">In one sentence</span>Every client has a bucket that refills with tokens at a steady rate; each request spends one token, and an empty bucket means “rejected”.</div>
@@ -207,7 +234,7 @@ d -> drop "no" bad
 </proscons>
 <div class="callout"><span class="ctitle">Real world</span>Amazon (API Gateway throttling) and Stripe both document that they use token buckets. In practice nobody runs a “refiller” thread: you store <code>tokens</code> and <code>last_refill_time</code>, and on each request compute how many tokens <i>would</i> have been added since then. Same behaviour, zero background work.</div>
 
-<h4>How lazy refill actually works in Redis (beyond the book)</h4>
+<details class="faq"><summary>Optional deep dive: atomic lazy-refill Lua script in Redis</summary><div class="ans">
 <p>If you have 30 million active buckets, running a background refiller thread to wake up every second and update 30 million keys would burn all your Redis CPU doing nothing. Instead, production systems use <b>lazy refill</b> inside a single atomic Redis Lua script executed via <code>EVALSHA</code>:</p>
 <pre><code>-- KEYS[1] = "rl:tb:{user_42}:post"
 -- ARGV    = [capacity, refill_rate_per_sec, now_ms, cost]
@@ -229,7 +256,8 @@ redis.call("HMSET", KEYS[1], "tokens", remaining, "ts", ARGV[3])
 redis.call("EXPIRE", KEYS[1], ttl_sec)
 return {1, math.floor(remaining), 0}           -- allowed</code></pre>
 <p>Notice three production details baked into those 15 lines: (1) <b>fractional token math</b> handles sub-second arrivals smoothly without rounding away refill credit; (2) <b>weighted <code>cost</code></b> lets a bulk export spend 10 tokens while a single read spends 1; and (3) <b>dynamic TTL</b> (<code>2 × full_refill_time</code>) automatically evicts idle buckets once they would have refilled to full anyway, keeping memory strictly proportional to <i>active</i> clients.</p>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Token bucket is my default for public APIs because it tolerates natural user bursts while enforcing a long-term average. Rather than a background refiller, I compute refills lazily inside a Redis Lua script and expire idle keys after twice the full-refill interval.”</div>
+</div></details>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“Token bucket is my default for public APIs because it tolerates natural user bursts while enforcing a long-term average. Rather than a background refiller, I compute refills lazily inside a Redis Lua script and expire idle keys after twice the full-refill interval.”</div>
 
 @topic ch04-leaky | must | Algorithm 2: leaking bucket | nav=Leaking bucket
 <div class="callout tip"><span class="ctitle">In one sentence</span>Requests wait in a fixed-size FIFO queue and are processed at a constant rate; if the queue is full, new requests are dropped.</div>
@@ -271,7 +299,9 @@ q -> out "outflow rate"
     <tr><td class="nw">1.0s–3.0s</td><td>Worker drains at 1 req/s</td><td><code>[R3, R4]</code> → <code>[R4]</code> → <code>[]</code></td><td>Downstream sees a perfectly flat 1 req/s stream, zero spikes.</td></tr>
   </tbody>
 </table>
-<p>Beyond the book: watch out for <b>connection and timeout coupling</b> when you use a FIFO queue on synchronous HTTP traffic. Every queued request holds an open socket and memory buffer on the gateway. If the queue takes 15 seconds to drain and the mobile client's HTTP timeout is 10 seconds, you end up processing requests whose callers already hung up (and possibly retried). That is why synchronous API gateways like NGINX (<code>limit_req ... nodelay</code>) or Shopify use the <i>leaky bucket as a meter</i> (GCRA / Generic Cell Rate Algorithm) to reject immediately instead of holding HTTP connections in a queue, reserving true FIFO queuing for asynchronous pipelines like outbound webhooks or bank settlement jobs.</p>
+<details class="faq"><summary>Optional deep dive: HTTP connection timeouts and leaky bucket as a meter (GCRA)</summary><div class="ans">
+<p>Watch out for <b>connection and timeout coupling</b> when you use a FIFO queue on synchronous HTTP traffic. Every queued request holds an open socket and memory buffer on the gateway. If the queue takes 15 seconds to drain and the mobile client's HTTP timeout is 10 seconds, you end up processing requests whose callers already hung up (and possibly retried). That is why synchronous API gateways like NGINX (<code>limit_req ... nodelay</code>) or Shopify use the <i>leaky bucket as a meter</i> (GCRA / Generic Cell Rate Algorithm) to reject immediately instead of holding HTTP connections in a queue, reserving true FIFO queuing for asynchronous pipelines like outbound webhooks or bank settlement jobs.</p>
+</div></details>
 
 <proscons>
 + Memory efficient, because the queue size is bounded.
@@ -280,7 +310,7 @@ q -> out "outflow rate"
 - Two parameters again, and they are not easy to tune.
 </proscons>
 {{errata:ch04-e-leaky}}
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Token bucket shapes what gets <i>in</i> and tolerates bursts. Leaky bucket shapes what comes <i>out</i> and never bursts. If the downstream is a bank that accepts 50 transactions per second, I want a leaky-bucket queue in front of it—with a strict queue timeout so we never charge a card after the caller gave up.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“Token bucket shapes what gets <i>in</i> and tolerates bursts. Leaky bucket shapes what comes <i>out</i> and never bursts. If the downstream is a bank that accepts 50 transactions per second, I want a leaky-bucket queue in front of it—with a strict queue timeout so we never charge a card after the caller gave up.”</div>
 
 @topic ch04-fixed | must | Algorithm 3: fixed window counter | nav=Fixed window
 <div class="callout tip"><span class="ctitle">In one sentence</span>Chop time into fixed windows, keep one counter per window, and reject once the counter hits the limit, until the next window starts.</div>
@@ -315,10 +345,11 @@ mark 1 3 "one rolling minute: 10 requests"
 + Resetting the quota at the end of a unit of time fits some use cases well (“1,000 calls per day, resets at midnight”).
 - A spike at the edge of two windows lets through more than the quota: up to 2× the limit.
 </proscons>
-<h4>On the wire and in Redis (beyond the book)</h4>
+<details class="faq"><summary>Optional deep dive: Redis key layout and the reset-boundary thundering herd</summary><div class="ans">
 <p>Implementation is two Redis commands against a key that embeds the floored window epoch, such as <code>rl:fw:{user_42}:search:1700000100</code> (where <code>1700000100 = floor(now / 60) * 60</code>). On each request, you call <code>INCR key</code> and, when the returned count is <code>1</code>, set <code>EXPIRE key 65</code> (a small buffer past 60s avoids edge races). Because the key name itself rotates every minute, old windows expire naturally with zero cleanup code.</p>
 <p>The hidden production danger of fixed windows is not just a single client sending 2× at the boundary—it is the <b>reset-boundary thundering herd</b>. If 50,000 clients get throttled during minute <code>2:00</code> and see <code>X-RateLimit-Reset: 2:01:00</code>, all 50,000 retry at <code>2:01:00.001</code> in lockstep, slamming your backend with an instantaneous spike far worse than steady traffic. Always pair fixed-window limits with randomized jitter on client retries (or switch to token bucket / sliding window counter).</p>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Fixed window counter is the cheapest to run—literally one <code>INCR</code> per request—so it's great for coarse daily billing quotas. I avoid it for per-second or per-minute backend protection because of the 2× boundary burst and synchronized reset storms.”</div>
+</div></details>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“Fixed window counter is the cheapest to run—literally one <code>INCR</code> per request—so it's great for coarse daily billing quotas. I avoid it for per-second or per-minute backend protection because of the 2× boundary burst and synchronized reset storms.”</div>
 
 @topic ch04-log | must | Algorithm 4: sliding window log | nav=Sliding log
 <div class="callout tip"><span class="ctitle">In one sentence</span>Keep the timestamp of every request; on each new request throw away timestamps older than the window, then count what's left.</div>
@@ -334,16 +365,16 @@ mark 1 3 "one rolling minute: 10 requests"
 <table>
   <thead><tr><th>Request at</th><th>Log after cleanup + insert</th><th>Size</th><th>Decision</th></tr></thead>
   <tbody>
-    <tr><td>1:00:01</td><td><code>[1:00:01]</code></td><td class="num">1</td><td>✓ allowed (the log was empty)</td></tr>
-    <tr><td>1:00:30</td><td><code>[1:00:01, 1:00:30]</code></td><td class="num">2</td><td>✓ allowed (2 is not larger than the limit)</td></tr>
-    <tr><td>1:00:50</td><td><code>[1:00:01, 1:00:30, 1:00:50]</code></td><td class="num">3</td><td>✗ rejected, but its timestamp <i>stays in the log</i></td></tr>
-    <tr><td>1:01:40</td><td>window is now [1:00:40, 1:01:40): drop 1:00:01 and 1:00:30 → <code>[1:00:50, 1:01:40]</code></td><td class="num">2</td><td>✓ allowed</td></tr>
+    <tr><td>1:00:01</td><td><code>[1:00:01]</code></td><td class="num">1</td><td><b>Allowed</b> (the log was empty)</td></tr>
+    <tr><td>1:00:30</td><td><code>[1:00:01, 1:00:30]</code></td><td class="num">2</td><td><b>Allowed</b> (2 is not larger than the limit)</td></tr>
+    <tr><td>1:00:50</td><td><code>[1:00:01, 1:00:30, 1:00:50]</code></td><td class="num">3</td><td><b>Rejected</b>, but its timestamp <i>stays in the log</i></td></tr>
+    <tr><td>1:01:40</td><td>window is now [1:00:40, 1:01:40): drop 1:00:01 and 1:00:30 → <code>[1:00:50, 1:01:40]</code></td><td class="num">2</td><td><b>Allowed</b></td></tr>
   </tbody>
 </table>
 <p>(Real logs store Unix timestamps; the readable times are just for the example.)</p>
 <div class="callout"><span class="ctitle">A design choice hiding in that table</span>Notice that the rejected request at 1:00:50 still counts against the client afterwards. That's deliberate in the implementation the book cites: a client that keeps hammering while throttled keeps itself throttled. You can also choose <i>not</i> to record rejected requests; then the limit means “2 <i>accepted</i> requests per minute”. Either is defensible. Just know which one you built.</div>
 
-<h4>In Redis (and a subtle bug to catch in interviews)</h4>
+<details class="faq"><summary>Optional deep dive: Redis sorted-set commands, the same-millisecond ZADD bug, and real memory cost</summary><div class="ans">
 <p>The classic textbook pattern runs four commands inside a Redis transaction:</p>
 <pre><code>MULTI
 ZREMRANGEBYSCORE rl:log:{user42} 0 (now_ms - 60000)   # drop timestamps outside the window
@@ -354,12 +385,13 @@ EXEC</code></pre>
 <div class="callout warn"><span class="ctitle">Watch out: the same-millisecond ZADD bug</span>Many tutorials write <code>ZADD key now now</code>, using the timestamp as both the score and the member. Because a Redis sorted set deduplicates members, two concurrent requests arriving in the same millisecond overwrite each other instead of adding a second entry—silently undercounting bursts! Always make the member unique (e.g., <code>now_ms:request_id</code> or a monotonic sequence) while keeping <code>now_ms</code> as the score. Also note that <code>MULTI/EXEC</code> cannot branch on the <code>ZCARD</code> result: if you do <i>not</i> want rejected requests to pollute the log, move those commands into a Lua script and call <code>ZADD</code> only when <code>ZCARD &lt; limit</code>.</div>
 
 <p><b>Memory reality check:</b> A Redis sorted set stores both a skip list and a hash table per entry. Even with short unique members, each timestamp entry costs roughly <b>64–80 bytes</b> in real Redis memory (far more than a raw 8-byte integer). For a low limit like 5 login attempts per 15 minutes, 5 × 80 B = 400 B per user—completely negligible. For a high-volume API at 1,000 requests/minute across 1M active users, that is 80 GB of RAM just for timestamps, plus <code>O(log N + M)</code> CPU on every request to prune expired members.</p>
+</div></details>
 
 <proscons>
 + Very accurate: in <i>any</i> rolling window the accepted requests never exceed the limit.
 - Memory hungry: one timestamp per request, and even rejected requests may leave a timestamp behind.
 </proscons>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Sliding window log is my pick for strict, low-volume security rules like 5 failed logins per 15 minutes—memory is tiny and there is zero boundary leak. For high-RPS APIs, storing every timestamp blows up Redis RAM, so I switch to token bucket or sliding window counter.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“Sliding window log is my pick for strict, low-volume security rules like 5 failed logins per 15 minutes—memory is tiny and there is zero boundary leak. For high-RPS APIs, storing every timestamp blows up Redis RAM, so I switch to token bucket or sliding window counter.”</div>
 
 @topic ch04-swc | must | Algorithm 5: sliding window counter | nav=Sliding counter
 <div class="callout tip"><span class="ctitle">In one sentence</span>Keep just two counters (this window and the previous one) and <i>estimate</i> the rolling count by weighting the previous window by how much of it the rolling window still covers.</div>
@@ -381,15 +413,16 @@ mark 0.3 1.3 "rolling minute = 70% of previous + 30% of current"
 
 <widget name="window-counter"/>
 
-<p>There is a second way to implement the same idea (the book only points to a reference for it): keep many small sub-window counters inside a single Redis Hash—say 60 one-second buckets for a 1-minute window—incrementing <code>HINCRBY key (sec % 60) 1</code> and summing all non-expired buckets. That bounds memory at 60 integers per client (instead of one entry per request) while shrinking the approximation error from 1 minute down to 1 second.</p>
-
-<h4>When the two-counter approximation is right—and when it isn't (beyond the book)</h4>
-<p>In the example above (limit 7/min, 5 in the previous minute, 3 in the current minute, 30% elapsed), the formula estimates <code>3 + 5 × 0.7 = 6.5</code> because it assumes the 5 previous requests were spread evenly. Look at the two extremes:</p>
+<p>There is also a second way to implement this idea (the book links to it in its references): split each window into smaller sub-buckets (for example, 60 one-second counters inside a minute) and sum them up.</p>
+<details class="faq"><summary>Optional deep dive: sub-window buckets, approximation edge cases, and Redis key layout</summary><div class="ans">
+<p>With sub-window buckets, you store 60 one-second counters inside a single Redis Hash—incrementing <code>HINCRBY key (sec % 60) 1</code> and summing all non-expired buckets. That bounds memory at 60 integers per client (instead of one entry per request) while shrinking the approximation error from 1 minute down to 1 second.</p>
+<p><b>When the two-counter approximation is right—and when it isn't:</b> In the example above (limit 7/min, 5 in the previous minute, 3 in the current minute, 30% elapsed), the formula estimates <code>3 + 5 × 0.7 = 6.5</code> because it assumes the 5 previous requests were spread evenly. Look at the two extremes:</p>
 <ul>
   <li><b>All 5 arrived at 0:00:58 (end of previous minute):</b> The true rolling count is <code>3 + 5 = 8</code> (over the limit of 7), yet the formula estimates 6.5 and <i>wrongly allows</i> the request.</li>
   <li><b>All 5 arrived at 0:00:02 (start of previous minute):</b> All 5 have already aged out of the rolling 60s window! The true count is <code>3</code>, yet the formula estimates 6.5 and will <i>wrongly reject</i> two requests later.</li>
 </ul>
 <p>In Redis, you store two keys co-located on the same cluster shard using hash tags—<code>rl:swc:{user42}:1700000040</code> (previous minute) and <code>rl:swc:{user42}:1700000100</code> (current minute), each with <code>TTL = 2 × window</code> (120 seconds)—and run the weighted check + <code>INCR</code> atomically in one Lua script.</p>
+</div></details>
 
 <proscons>
 + Smooths out spikes, because the rate is based on the average rate of the previous window.
@@ -397,11 +430,11 @@ mark 0.3 1.3 "rolling minute = 70% of previous + 30% of current"
 - An approximation: it assumes the previous window's requests were evenly spread. Not suitable when the look-back window must be strict.
 </proscons>
 <div class="callout"><span class="ctitle">How bad is the approximation?</span>Cloudflare measured it on 400 million requests from 270,000 distinct sources: only <b>0.003%</b> of requests were wrongly allowed or wrongly rate limited, and the estimated rate differed from the real rate by 6% on average. For protecting a service, that's plenty.</div>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“If the interviewer asks for low memory <i>without</i> fixed-window boundary bursts, sliding window counter is the sweet spot: two Redis counters, one Lua script, and Cloudflare's 0.003% error rate. I only avoid it for strict billing or security limits where an adversarial burst could exploit the uniform-distribution assumption.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“If the interviewer asks for low memory <i>without</i> fixed-window boundary bursts, sliding window counter is the sweet spot: two Redis counters, one Lua script, and Cloudflare's 0.003% error rate. I only avoid it for strict billing or security limits where an adversarial burst could exploit the uniform-distribution assumption.”</div>
 
 @topic ch04-arch | must | High-level architecture: counters in Redis | nav=Architecture
-<div class="callout tip"><span class="ctitle">In one sentence</span>All five algorithms boil down to “keep a small piece of state per client and check it on every request”, so the architecture question is simply: where does that state live?</div>
-<p>Not in a database on disk: every request would pay for a disk access. An <b>in-memory cache</b> is the natural home, because it is fast and supports time-based expiry. Redis is the usual pick, and two of its commands do most of the work:</p>
+<div class="callout tip"><span class="ctitle">In one sentence</span>All five algorithms boil down to “keep a small piece of state per client and check it on every request”, so our v1 architecture is simply: middleware in front of the API servers, talking to fast in-memory counters in Redis.</div>
+<p>Now that we know where the limiter sits and how the algorithms count requests, let's put together our <b>first working architecture (v1)</b>. Where should we store the counters? Not in a database on disk, because every request would pay for a slow disk access. An <b>in-memory cache</b> is the natural home: it is fast and supports time-based expiry. Redis is the standard pick, and two of its commands do most of the work:</p>
 <ul>
   <li><code>INCR</code>: increase a stored counter by 1.</li>
   <li><code>EXPIRE</code>: set a timeout on the counter; when it runs out, the counter is deleted automatically.</li>
@@ -422,9 +455,9 @@ rl -> c "429" bad curve=42
   <li>Limit reached: the request is rejected.</li>
   <li>Limit not reached: the request is forwarded to the API servers, and the middleware increments the counter and saves it back to Redis.</li>
 </ol>
-<div class="callout warn"><span class="ctitle">Spot the bug before the interviewer does</span>“Fetch, check, then increment” is three separate steps. Two requests arriving together can both read the same value. The book returns to this in the deep dive (the race condition); a strong candidate flags it right here: “I'll make check-and-increment a single atomic operation.”</div>
+<div class="callout warn"><span class="ctitle">Spot the bug before the interviewer does</span>“Fetch, check, then increment” is three separate steps. Two requests arriving together can both read the same value. We will fix this in Step 3 (the race condition); a strong candidate flags it right here: “I'll make check-and-increment a single atomic operation.”</div>
 
-<h4>Wire-level API contracts &amp; Redis key-space design (beyond the book)</h4>
+<details class="faq"><summary>Optional deep dive: Envoy-style gRPC wire contract and Redis Cluster key-space layout</summary><div class="ans">
 <p>The book keeps the architecture at the box-and-arrow level. In a Senior/Staff interview, sketching the exact wire contract—both the external HTTP surface and the internal gRPC RPC if the rate limiter is a standalone service—shows you have actually shipped one.</p>
 <p><b>1. Internal Gateway → Rate-Limiter Service gRPC contract</b> (modeled after Envoy's <code>ShouldRateLimit</code> API):</p>
 <pre><code>// gRPC: ratelimit.v1.RateLimitService/ShouldRateLimit (timeout: 5 ms)
@@ -453,8 +486,16 @@ rl -> c "429" bad curve=42
   ]
 }</code></pre>
 <p><b>2. Redis key-space &amp; cluster layout:</b> Every rate-limit key follows a deterministic template with a Redis Cluster <b>hash tag</b> in curly braces: <code>rl:{domain}:{algorithm}:{identity}:{rule_id}</code>, for example <code>rl:public_api:tb:{usr_88412}:posts_per_sec</code>. Why the braces? Redis Cluster shards by <code>CRC16(hash_tag) mod 16384</code>. Wrapping <code>{usr_88412}</code> guarantees that multi-key Lua scripts for the same user (such as current and previous windows in Sliding Window Counter) land on the exact same shard and never fail with <code>CROSSSLOT</code>. Because counters are disposable, disable RDB snapshots and AOF disk writes on rate-limiter Redis nodes so background <code>fork()</code> pauses never cause latency spikes.</p>
+</div></details>
 
 @topic ch04-rules | good | Step 3: rules, the 429 response and its headers | nav=Rules & headers
+<p><b>What is missing from our simple v1 design (Figure 4-12)?</b> Two important questions are still unanswered:</p>
+<ul>
+  <li>How are rate limiting rules created, and where are they stored?</li>
+  <li>How do we handle requests that are rate limited—and how do we tell the client?</li>
+</ul>
+<p><b>Here is what we add to fix both:</b> a rules config store (cached in memory by workers) and clear HTTP 429 responses with rate-limit headers.</p>
+
 <h4>Where rules come from</h4>
 <p>The book peeks inside Lyft's open-source rate limiting service (the project now lives under the Envoy organisation). Rules are small YAML files. This one allows at most 5 marketing messages per day:</p>
 <pre><code>domain: messaging
@@ -475,7 +516,7 @@ descriptors:
 <p>Rules like these are written in configuration files and saved on disk.</p>
 {{errata:ch04-e-yaml}}
 
-<h4>Control-plane database schema &amp; Admin REST API (beyond the book)</h4>
+<details class="faq"><summary>Optional deep dive: production rule control plane, SQL schema, and Admin REST API</summary><div class="ans">
 <p>Saving raw YAML on local disk works for a single cluster, but at large-company scale you need a <b>Rule Control Plane</b> so engineers and automated abuse systems can update limits safely without redeploying gateways. In practice, rules live in a durable relational store (PostgreSQL) and are compiled into immutable, versioned snapshots pulled by gateway workers:</p>
 <table>
   <thead><tr><th>Table / Column</th><th>Type</th><th>Key / Index &amp; Purpose</th></tr></thead>
@@ -518,6 +559,7 @@ ETag: "v43"
 # Listing rules uses cursor pagination (never OFFSET on changing tables):
 GET /v1/admin/rules?domain=public_api&amp;limit=50&amp;cursor=eyJ2IjoxNzAwfQ==</code></pre>
 <p><b>Multi-rule evaluation order:</b> One incoming request often matches multiple rules at once—say, a global endpoint cap, an IP cap, and a per-user tier cap. The limiter evaluates all matching descriptors in a single pipelined batch. If <i>any</i> rule returns <code>OVER_LIMIT</code>, the request is rejected with the tightest <code>Retry-After</code>, and ideally you avoid burning tokens on the other buckets (or evaluate cheapest/strictest first).</p>
+</div></details>
 
 <h4>When a request exceeds the limit</h4>
 <p>The API returns HTTP <b>429 Too Many Requests</b>. Depending on the use case you may also <b>enqueue</b> the rate-limited request to process later. For example, if orders are being throttled because the system is overloaded, you keep those orders and work through them when things calm down instead of throwing away revenue.</p>
@@ -533,7 +575,8 @@ GET /v1/admin/rules?domain=public_api&amp;limit=50&amp;cursor=eyJ2IjoxNzAwfQ==</
     <tr><td><code>RateLimit-Policy</code>, <code>RateLimit</code></td><td>The quota policy (<code>"default";q=100;w=60</code>) and what's currently available under it (<code>"default";a=0;w=30</code>).</td><td>IETF HTTPAPI working-group <b>draft</b>, intended to replace the <code>X-</code> family. Parameter names have changed between revisions, so check the current draft before you ship it.</td></tr>
   </tbody>
 </table>
-<p>So a throttled client sees a complete wire response with machine-readable headers and a structured JSON body for debugging:</p>
+<details class="faq"><summary>Optional deep dive: full HTTP 429 wire response example</summary><div class="ans">
+<p>A throttled client sees machine-readable headers alongside a structured JSON body for debugging:</p>
 <pre><code>HTTP/1.1 429 Too Many Requests
 Content-Type: application/json
 Retry-After: 30
@@ -550,9 +593,11 @@ X-Request-Id: req_01J9X7K2M4N8P0Q3R5S7T9
     "retry_after_seconds": 30
   }
 }</code></pre>
+</div></details>
 {{errata:ch04-e-retry}}
 
 @topic ch04-detail | must | The detailed design, end to end | nav=Detailed design
+<p><b>How the pieces now fit together (v2 architecture):</b> we combine our v1 middleware and Redis counters with the new rules cache (kept fresh by background workers) and the 429 / message-queue handling.</p>
 <diagram caption="Figure 4-13 · Detailed design of the rate limiter">
 client c "Client" @0,1
 lb rl "Rate limiter\n~middleware" @1.5,1
@@ -574,21 +619,25 @@ rl --> dropped "option 1" bad
 rl --> mq "option 2" bad
 </diagram>
 <ol class="flow">
-  <li><b>Rules live on disk (or in the control-plane store).</b> Workers pull compiled rule snapshots every few seconds (or receive push notifications via etcd/ZooKeeper) and swap an immutable pointer in the gateway's local memory cache, so the hot path never touches disk or the rule database.</li>
-  <li>A client request hits the <b>rate limiter middleware</b> first (~10 µs to parse headers, JWT/API key, and route into descriptors).</li>
-  <li>The middleware looks up matching rules in its local in-process cache (~1 µs), then sends a single pipelined Lua <code>EVALSHA</code> call to the local-AZ <b>Redis</b> cluster (~0.3–0.8 ms) to fetch, refill, check, and update the counters atomically.</li>
-  <li><b>Not rate limited</b> → attach <code>X-RateLimit-Limit</code> and <code>X-RateLimit-Remaining</code> headers and forward the request to the API servers. Total added latency: under <b>1–2 ms at p99</b>.</li>
-  <li><b>Rate limited</b> → return <b>429 Too Many Requests</b> + <code>Retry-After</code> to the client. The request itself is either <b>dropped</b> immediately (Option 1) or <b>forwarded to a message queue</b> to be processed later (Option 2).</li>
+  <li><b>Rules are stored on disk.</b> Background workers frequently pull rules from disk and store them in an in-memory cache so the hot request path never touches disk.</li>
+  <li>When a client sends a request, it hits the <b>rate limiter middleware</b> first.</li>
+  <li>The middleware loads the matching rules from the rules cache and fetches the client's counter and last request timestamp from <b>Redis</b>.</li>
+  <li><b>Not rate limited</b> → the request is forwarded to the API servers (with rate-limit headers attached).</li>
+  <li><b>Rate limited</b> → the middleware returns <b>429 Too Many Requests</b> (plus <code>Retry-After</code>) to the client. Meanwhile, the request is either <b>dropped</b> (Option 1) or <b>forwarded to a message queue</b> to be processed later (Option 2).</li>
 </ol>
 <h4>When does Option 2 (enqueue for later) actually make sense?</h4>
 <p>Be careful with the book's “forward to a message queue” arrow in an interview: you cannot enqueue a synchronous <code>GET /feed</code> and expect the browser to wait. Option 2 only works for <b>asynchronous, write-heavy workflows</b>—order ingestion, webhook delivery, analytics events, or batch exports—where the client accepts an immediate <code>202 Accepted</code> (with a job ID to poll) or an async callback. Even then, the queue itself must be bounded with a dead-letter policy and per-tenant quota, or one noisy customer fills Kafka/SQS and delays everyone else's orders.</p>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Two data paths with very different speeds: rules change rarely and are pulled into an immutable local cache by workers; counters change on every request and live in local-AZ Redis. Keeping them separate is what holds our p99 overhead under 2 ms. And I'll only use the message-queue fallback for async write endpoints like order capture—never for synchronous reads.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“Two data paths with very different speeds: rules change rarely and are pulled into a fast local cache by workers; counters change on every request and live in Redis. Keeping them separate is what keeps our overhead tiny. And I'll only use the message-queue fallback for async write endpoints like orders—never for synchronous reads.”</div>
 
 @topic ch04-distributed | must | Rate limiting in a distributed environment: races and synchronisation | nav=Races & sync
-<p>One server, one thread: easy. Many servers and many concurrent requests: two classic problems.</p>
+<p><b>What goes wrong with our v2 design when we scale up?</b> Building a rate limiter that works on one server with one thread is easy. Once we scale to multiple servers and concurrent requests, two classic problems appear:</p>
+<ol>
+  <li><b>Race condition</b> — two requests read and update the same counter at the same time.</li>
+  <li><b>Synchronisation issue</b> — multiple rate limiter servers don't share the same counts.</li>
+</ol>
 
 <h4>Problem 1: the race condition</h4>
-<p>The naive limiter does three things: read the counter from Redis, check whether <code>counter + 1</code> exceeds the threshold, and if not, write the incremented value back. Now let two requests run that at the same time while the counter is 3:</p>
+<p><b>What goes wrong:</b> our naive limiter does three separate steps—read the counter from Redis, check whether <code>counter + 1</code> exceeds the threshold, and if not, write the incremented value back. Now let two requests run that at the same time while the counter is 3:</p>
 <diagram type="seq" caption="Figure 4-14 · Two requests read 3, both write 4. The correct value is 5">
 actors: Request 1 | Redis counter | Request 2
 note Redis counter: counter = 3
@@ -601,15 +650,15 @@ Request 2 -> Redis counter: check, then write 4
 note Redis counter: counter = 4 (should be 5)
 </diagram>
 <p>Each request believes it wrote the right value. One increment is lost, and with it one request slipped past the limit. Under heavy concurrency that leak adds up.</p>
-<p><b>Locks</b> are the obvious fix, and the slow one: every request would queue up behind a lock. Two better strategies are commonly used:</p>
+<p><b>What we add to fix it:</b> <b>Locks</b> are the obvious fix, and the slow one—every request would wait in line behind a lock. Two much faster strategies are commonly used instead:</p>
 <ul>
   <li><b>A Lua script.</b> Redis runs a script as one uninterruptible unit, so “read, decide, write” becomes a single atomic step with one network round trip. This is how you implement a token bucket in Redis.</li>
   <li><b>Redis sorted sets</b> (for the sliding window log): remove old entries, add the new one and count, all inside one <code>MULTI</code>/<code>EXEC</code> transaction, as shown in the sliding window log topic.</li>
 </ul>
 <div class="callout"><span class="ctitle">The simplest fix for plain counters</span>Flip the order: <code>INCR</code> first, then compare the number it returns with the limit. <code>INCR</code> is atomic, so two concurrent requests get 4 and 5, never 4 and 4. Just be careful to set the expiry atomically too (in the same script, or create the key with <code>SET key 0 EX 60 NX</code> first); otherwise a crash between <code>INCR</code> and <code>EXPIRE</code> leaves a counter that never resets.</div>
 
-<h4>Problem 2: synchronisation</h4>
-<p>One rate limiter server won't carry millions of users, so you run several. The web tier is stateless, so a client's next request may land on a different limiter. If each limiter keeps its own counters, limiter 1 knows nothing about what client 2 did on limiter 2, and nobody enforces the real limit.</p>
+<h4>Problem 2: synchronisation across servers</h4>
+<p><b>What goes wrong:</b> one rate limiter server won't carry millions of users, so you run several. Because the web tier is stateless, a client's next request may land on a different limiter. If each limiter keeps its own counters, limiter 1 knows nothing about what client 2 did on limiter 2, and nobody enforces the real limit.</p>
 <diagram caption="Figure 4-15 · Each limiter keeps its own counters, but requests can land on either one">
 client c1 "Client 1" @0,0
 client c2 "Client 2" @0,1.2
@@ -620,7 +669,7 @@ c2 -> r2
 c1 --> r2 bad
 c2 --> r1 bad
 </diagram>
-<p><b>Sticky sessions</b> (always send a client to the same limiter) would work on paper, but the book rightly calls them neither scalable nor flexible: you lose free load balancing, and adding or losing a node reshuffles clients. The better approach is a <b>centralised data store</b> such as Redis that every limiter reads and writes:</p>
+<p><b>What we add to fix it:</b> <b>Sticky sessions</b> (always send a client to the same limiter) would work on paper, but the book rightly calls them neither scalable nor flexible—you lose even load balancing, and adding or losing a server reshuffles clients. The better approach is a <b>centralised data store</b> such as Redis that every limiter reads and writes:</p>
 <diagram caption="Figure 4-16 · Stateless limiters sharing one Redis">
 client c1 "Client 1" @0,0
 client c2 "Client 2" @0,1.2
@@ -634,40 +683,52 @@ c2 --> r1
 r1 <-> redis
 r2 <-> redis
 </diagram>
+<p><b>How this fits into our final interview architecture:</b> all rate limiter nodes stay stateless behind the load balancer, read rules from their local in-memory caches, and run atomic Lua or sorted-set checks against one shared Redis cluster.</p>
 
-<h4>Scaling past one Redis shard: sharding, hash tags, and local token leasing (beyond the book)</h4>
+<details class="faq"><summary>Optional deep dive: sharding Redis Cluster, hash tags, and local token leasing for hot keys</summary><div class="ans">
 <p>A single Redis primary handles roughly 80k–150k Lua executions per second on one CPU core. At 500k–1M RPS, you shard across a <b>Redis Cluster</b> (16,384 hash slots split across, say, 8–16 primary shards, each with an in-AZ replica for failover). Two Staff-level nuances make or break that cluster:</p>
 <ul>
   <li><b>Co-locate multi-key rules with hash tags:</b> Any Lua script that reads two keys (such as the current and previous windows in Sliding Window Counter) requires both keys on the same shard. Put the entity ID inside braces—<code>rl:swc:{user42}:1700000100</code>—so Redis hashes only <code>user42</code>.</li>
   <li><b>Local token leasing (batching) for ultra-hot global limits:</b> What if one rule is a <i>global</i> cap of 200,000 RPS on <code>POST /checkout</code>? Every request hits the exact same Redis key on one single shard, pegging that core at 100% CPU. The fix: instead of calling Redis for 1 token per request, each gateway node leases a batch (say, 50 tokens at a time) from Redis into local memory and decrements locally with zero network hops—cutting Redis QPS on that hot key by 50× at the cost of tiny bounded overshoot if a node crashes mid-lease.</li>
 </ul>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“To eliminate read-modify-write races without slow distributed locks, I run token-bucket refill and check inside a single Redis Lua script called via <code>EVALSHA</code>. All gateway nodes stay stateless and share a Redis Cluster sharded by user ID—and for a hot global rule that would overwhelm one shard, I switch to batched local token leases.”</div>
+</div></details>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“To eliminate read-modify-write races without slow locks, I run token-bucket refill and check inside a single Redis Lua script. All rate limiter nodes stay stateless and share a central Redis cluster—and if a single global rule gets too hot for one shard, I batch-lease tokens locally.”</div>
 
 @topic ch04-perf | good | Performance and monitoring | nav=Performance
+<p><b>What goes wrong once users are spread around the world, or after the limiter goes live?</b> Two final upgrades round out the design: keeping latency low across regions, and monitoring whether our rules and algorithm actually work in the wild.</p>
+
 <h4>Performance optimisation</h4>
 <ul>
-  <li><b>Go multi-data-center, or to the edge.</b> A limiter in one region means high latency for users far from it: a round trip from Frankfurt to US-East is ~80–95 ms, blowing past a 2 ms rate-limiter budget by 40×. Cloud providers run edge locations around the world and route each request to the nearest one automatically via Anycast or GeoDNS. Cloudflare, the book's example, had 194 edge locations (cities) in May 2020 and lists well over 300 today.</li>
-  <li><b>Synchronise with eventual consistency.</b> Don't make every request wait for a global agreement on a counter. Let each region count locally against its own Redis cluster and reconcile deltas asynchronously in the background (the consistency models are covered in <a href="#/ch/ch06">Chapter 6</a>). In practice, three patterns work well depending on strictness:
-    <ul>
-      <li><b>Async delta gossip / CRDT G-Counters:</b> Every 1–5 seconds, each region broadcasts its per-key increment deltas to peers. Fast and highly available; can overshoot a global limit by roughly one sync interval of cross-region traffic.</li>
-      <li><b>Dynamic regional quota leasing:</b> A central coordinator splits a 1,000 req/min global quota across regions based on recent traffic share (e.g., 600 US, 300 EU, 100 APAC) and rebalances every few seconds. Zero overshoot, slight under-utilisation if traffic shifts abruptly.</li>
-      <li><b>Geo-sticky routing:</b> Because Anycast/GeoDNS naturally routes a given user to the same nearby PoP, 99%+ of a single user's traffic already hits one regional Redis cluster.</li>
-    </ul>
-  </li>
+  <li><b>Go multi-data-center, or to the edge.</b> A limiter in a single region adds huge latency for users far away (a round trip from Europe to US-East takes ~80–95 ms). Cloud providers run edge locations around the world and automatically route each request to the nearest one. Cloudflare, the book's example, had 194 edge locations (cities) in May 2020 and lists well over 300 today.</li>
+  <li><b>Synchronise with eventual consistency.</b> Don't make every request wait for a global agreement on a counter. Let each region count locally against its own Redis cluster and sync updates asynchronously in the background (the consistency models are covered in <a href="#/ch/ch06">Chapter 6</a>).</li>
 </ul>
+<details class="faq"><summary>Optional deep dive: three multi-region synchronisation patterns</summary><div class="ans">
+<ul>
+  <li><b>Async delta gossip / CRDT G-Counters:</b> Every 1–5 seconds, each region broadcasts its per-key increment deltas to peers. Fast and highly available; can overshoot a global limit by roughly one sync interval of cross-region traffic.</li>
+  <li><b>Dynamic regional quota leasing:</b> A central coordinator splits a 1,000 req/min global quota across regions based on recent traffic share (e.g., 600 US, 300 EU, 100 APAC) and rebalances every few seconds. Zero overshoot, slight under-utilisation if traffic shifts abruptly.</li>
+  <li><b>Geo-sticky routing:</b> Because Anycast/GeoDNS naturally routes a given user to the same nearby PoP, 99%+ of a single user's traffic already hits one regional Redis cluster.</li>
+</ul>
+</div></details>
 {{errata:ch04-e-edge}}
 
 <h4>Monitoring and safe rule rollouts</h4>
 <p>Once the limiter is live, gather analytics to check two things:</p>
 <ul>
-  <li><b>Is the algorithm effective?</b> Example: during a flash sale the limiter turns out to be useless against the sudden burst, or a rigid queue rejects legitimate shoppers who click twice. Then switch to an algorithm that handles bursts well; token bucket is a good fit.</li>
-  <li><b>Are the rules effective?</b> Example: rules that are too strict drop many valid requests. Then relax them.</li>
+  <li><b>Is the algorithm effective?</b> Example: during a flash sale the limiter turns out to be ineffective against sudden bursts, or a rigid queue rejects legitimate shoppers who click twice. Switch to an algorithm that handles bursts well; token bucket is a good fit.</li>
+  <li><b>Are the rules effective?</b> Example: rules that are too strict drop many valid requests. Relax them.</li>
 </ul>
-<p>Going deeper than the book: in production, never push a new or tightened rule straight to <code>ENFORCE</code>. Always ship it in <b>Shadow Mode (dry-run)</b> first—the limiter runs the full Redis check and emits a metric/log for every request that <i>would</i> have been rejected, while still forwarding the call upstream. Once the dashboard confirms the false-positive rate is near zero, flip the rule to <code>ENFORCE</code>. Track four core SLI dashboards per rule: <b>allowed vs. 429 rate</b>, <b>top-N throttled identities</b> (to spot NAT'd offices vs. bots), <b>limiter p50/p99 latency</b>, and <b>Redis timeout / circuit-breaker open count</b>.</p>
+<p>One practical habit worth mentioning in an interview: roll out new or tightened rules in <b>Shadow Mode (dry-run)</b> first—log what <i>would</i> have been blocked without actually rejecting traffic—and only switch to enforcing once the numbers look clean.</p>
 
 @topic ch04-failures | good | Production failure-mode playbook: what breaks first at 10× scale | nav=Failure playbook
-<div class="callout tip"><span class="ctitle">In one sentence</span>The book stops at happy-path architecture; Senior and Staff interviews are won by predicting how the rate limiter itself breaks at 10× traffic and designing guardrails before the interviewer asks.</div>
-<p>Because the rate limiter sits in front of <i>every</i> API request, a bug inside it can take down the entire company faster than a bug in any individual microservice. Here are the six production failure modes that hit real rate limiters first:</p>
+<div class="callout tip"><span class="ctitle">In one sentence</span>Because the rate limiter sits in front of <i>every</i> API request, a bug or slowdown inside it can take down the whole product—so you need simple guardrails before traffic spikes 10×.</div>
+<p>The book stops at the happy-path architecture. In a Senior or Staff interview, naming the three most common failure modes—and how you defend against them—shows real-world experience:</p>
+<ul>
+  <li><b>Redis gets slow (a gray failure):</b> Worse than a hard crash, because gateway threads pile up waiting for replies. Fix: a tight 2–5 ms timeout, a circuit breaker, and a per-rule fallback (fail-open + local memory bucket, or fail-closed for money/auth).</li>
+  <li><b>One hot key overloads a Redis shard:</b> A viral user or a single global rule (like <code>/checkout</code>) sends all traffic to one shard. Fix: let each gateway lease small batches of tokens locally instead of hitting Redis on every request.</li>
+  <li><b>A bad rule push blocks real users:</b> A typo sets a limit to 5 instead of 5,000. Fix: test in Shadow Mode first, roll out gradually, and keep one-click rollback.</li>
+</ul>
+
+<details class="faq"><summary>Optional deep dive: full 6-failure-mode matrix (blast radius, metrics, mitigations)</summary><div class="ans">
 <table>
   <thead><tr><th>Failure Mode</th><th>Blast Radius</th><th>Detection Metric</th><th>Concrete Mitigation</th></tr></thead>
   <tbody>
@@ -709,10 +770,11 @@ r2 <-> redis
     </tr>
   </tbody>
 </table>
+</div></details>
 
-<h4>Deep dive on the deadliest one: why a slow Redis is worse than a dead Redis</h4>
-<p>When a Redis node crashes hard, the kernel sends TCP <code>RST</code> in under a millisecond—your gateway fails open immediately and users barely notice. When Redis suffers a <b>gray failure</b> (packet loss, GC pause, or an accidental <code>KEYS *</code> command blocking Redis's single thread for 3 seconds), every gateway thread blocks waiting for a reply. At 50,000 RPS, a 3-second stall holds <b>150,000 concurrent connections</b> open in the gateway—crashing the gateway from memory exhaustion even though the upstream API servers are 99% idle. The fix is non-negotiable: a tight <code>3–5 ms</code> Redis socket timeout, a bounded connection pool, and a circuit breaker that trips open in under 1 second and routes traffic to a local in-memory fallback bucket while alerting on-call.</p>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Before we wrap up, there are two failure modes I'd proactively harden against at 10× scale: a gray Redis stall—which I neutralize with a 5 ms timeout, a circuit breaker, and a local <code>limit ÷ N</code> fallback—and hot keys on global rules, which I solve with batched local token leasing so one key can never pin a Redis shard.”</div>
+<h4>Why a slow Redis is worse than a dead Redis</h4>
+<p>When a Redis node crashes hard, the network returns an error in under a millisecond—your gateway fails open immediately and users barely notice. When Redis hangs for 3 seconds instead of crashing, every gateway thread blocks waiting for a reply. At 50,000 requests per second, a 3-second stall holds <b>150,000 open requests</b> in the gateway, crashing the gateway from memory exhaustion even though the API servers behind it are completely healthy. The fix is simple and non-negotiable: a tight <b>3–5 ms timeout</b>, a bounded connection pool, and a circuit breaker that falls back to a local in-memory bucket while alerting on-call.</p>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“Before we wrap up, two failure modes I'd guard against up front: a slow Redis hang—handled with a 5 ms timeout, circuit breaker, and local fallback—and a hot global key, handled with batched local token leasing so one key can never overwhelm a shard.”</div>
 
 @topic ch04-whatif | must | What if the interviewer said otherwise? | whatif | nav=What if…?
 <p>The scoping Q&amp;A closed five doors. Good interviewers reopen them (“and what if it <i>were</i> client-side?”), so here is each branch replayed with the other answer, plus one more that comes from the “accurate” requirement.</p>
@@ -822,7 +884,7 @@ r2 <-> redis
   <li><b>Catch exceptions and errors</b> (specifically HTTP <code>429</code> and <code>503</code>) so the client degrades gracefully instead of crashing or retrying infinitely.</li>
   <li><b>Add sufficient back-off time to retry logic:</b> honour <code>Retry-After</code> when present; otherwise use <b>exponential backoff with full jitter</b>: <code>sleep = random(0, min(cap, base × 2<sup>attempt</sup>))</code>. Without random jitter, thousands of throttled clients retry in lockstep and create a secondary retry storm.</li>
 </ul>
-<h4>45-minute whiteboard pacing blueprint (beyond the book)</h4>
+<details class="faq"><summary>Optional deep dive: 45-minute interview pacing blueprint</summary><div class="ans">
 <table>
   <thead><tr><th>Time</th><th>Phase</th><th>What wins Senior / Staff credit</th></tr></thead>
   <tbody>
@@ -832,7 +894,8 @@ r2 <-> redis
     <tr><td class="nw">35–45 min</td><td><b>Failures &amp; wrap-up</b></td><td>Proactively bring up gray Redis failures (5 ms timeout + circuit breaker + local fallback), hot keys (token leasing), multi-region eventual consistency, and Shadow Mode rollouts.</td></tr>
   </tbody>
 </table>
-<div class="callout say"><span class="ctitle">🎙 The 30-second summary</span>“Server-side limiter in the API gateway, layered behind L3/L4 edge protection. Token bucket per user per endpoint, state in a Redis Cluster sharded by hash-tagged identity, with lazy refill and check-and-update made atomic in a Lua script via <code>EVALSHA</code>. Rules live in a versioned control plane, roll out in Shadow Mode first, and are cached locally by workers. Over the limit: 429 with standard <code>Retry-After</code> (and async queuing only for write workflows like orders). Across regions I use local Redis with async sync; if Redis stalls I trip a 5 ms circuit breaker and fall back to local <code>limit ÷ N</code> buckets or fail-closed on money/auth endpoints.”</div>
+</div></details>
+<div class="callout say"><span class="ctitle">The 30-second summary</span>“Server-side rate limiter in the API gateway, with token bucket per user per endpoint and counters stored in a shared Redis cluster. Refill, check, and update run atomically inside a Redis Lua script so concurrent requests never race. Rules live on disk (or in a control plane), get cached locally by workers, and roll out in Shadow Mode first. Over-limit requests get HTTP 429 with standard <code>Retry-After</code> (or go to a queue for async writes like orders). Across regions we count locally with eventual consistency, and if Redis slows down we trip a 5 ms circuit breaker and fall back cleanly.”</div>
 
 @compare The five algorithms at a glance
 Algorithm | State per client | Bursts | Accuracy | Reach for it when

@@ -32,7 +32,7 @@ summary: The method every later chapter follows. You'll learn what the interview
 
 <div class="callout"><span class="ctitle">Real world</span>Companies say the same thing in public. Google's interview tips page tells candidates that many questions are “intentionally open-ended”, and that “the interviewer will be looking to see the thought process versus the answer itself”. The book isn't describing one author's taste; it's describing how the format is meant to work.</div>
 
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Before I draw anything, I'd like to make sure I understand what we're building and for whom.” One sentence, and you've told the interviewer you know what kind of exercise this is.</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“Before I draw anything, I'd like to make sure I understand what we're building and for whom.” One sentence, and you've told the interviewer you know what kind of exercise this is.</div>
 
 @topic ch03-signals | must | What the interviewer is looking for: signals and red flags | nav=Signals &amp; red flags
 <div class="callout tip"><span class="ctitle">In one sentence</span>The interviewer has to write an evaluation after you leave, so your job is to hand them clear evidence: collaboration, calm under pressure, the ability to resolve ambiguity, good questions, and no red flags.</div>
@@ -66,7 +66,7 @@ summary: The method every later chapter follows. You'll learn what the interview
 
 <div class="callout"><span class="ctitle">What “compounding costs” means in practice</span>The book doesn't itemise them. Martin Fowler's essay on YAGNI (“you aren't gonna need it”) does. Building something before it's needed costs you four times: the <b>cost of build</b> (the effort itself), the <b>cost of delay</b> (what you didn't ship instead), the <b>cost of carry</b> (every later change is harder because the extra machinery is in the way) and the <b>cost of repair</b> (by the time you need it, you'd have built it differently). The last three keep growing after the code is written. That's the compounding.</div>
 
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“At 10 million daily users I don't need multiple regions yet. I'll start with one region and replicated storage. The trigger for going multi-region would be a latency or availability requirement we don't have today.” You've shown that you know the bigger design exists, and that you know what it costs.</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“At 10 million daily users I don't need multiple regions yet. I'll start with one region and replicated storage. The trigger for going multi-region would be a latency or availability requirement we don't have today.” You've shown that you know the bigger design exists, and that you know what it costs.</div>
 
 @topic ch03-map | must | The four steps on one page | nav=The four steps
 <div class="callout tip"><span class="ctitle">In one sentence</span>Scope the problem, agree on a high-level design, go deep where it matters, then wrap up: four steps that give a shapeless hour a beginning, a middle and an end.</div>
@@ -105,7 +105,7 @@ s3 -> s4
 
 <div class="callout"><span class="ctitle">You'll see these four headings again</span><a href="#/ch/ch04">Chapter 4</a> and Chapters 7 to 15 of the book are each laid out as Step 1 to Step 4. Learn the rhythm here and those chapters become ten repetitions of it. The minutes in the figure come from the book's time guide, which has its own topic: <a href="#/ch/ch03/ch03-time">Time allocation</a>.</div>
 
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Here's how I'd like to use the time: a few minutes on requirements, then a high-level design, then we go deep on whichever parts you find most interesting. Does that work for you?” Announcing the plan is itself a signal, and it invites the interviewer to redirect you early.</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“Here's how I'd like to use the time: a few minutes on requirements, then a high-level design, then we go deep on whichever parts you find most interesting. Does that work for you?” Announcing the plan is itself a signal, and it invites the interviewer to redirect you early.</div>
 
 @topic ch03-step1 | must | Step 1: understand the problem and establish design scope | nav=Step 1: scope
 <div class="callout tip"><span class="ctitle">In one sentence</span>Slow down, ask questions until you know what to build and for how many people, and write down every assumption you had to make yourself.</div>
@@ -145,7 +145,7 @@ s3 -> s4
 
 <div class="callout warn"><span class="ctitle">How much is enough?</span>The book budgets 3 to 10 minutes for this step in a 45-minute session, and its own example gets there in six questions. Stop when another answer would no longer change what you draw. Fifteen minutes of questions is its own red flag: it looks like stalling.</div>
 
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“I'd like to ask a few questions to pin down the scope. I'll note the answers on the board so we can both refer back to them.” And when the reply is “you decide”: “Then I'll assume 10 million daily users, and I'll write that down. Tell me if it's far off.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“I'd like to ask a few questions to pin down the scope. I'll note the answers on the board so we can both refer back to them.” And when the reply is “you decide”: “Then I'll assume 10 million daily users, and I'll write that down. Tell me if it's far off.”</div>
 
 @topic ch03-scope | must | Step 1 in action: scoping a news feed | scope | nav=Example: scope
 <p>The book runs the framework once, on “design a news feed system”, and returns to that example in each of the first three steps. Here is the scoping conversation in short form. The dashed notes mark the answers that closed off a different design; each of them is replayed with the <i>other</i> answer in <a href="#/ch/ch03/ch03-whatif">What if the interviewer said otherwise?</a></p>
@@ -232,7 +232,7 @@ fork: Road not taken → text only
 
 <div class="callout warn"><span class="ctitle">Two ways to waste the estimate</span>Skipping it, so that nobody knows whether your blueprint needs one database or fifty. Or doing ten minutes of long division nobody asked for. The book's wording is the balance: use the numbers to judge whether the blueprint <i>fits the scale</i>, and ask first whether they are needed. <a href="#/ch/ch02">Chapter 2</a> is the toolkit; the second drill below applies it to the news feed.</div>
 
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Let me sketch the main components first, then walk one request through them. Stop me if something looks off.” And at the end: “That's the high-level picture. Are you happy with it, or should I adjust something before we go deeper?”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“Let me sketch the main components first, then walk one request through them. Stop me if something looks off.” And at the end: “That's the high-level picture. Are you happy with it, or should I adjust something before we go deeper?”</div>
 
 @topic ch03-hld | must | Step 2 in action: the news feed in two flows | nav=Example: high level
 <p>Back to the news feed. The book adds a reassurance before the diagrams: at this point you are <b>not required to understand how the system actually works</b>; all the details are explained in <a href="#/ch/ch11">Chapter 11</a>. The figures are here to show what the result of Step 2 looks like.</p>
@@ -309,7 +309,7 @@ nfs -> nfc
 <p>The book recommends tracing concrete use cases through the high-level design because they expose edge cases. Try one. Alice, who has 300 friends, posts “Hello”. The post service stores it, the fanout service adds it to 300 cached feeds, and the notification service tells her friends. A minute later Bob opens the app, and his feed comes straight out of the news feed cache with Alice's post at the top.</p>
 <p>Now the edge cases start asking themselves. What if Bob isn't in the cache because he hasn't logged in for a year? What if Alice deletes the post? What if she has 5,000 friends instead of 300? You don't have to answer them in Step 2. You've found your candidates for Step 3.</p>
 
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“I see two flows: publishing a post and reading the feed. I'll precompute feeds at write time so that a read is a single cache hit; that's reasonable because a user has at most 5,000 friends. Here's the publish path, and here's the read path. Does this look right to you before I go into the fanout?”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“I see two flows: publishing a post and reading the feed. I'll precompute feeds at write time so that a read is a single cache hit; that's reasonable because a user has at most 5,000 friends. Here's the publish path, and here's the read path. Does this look right to you before I go into the fanout?”</div>
 
 @topic ch03-step3 | must | Step 3: design deep dive | nav=Step 3: deep dive
 <div class="callout tip"><span class="ctitle">In one sentence</span>Spend the largest block of time going deep on the few components that carry this problem's risk, chosen together with the interviewer, and stay out of details that prove nothing.</div>
@@ -356,7 +356,7 @@ nfs -> nfc
   <li><b>Trade-off:</b> where did you choose between two real options, and what did you give up?</li>
 </ul></div>
 
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“I see three candidates for a deep dive: the fanout path, the feed cache and media storage. I'd start with fanout, because that's where 5,000 friends per user turns one write into thousands. Would you rather I start somewhere else?”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“I see three candidates for a deep dive: the fanout path, the feed cache and media storage. I'd start with fanout, because that's where 5,000 friends per user turns one write into thousands. Would you rather I start somewhere else?”</div>
 
 @topic ch03-deep | good | Step 3 in action: publishing and retrieval in detail | nav=Example: deep dive
 <p>In the example, the high-level design has been discussed and the interviewer is happy with the proposal. The book then investigates the two most important use cases, <b>feed publishing</b> and <b>news feed retrieval</b>, and shows a detailed design for each. It leaves the explanation to <a href="#/ch/ch11">Chapter 11</a>. Here is enough to read both figures and to see what “going deeper” added.</p>
@@ -454,7 +454,7 @@ web -> u "6 · feed as JSON" from=n+76 to=s+76 loff=66,0
 </table>
 <p>That table is the shape of a good deep dive: no new features and no new flows. The same boxes, opened up exactly where a requirement from Step 1 was pressing on them.</p>
 
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“The author shouldn't wait while 5,000 feeds are updated, so the fanout service only looks up the friend list and puts a job on a queue. Workers do the writes asynchronously. The feed cache stores post IDs only; on a read I fill in the posts and authors from the post and user caches.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“The author shouldn't wait while 5,000 feeds are updated, so the fanout service only looks up the friend list and puts a job on a queue. Workers do the writes asynchronously. The feed cache stores post IDs only; on a read I fill in the posts and authors from the post and user caches.”</div>
 
 @topic ch03-wrap | must | Step 4: wrap up | wrap | nav=Step 4: wrap up
 <div class="callout tip"><span class="ctitle">In one sentence</span>Use the last few minutes to show judgment about your own design: where it would break first, how you'd run it, and what you'd do next.</div>
@@ -490,7 +490,7 @@ web -> u "6 · feed as JSON" from=n+76 to=s+76 loff=66,0
 
 <div class="callout warn"><span class="ctitle">The one sentence to avoid</span>“I think that covers everything.” It's the polite cousin of “my design is perfect”. If you can't see a weakness in your own design, the interviewer will assume you can't see weaknesses in designs at work either.</div>
 
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“We have a few minutes left. Let me summarise, and then tell you the two things I'd worry about if this went to production tomorrow.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“We have a few minutes left. Let me summarise, and then tell you the two things I'd worry about if this went to production tomorrow.”</div>
 
 @topic ch03-dos | must | Dos and Don'ts | nav=Dos and Don'ts
 <p>The book closes the framework with two lists. They read like a summary of the chapter because they are one: every line points back to a step or a signal. All of the book's items are here, in the book's order, with one item moved to the column where it belongs (see the note under the lists).</p>
@@ -528,7 +528,7 @@ web -> u "6 · feed as JSON" from=n+76 to=s+76 loff=66,0
 
 <div class="callout"><span class="ctitle">The advice that appears twice</span>“Communicate” is the only item the book puts in both lists: let the interviewer know what you're thinking (a Do), and don't think in silence (a Don't, introduced with “again”). When a short list repeats itself, the author is telling you which line to keep if you forget the rest.</div>
 
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“I'm stuck on how to keep these two caches consistent. Here's what I've considered so far. Is there a constraint I'm missing?” That is a request for a hint that also shows your reasoning, which is the only kind worth making.</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“I'm stuck on how to keep these two caches consistent. Here's what I've considered so far. Is there a constraint I'm missing?” That is a request for a hint that also shows your reasoning, which is the only kind worth making.</div>
 
 @topic ch03-time | must | Time allocation: the 45-minute clock | nav=Time allocation
 <div class="callout tip"><span class="ctitle">In one sentence</span>In a 45-minute session, spend roughly 3–10 minutes on scope, 10–15 on the high-level design, 10–25 on the deep dive and 3–5 on the wrap-up, and remember that the ranges can't all be maxed out at once.</div>
@@ -568,7 +568,7 @@ web -> u "6 · feed as JSON" from=n+76 to=s+76 loff=66,0
  {"label":"Length of the deep dive","expr":"t*20/45","fmt":"num","unit":"min"}],
  "note":"Scales the 5 / 15 / 20 / 5 split. The book's guide is written for 45 minutes; it mentions hour-long interviews but gives no separate numbers for them."}</calc>
 
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“We're about twenty minutes in. I'd like to move from the overview into the fanout service now, unless you'd rather stay here.” A time check and an offer in one sentence.</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“We're about twenty minutes in. I'd like to move from the overview into the fanout service now, unless you'd rather stay here.” A time check and an offer in one sentence.</div>
 
 @topic ch03-whatif | must | What if the interviewer said otherwise? | whatif | nav=What if…?
 <p>The news-feed dialogue closed five doors, one per answer. The framework is the same behind every one of them; the system is not. Here is each fork replayed with the other answer (the two “smaller product” answers share a block), followed by two forks that are about the interview itself: an interviewer who won't answer, and a clock or an agenda that isn't the book's.</p>

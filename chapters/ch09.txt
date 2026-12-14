@@ -39,7 +39,7 @@ summary: A crawler is three lines of pseudocode wrapped in years of engineering.
 <div class="callout"><span class="ctitle">A fifth purpose the book could not know about</span>Since the book was written, crawlers that collect text for AI models and AI search have become impossible to miss. You'll meet them by name in the <a href="#/ch/ch09/ch09-robots">robots.txt topic</a>.</div>
 
 <p>How hard is a crawler to build? The book's answer: anywhere from a school project that takes a few hours to a gigantic system that a dedicated team keeps improving. The difference is scale and features, so those are what you pin down first.</p>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“A crawler is a graph traversal with manners. Before I draw anything I want to know what it's for, how many pages a month, which content types, and whether we keep what we fetch.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“A crawler is a graph traversal with manners. Before I draw anything I want to know what it's for, how many pages a month, which content types, and whether we keep what we fetch.”</div>
 
 @topic ch09-scope | must | Step 1: scope it with the interviewer | scope | nav=Scope
 <p>The basic algorithm fits in three lines:</p>
@@ -170,7 +170,7 @@ https://en.wikipedia.org/wiki/Kay_Hagan
 https://en.wikipedia.org/wiki/Vladimir_Bukovsky
 https://en.wikipedia.org/wiki/John_Conyers</code></pre>
 <div class="callout"><span class="ctitle">The book stops here; in practice</span>“Add the prefix” covers links that start with <code>/</code>. Real pages also contain <code>../x</code>, <code>?page=2</code>, <code>//cdn.example.com/…</code> and a <code>&lt;base href&gt;</code> tag that changes the rules, so use a proper URL resolver (the algorithm is section 5 of RFC 3986) instead of gluing strings together. Then normalise the result before it goes anywhere near “URL Seen?”: lower-case the host, drop the <code>#fragment</code>, remove the default port. Otherwise one page turns into five “different” URLs.</div>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“I'll draw the loop first: frontier, fetch, parse, content-seen, extract, filter, URL-seen, back to the frontier. Then I'll spend my time on the frontier, because that's where politeness and priority live.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“I'll draw the loop first: frontier, fetch, parse, content-seen, extract, filter, URL-seen, back to the frontier. Then I'll spend my time on the frontier, because that's where politeness and priority live.”</div>
 
 @topic ch09-seen | must | The two “seen?” checks: content and URLs | nav=Seen? checks
 <div class="callout tip"><span class="ctitle">In one sentence</span>“Content Seen?” asks <i>have I already stored this page's content?</i> after a download; “URL Seen?” asks <i>have I already queued or visited this address?</i> before a link enters the frontier. Different questions, different data structures.</div>
@@ -207,7 +207,7 @@ https://en.wikipedia.org/wiki/John_Conyers</code></pre>
   <li><b>A crawler that recrawls needs deletions</b>: pages disappear and URLs die. A plain Bloom filter cannot forget, which is one more reason large crawlers keep an exact fingerprint set, split by host across the crawl machines.</li>
   <li><b>Rate matters as much as size.</b> At 400 pages a second and on the order of 100 links per page, “URL Seen?” answers about 40,000 lookups every second. One disk seek per lookup cannot keep up; memory, or batched sequential merges, can.</li>
 </ul></div>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Content-seen is a fingerprint of the page body: exact duplicates first, SimHash if near-duplicates matter. URL-seen is a set of URL fingerprints. If I use a Bloom filter at all, it sits in front as a fast ‘definitely new’ path, because a false positive means a page I never crawl.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“Content-seen is a fingerprint of the page body: exact duplicates first, SimHash if near-duplicates matter. URL-seen is a set of URL fingerprints. If I use a Bloom filter at all, it sits in front as a fast ‘definitely new’ path, because a false positive means a page I never crawl.”</div>
 
 @topic ch09-workflow | must | The crawl loop in 11 steps | nav=Workflow
 <p>Figure 9-4 is the same design with a number on every arrow. Follow one URL around the loop:</p>
@@ -255,7 +255,7 @@ useen -> frontier "11" bend=hv from=w to=s
   <li><b>Recrawling.</b> Step 10 drops every URL that was seen before, so as drawn no page is ever fetched twice. Yet the interviewer asked for edited pages to be picked up. Freshness needs a second path that puts known URLs back into the frontier on a schedule; see <a href="#/ch/ch09/ch09-fresh">Freshness</a>.</li>
   <li><b>Failures.</b> Timeouts, 5xx answers and redirects each need a decision: retry later, follow, or give up.</li>
 </ul></div>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Two checks keep the loop from exploding: content-seen stops me storing and expanding the same page twice, URL-seen stops me queueing the same address twice. Everything else is plumbing around those two gates and the frontier.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“Two checks keep the loop from exploding: content-seen stops me storing and expanding the same page twice, URL-seen stops me queueing the same address twice. Everything else is plumbing around those two gates and the frontier.”</div>
 
 @topic ch09-bfs | must | Step 3: DFS vs BFS, and why plain BFS is not enough | nav=DFS vs BFS
 <div class="callout tip"><span class="ctitle">In one sentence</span>The web is a directed graph and crawling is a traversal of it; breadth-first is the usual choice, but a plain FIFO queue is both rude to websites and blind to importance.</div>
@@ -287,7 +287,7 @@ useen -> frontier "11" bend=hv from=w to=s
 <p>The web is large, and pages are not equally good or equally important. Standard BFS treats them all alike. You would rather order URLs by signals such as PageRank, web traffic and update frequency.</p>
 <p>The answer to both problems is to replace the single queue with a smarter data structure: the URL frontier.</p>
 <div class="callout"><span class="ctitle">Real world</span>BFS is still a sound skeleton. A study of a 328-million-page crawl (Najork and Wiener, 2001) found that crawling in breadth-first order tends to discover high-PageRank pages early. The production recipe is BFS plus manners plus a priority nudge, not a different traversal.</div>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Breadth-first, because depth-first can disappear down one site. But a single FIFO queue produces bursts against one host and ignores importance, so I'll split the queue by host and by priority. That structure is the URL frontier.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“Breadth-first, because depth-first can disappear down one site. But a single FIFO queue produces bursts against one host and ignores importance, so I'll split the queue by host and by priority. That structure is the URL frontier.”</div>
 
 @topic ch09-politeness | must | URL frontier, part 1: politeness | nav=Frontier: politeness
 <div class="callout tip"><span class="ctitle">In one sentence</span>Politeness means one request at a time per host with a pause in between, and you get it by giving every host its own queue and scheduling the queues on a timer.</div>
@@ -365,7 +365,7 @@ sel -> wn
   <li><b>Feedback-driven:</b> Google documents that for most sites Googlebot should not fetch more than once every few seconds on average, and that it lowers a site's “crawl capacity limit” when responses slow down or come back as 5xx or 429, and raises it again while the site stays healthy.</li>
 </ul>
 <div class="callout warn"><span class="ctitle">Host name or IP address?</span>The book keys politeness on the host name. Shared hosting puts thousands of host names on one machine, so careful crawlers also cap the request rate per IP address.</div>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Politeness is a scheduling problem. One queue per host, a heap of next-allowed times, more queues than workers so nobody idles, and a delay that backs off when the site slows down or answers 429 or 503.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“Politeness is a scheduling problem. One queue per host, a heap of next-allowed times, more queues than workers so nobody idles, and a delay that backs off when the site slows down or answers 429 or 503.”</div>
 
 @topic ch09-priority | must | URL frontier, part 2: priority, and the full picture | nav=Frontier: priority
 <div class="callout tip"><span class="ctitle">In one sentence</span>A prioritizer sorts incoming URLs into queues by usefulness, and a biased random draw decides which queue feeds the politeness stage next.</div>
@@ -453,7 +453,7 @@ group "Back queues: politeness" router map b1 b2 bn bsel heap
   <li>The back queue selector hands the queue to a worker once the host's waiting time is over.</li>
 </ol>
 <div class="callout warn"><span class="ctitle">Priority proposes, politeness disposes</span>Priority decides <i>which</i> URLs reach the back queues first. Politeness decides <i>when</i> each host may be touched. The most important URL on the web still waits its turn if its host was fetched 200 ms ago.</div>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Front queues answer ‘what is worth fetching’, back queues answer ‘whom may I contact right now’. URLs flow from front to back only when a back queue runs dry, so priority can never override politeness.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“Front queues answer ‘what is worth fetching’, back queues answer ‘whom may I contact right now’. URLs flow from front to back only when a back queue runs dry, so priority can never override politeness.”</div>
 
 @topic ch09-fresh | good | Freshness, and where the frontier is stored | nav=Freshness &amp; storage
 <h4>Freshness</h4>
@@ -519,7 +519,7 @@ Disallow: /gp/aw/cr/</code></pre>
 
 <h4>Where it sits in the design</h4>
 <p>Keep a cache keyed by host that holds the parsed rules and their expiry time; Mercator used a least-recently-used cache of 2<sup>18</sup> entries. The downloader consults it before every fetch. Fetching robots.txt is itself a request to that host, so it obeys the same politeness delay.</p>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Before the first fetch to any host I get robots.txt, cache the parsed rules for up to a day, and treat a 5xx on that file as ‘disallow everything’. It's a politeness contract, not a security mechanism.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“Before the first fetch to any host I get robots.txt, cache the parsed rules for up to a day, and treat a 5xx on that file as ‘disallow everything’. It's a politeness contract, not a security mechanism.”</div>
 
 @topic ch09-perf | must | Downloader performance: four optimisations | nav=Downloader speed
 <p>The downloader is where a crawl spends its time: waiting on the network. The book lists four optimisations.</p>
@@ -549,7 +549,7 @@ fr -> dn "distribute URLs"
 <p>Some web servers respond slowly, or not at all. To avoid long waits, set a maximum wait time: if a host does not respond within it, the crawler stops that job and crawls some other pages.</p>
 <p>In practice “a timeout” is three limits (time to connect, time between bytes, total time) plus a cap on body size, because a server that drips one byte a second never trips a naive timeout. Googlebot, for one, reads only the first 2 MB of an HTML file, according to its documentation at the time of writing.</p>
 <div class="callout"><span class="ctitle">Why concurrency, in numbers</span>If an average fetch takes one second end to end (an assumption), 400 pages per second means 400 downloads in flight at every moment, and 800 at peak. That is why Mercator ran hundreds of worker threads on one machine, and why a downloader is built around threads or asynchronous I/O from day one.</div>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“The downloader is I/O-bound, so I scale it with concurrency and partition the work by host. DNS gets a TTL-respecting cache and a non-blocking resolver, crawlers sit close to the sites they fetch, and every fetch has a deadline and a size cap.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“The downloader is I/O-bound, so I scale it with concurrency and partition the work by host. DNS gets a TTL-respecting cache and a non-blocking resolver, crawlers sit close to the sites they fetch, and every fetch has a deadline and a size cap.”</div>
 
 @topic ch09-robust | good | Robustness and extensibility | nav=Robustness &amp; plug-ins
 <h4>Robustness</h4>
@@ -606,7 +606,7 @@ group "Extension modules" png extract mon
   <li>A <b>Web Monitor</b> module is added to monitor the web and prevent copyright and trademark infringements.</li>
 </ul>
 <p>Mercator, this design's ancestor, worked the same way: “protocol modules” chosen by the URL's scheme and “processing modules” chosen by the document's MIME type, all loaded from configuration.</p>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Crawl state is partitioned by host with consistent hashing and checkpointed, so losing a node costs minutes of work, not the crawl. New content types are new modules behind the content-seen check; the loop itself doesn't change.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“Crawl state is partitioned by host with consistent hashing and checkpointed, so losing a node costs minutes of work, not the crawl. New content types are new modules behind the content-seen check; the loop itself doesn't change.”</div>
 
 @topic ch09-problem | must | Detect and avoid problematic content | nav=Traps &amp; junk
 <p>The last deep-dive section is about content that is redundant, meaningless or harmful.</p>
@@ -631,7 +631,7 @@ group "Extension modules" png extract mon
 
 <h4>3. Data noise</h4>
 <p>Some content has little or no value: advertisements, code snippets, spam URLs. It is not useful to the crawler and should be excluded if possible.</p>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“I can't recognise every trap, so I bound the damage: a cap on URL length and depth, a page budget per host, and an alert when one host suddenly yields far more URLs than its peers. A human confirms and adds a filter.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“I can't recognise every trap, so I bound the damage: a cap on URL length and depth, a page budget per host, and an alert when one host suddenly yields far more URLs than its peers. A human confirms and adds a filter.”</div>
 
 @topic ch09-whatif | must | What if the interviewer said otherwise? | whatif | nav=What if…?
 <p>The scoping dialogue closed six doors: purpose, scale, content types, new and edited pages, storage, duplicates. Here is each one reopened with the other answer.</p>
@@ -746,7 +746,7 @@ group "Extension modules" png extract mon
 <p>These concepts are at the core of any large system's success. They were covered in <a href="#/ch/ch01">Chapter 1</a>; refresh them before the interview.</p>
 <h4>6. Analytics</h4>
 <p>Collecting and analysing data is part of any system, because data is the key ingredient for fine-tuning: fetch rates, error rates, duplicate rates, how fresh the collection is.</p>
-<div class="callout say"><span class="ctitle">🎙 The 30-second summary</span>“Seeds go into a URL frontier. Front queues order URLs by priority; back queues keep one queue per host and a heap of next-allowed times, so each site sees one request at a time with a delay. Downloaders, partitioned by host with consistent hashing, check a cached robots.txt, resolve DNS through a TTL cache, and fetch with timeouts. Pages are parsed, deduplicated by content fingerprint and stored; links are filtered, checked against a URL-seen set and fed back. Known URLs return to the frontier on a schedule for freshness. State is checkpointed, traps are bounded by per-host budgets, and JavaScript pages go through a rendering queue.”</div>
+<div class="callout say"><span class="ctitle">The 30-second summary</span>“Seeds go into a URL frontier. Front queues order URLs by priority; back queues keep one queue per host and a heap of next-allowed times, so each site sees one request at a time with a delay. Downloaders, partitioned by host with consistent hashing, check a cached robots.txt, resolve DNS through a TTL cache, and fetch with timeouts. Pages are parsed, deduplicated by content fingerprint and stored; links are filtered, checked against a URL-seen set and fed back. Known URLs return to the frontier on a schedule for freshness. State is checkpointed, traps are bounded by per-host budgets, and JavaScript pages go through a rendering queue.”</div>
 
 @compare Four ways to order a crawl
 Strategy | Order of fetching | Polite to hosts? | Knows importance? | Reach for it when

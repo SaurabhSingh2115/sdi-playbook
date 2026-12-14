@@ -56,7 +56,7 @@ box d7 "key7" @3,1.45 w=70 h=26
   <li><b>Stable.</b> When a server is added or removed, as few keys as possible change owner.</li>
 </ol>
 <p><code>hash % N</code> nails the first two. The third is where it falls apart.</p>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“The simplest scheme is the hash of the key modulo the number of servers. It's even and it needs no state, and if the pool never changes I'd stop there. The trouble starts when N changes, so let me show what happens then.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“The simplest scheme is the hash of the key modulo the number of servers. It's even and it needs no state, and if the pool never changes I'd stop there. The trouble starts when N changes, so let me show what happens then.”</div>
 
 @topic ch05-rehash | must | The rehashing problem: lose one server, move most keys | nav=Rehashing problem
 <div class="callout tip"><span class="ctitle">In one sentence</span>Change <i>N</i> and the remainder changes for almost every key, so keys on perfectly healthy servers get reassigned too.</div>
@@ -105,7 +105,7 @@ note n1 "no keys here:\nthe pool is now\nservers 0, 2 and 3" @1,1.3
 </div>
 <p>The bigger the cluster, the closer you get to “everything moves”. (The book's eight keys got off lightly with 5 of 8; on average 75% move when a pool of 4 loses a server.) An ideal scheme would move only the keys that have to move: the dead server's share, or the share a newcomer should take over.</p>
 <div class="callout"><span class="ctitle">Real world</span>This is the bug that brought consistent hashing to memcached. Last.fm's clients used to pick a server with <code>serverlist[hash(key) % serverlist.length]</code>, so every time servers were added to or removed from the pool, keys hashed to different servers and the cache was effectively wiped. In 2007 they wrote <b>ketama</b>, a consistent-hashing library for memcached clients, to stop that. And if the servers hold database shards instead of cached copies, a miss storm is the mild version of the problem: you would have to physically copy most of your data.</div>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“With hash mod N, changing N remaps roughly N out of every N + 1 keys. For a cache that is a miss storm that can take the database down with it; for a sharded store it is a full reshuffle. I want a scheme where a membership change moves only about one N-th of the keys.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“With hash mod N, changing N remaps roughly N out of every N + 1 keys. For a cache that is a miss storm that can take the database down with it; for a sharded store it is a full reshuffle. I want a scheme where a membership change moves only about one N-th of the keys.”</div>
 
 @topic ch05-def | must | Consistent hashing: only k/n keys move | nav=Only k/n keys move
 <div class="callout tip"><span class="ctitle">In one sentence</span>Consistent hashing is a way of mapping keys to servers so that resizing the pool remaps only about <b>k/n</b> keys (k keys, n servers) instead of nearly all of them.</div>
@@ -129,7 +129,7 @@ note n1 "no keys here:\nthe pool is now\nservers 0, 2 and 3" @1,1.3
 <p>The idea was introduced in 1997 by David Karger and colleagues at MIT, in a paper about keeping web caches useful while cache machines come and go. Two of the authors, Tom Leighton and Daniel Lewin, founded Akamai the following year. The trick was later reused for peer-to-peer lookup (Chord, 2001) and in Amazon's Dynamo, which made it standard equipment for distributed databases. The Stanford lecture notes the book cites for Akamai add a detail worth remembering on a bad day: the paper had earlier been rejected because a reviewer felt it had no hope of being practical.</p>
 
 <div class="callout"><span class="ctitle">One promise, several implementations</span>Notice that the definition never mentions a ring. “Only k/n keys move” is the <i>property</i>. The hash ring in the rest of this chapter is the classic way to get it. Rendezvous hashing and jump consistent hash get it differently (both appear in <a href="#/ch/ch05/ch05-whatif">What if the interviewer said otherwise?</a>), and Google's Maglev load balancer uses yet another construction (see the <a href="#/ch/ch05/ch05-wrap">wrap-up</a>).</div>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Consistent hashing means that when the number of servers changes, only about k over n keys move, which is the minimum you can get away with. The standard implementation is a hash ring with virtual nodes.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“Consistent hashing means that when the number of servers changes, only about k over n keys move, which is the minimum you can get away with. The standard implementation is a hash ring with virtual nodes.”</div>
 
 @topic ch05-ring | must | Hash space and hash ring: servers and keys on one circle | nav=The hash ring
 <div class="callout tip"><span class="ctitle">In one sentence</span>Treat the hash function's whole output range as a circle, then hash both the servers and the keys onto that circle with the same function.</div>
@@ -216,7 +216,7 @@ def lookup(key):
   <li><b>Every node of the store.</b> Dynamo and Cassandra nodes share the ring's membership by gossip, so any node can route a request straight to the owner.</li>
 </ul>
 <div class="callout"><span class="ctitle">Real world</span>Discord finds the node that hosts a guild (a Discord “server”) with a consistent hash ring. During reconnect storms the lookup itself became the bottleneck: one session node can hold 500,000 sessions, each interested in about 5 guilds, which is 2.5 million ring lookups after a restart. At 12 µs per lookup (asking a ring process) that took 30 seconds. After they moved the ring into read-only memory shared by all processes, a lookup cost 0.3 µs and the total dropped to 750 ms. The lesson travels well: the ring is read constantly and changed rarely, so keep it somewhere every thread can read it without locks or copies.</div>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Lookup is a binary search over a sorted list of server positions: hash the key, find the next position clockwise, wrap around at the end. The ring is tiny and read-mostly, so every client or node keeps a copy in memory.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“Lookup is a binary search over a sorted list of server positions: hash the key, find the next position clockwise, wrap around at the end. The ring is tiny and read-mostly, so every client or node keeps a copy in memory.”</div>
 
 @topic ch05-addremove | must | Add a server, remove a server | nav=Add &amp; remove
 <div class="callout tip"><span class="ctitle">In one sentence</span>A membership change disturbs one stretch of the ring only: the keys between the server that changed and the server just before it.</div>
@@ -258,7 +258,7 @@ legend "s1 = server 1 (removed)" "k1: was server 1, now server 2" "k0, k2, k3: u
 </table>
 <p>Compare that with the cloakroom, where removing one server of four moved five keys out of eight, three of them off healthy servers. On the ring, every key that moves is a key that had to: either it belongs to the newcomer now, or its server is gone. That is the monotonicity property at work.</p>
 <div class="callout warn"><span class="ctitle">Don't over-read the tiny example</span>One key in four moved, which happens to equal k/n. That is luck of the drawing. With a single position per server, how many keys move depends entirely on how long the affected stretch of ring is, and that length is random. This is exactly the weakness the next topic picks apart.</div>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“A new node takes over part of its clockwise neighbour's range and nothing else moves. A removed node's range falls to its clockwise neighbour. Only neighbours are involved, which is why the cost is about one N-th of the keys instead of nearly all of them.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“A new node takes over part of its clockwise neighbour's range and nothing else moves. A removed node's range falls to its clockwise neighbour. Only neighbours are involved, which is why the cost is about one N-th of the keys instead of nearly all of them.”</div>
 
 @topic ch05-issues | must | Two issues in the basic approach | nav=Two issues
 <p>The algorithm as Karger and his MIT colleagues introduced it has just two steps:</p>
@@ -381,7 +381,7 @@ legend "k0 → s1_1 → server 1"
 - Diminishing returns: 4× the virtual nodes for half the imbalance.
 - In replicated stores, more tokens couple each server to more peers.
 </proscons>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“I'd give each server 100 to 200 virtual nodes. That brings the load spread to within roughly 10%, spreads a failed node's keys over all the survivors instead of one neighbour, and lets me weight bigger machines with more points. The price is a larger ring to store and search.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“I'd give each server 100 to 200 virtual nodes. That brings the load spread to within roughly 10%, spreads a failed node's keys over all the survivors instead of one neighbour, and lets me weight bigger machines with more points. The price is a larger ring to store and search.”</div>
 
 @topic ch05-affected | must | Find affected keys | nav=Affected keys
 <div class="callout tip"><span class="ctitle">In one sentence</span>When a server joins or leaves, the keys that must be redistributed are exactly those on the stretch of ring between that server and the previous server anticlockwise.</div>
@@ -434,7 +434,7 @@ legend "shaded: keys between s0 and s1" "they move from s1 to s2"
   <li><b>A cache:</b> nothing is copied. Keys in the affected range miss once on their new server and are refilled from the source of truth. The stale copies on the old server are never asked for again and age out.</li>
   <li><b>A data store:</b> the range has to be streamed to its new owner before that owner can answer for it, and the old owner keeps the data until the hand-off is done. Finding every key in an arbitrary hash range means scanning, and it must not hurt live traffic. The Dynamo team reported that bootstrapping a new node this way took almost a day during the busy shopping season, which is one reason they later switched to fixed, equal-sized partitions (see <a href="#/ch/ch05/ch05-whatif">the last what-if</a>).</li>
 </ul>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“To find what moves, go anticlockwise from the node that changed to the previous node: that range changes owner, and nothing else does. With virtual nodes it is many small ranges, one per token, each exchanged with a different neighbour.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“To find what moves, go anticlockwise from the node that changed to the previous node: that range changes owner, and nothing else does. With virtual nodes it is many small ranges, one per token, each exchanged with a different neighbour.”</div>
 
 @topic ch05-hotkeys | good | What the ring does not fix: hot keys | nav=Hot keys
 <div class="callout tip"><span class="ctitle">In one sentence</span>Consistent hashing balances <i>how many keys</i> each server owns. It has no idea <i>how often</i> each key is used.</div>
@@ -459,7 +459,7 @@ legend "shaded: keys between s0 and s1" "they move from s1 to s2"
     <tr><td><b>Isolate the whale</b></td><td>An explicit override table sends known heavy tenants or celebrities to a dedicated shard or pool.</td><td>A table to maintain, and someone has to decide who is a whale.</td></tr>
   </tbody>
 </table>
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Consistent hashing gives me even key counts and cheap rebalancing. It does nothing for a single hot key, so I'd track per-key load and treat the whales separately: cache them closer, read from replicas, split the key or give them their own shard.”</div>
+<div class="callout say"><span class="ctitle">In the interview, say</span>“Consistent hashing gives me even key counts and cheap rebalancing. It does nothing for a single hot key, so I'd track per-key load and treat the whales separately: cache them closer, read from replicas, split the key or give them their own shard.”</div>
 
 @topic ch05-whatif | must | What if the interviewer said otherwise? | whatif | nav=What if…?
 <p>This chapter has no candidate-and-interviewer dialogue, but it quietly makes six choices: the pool changes size, all servers are equal, the mapping lives in a ring, servers have arbitrary names, balance is only statistical, and partition boundaries fall wherever the hashes land. A good interviewer pokes at each one, so here is every choice replayed with the other answer.</p>
@@ -587,7 +587,7 @@ legend "shaded: keys between s0 and s1" "they move from s1 to s2"
   <li><a href="#/ch/ch09">Chapter 9</a> uses it to spread crawl work over downloader servers that come and go.</li>
   <li><a href="#/ch/ch11">Chapter 11</a> repeats the hot-key claim for the news feed; the same correction applies there.</li>
 </ul>
-<div class="callout say"><span class="ctitle">🎙 The 30-second summary</span>“Hash mod N remaps almost every key when the server count changes. Consistent hashing puts servers and keys on a ring, and a key belongs to the first server clockwise, so adding or removing a server only moves the keys in one range: about k over n of them. One position per server gives uneven partitions, so each server gets 100 to 200 virtual nodes, which brings the load spread to within about 10% and spreads a failed node's keys over all the survivors. It balances key counts, not traffic, so hot keys need separate treatment. Dynamo and Cassandra use the ring; Redis Cluster uses fixed hash slots, and Maglev a lookup table.”</div>
+<div class="callout say"><span class="ctitle">The 30-second summary</span>“Hash mod N remaps almost every key when the server count changes. Consistent hashing puts servers and keys on a ring, and a key belongs to the first server clockwise, so adding or removing a server only moves the keys in one range: about k over n of them. One position per server gives uneven partitions, so each server gets 100 to 200 virtual nodes, which brings the load spread to within about 10% and spreads a failed node's keys over all the survivors. It balances key counts, not traffic, so hot keys need separate treatment. Dynamo and Cassandra use the ring; Redis Cluster uses fixed hash slots, and Maglev a lookup table.”</div>
 
 
 @compare Key-placement schemes at a glance
