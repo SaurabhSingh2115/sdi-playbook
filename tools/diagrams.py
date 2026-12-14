@@ -197,6 +197,85 @@ def _border(nd, tx, ty):
     return nd.x + dx * t, nd.y + dy * t
 
 
+def _has_icon(nd):
+    return nd.kind in (
+        "client", "user", "server", "service", "svc", "worker",
+        "servers", "workers", "cache", "lb", "gateway", "dns",
+        "cdn", "cloud", "ext",
+    )
+
+
+def _icon(nd):
+    """Crisp 16x16 book-style vector icon positioned on the left inside the node."""
+    if not getattr(nd, "show_icon", False):
+        return ""
+    x0 = nd.x - nd.w / 2
+    # Place icon neatly inside the left edge (extra offset for hex/ellipse/cloud)
+    inset = {"hex": 13, "ellipse": 13, "cloud": 18}.get(nd.shape, 9)
+    ix = x0 + inset
+    iy = nd.y - 8
+    k = nd.kind
+    cls = "dico %s" % nd.cls
+    if k in ("client", "user"):
+        # Laptop + mini phone silhouette
+        body = (
+            '<rect x="1" y="2" width="10" height="7" rx="1.2"/>'
+            '<path d="M0,11 H12"/>'
+            '<rect x="12.5" y="4.5" width="3.5" height="6.5" rx="0.8"/>'
+        )
+    elif k in ("server", "service", "svc", "worker"):
+        # Book-style server rack tower with two slots & LED dots
+        body = (
+            '<rect x="2" y="1" width="12" height="6" rx="1.3"/>'
+            '<rect x="2" y="9" width="12" height="6" rx="1.3"/>'
+            '<circle class="dico-dot" cx="5" cy="4" r="1"/>'
+            '<circle class="dico-dot" cx="5" cy="12" r="1"/>'
+            '<path d="M8,4 H11.5 M8,12 H11.5"/>'
+        )
+    elif k in ("servers", "workers"):
+        # Dual stacked server cluster
+        body = (
+            '<rect x="1.5" y="1.5" width="11" height="5" rx="1.2"/>'
+            '<rect x="3.5" y="9" width="11" height="5" rx="1.2"/>'
+            '<circle class="dico-dot" cx="4.2" cy="4" r="0.9"/>'
+            '<circle class="dico-dot" cx="6.2" cy="11.5" r="0.9"/>'
+            '<path d="M7,4 H10.2 M9,11.5 H12.2"/>'
+        )
+    elif k == "cache":
+        # Crisp lightning bolt for in-memory cache
+        body = '<path class="dico-fill" d="M9.5,1 L3,9 H8 L6.5,15 L13,7 H8 Z"/>'
+    elif k in ("lb", "gateway"):
+        # Branching load-balancer arrows
+        body = (
+            '<path d="M1,8 H6 M6,8 L12,3.5 M6,8 L12,12.5 M10,2.5 L12.5,3.5 L11.5,6 M10,13.5 L12.5,12.5 L11.5,10"/>'
+            '<circle class="dico-dot" cx="2.5" cy="8" r="1.4"/>'
+        )
+    elif k == "dns":
+        # DNS globe with meridians
+        body = (
+            '<circle cx="8" cy="8" r="6.5"/>'
+            '<ellipse cx="8" cy="8" rx="3" ry="6.5"/>'
+            '<path d="M1.8,6 H14.2 M1.8,10 H14.2"/>'
+        )
+    elif k in ("cdn", "cloud"):
+        # Edge / network nodes
+        body = (
+            '<circle cx="8" cy="4" r="2"/>'
+            '<circle cx="3.5" cy="12" r="2"/>'
+            '<circle cx="12.5" cy="12" r="2"/>'
+            '<path d="M6.8,5.7 L4.6,10.2 M9.2,5.7 L11.4,10.2 M5.5,12 H10.5"/>'
+        )
+    elif k == "ext":
+        # External API / plug box
+        body = (
+            '<rect x="1.5" y="4.5" width="9" height="9" rx="1.5"/>'
+            '<path d="M7.5,2 H14 V8.5 M14,2 L7.5,8.5"/>'
+        )
+    else:
+        return ""
+    return '<g class="%s" transform="translate(%s,%s)">%s</g>' % (cls, n(ix), n(iy), body)
+
+
 def _shape(nd):
     x0, y0, w, h = nd.x - nd.w / 2, nd.y - nd.h / 2, nd.w, nd.h
     x1, y1 = x0 + w, y0 + h
@@ -205,26 +284,32 @@ def _shape(nd):
     if s == "none":
         return ""
     if s == "rect":
-        return '<rect class="%s" x="%s" y="%s" width="%s" height="%s" rx="7"/>' % (c, n(x0), n(y0), n(w), n(h))
+        return '<rect class="%s" x="%s" y="%s" width="%s" height="%s" rx="9"/>' % (c, n(x0), n(y0), n(w), n(h))
     if s == "round":
-        return '<rect class="%s" x="%s" y="%s" width="%s" height="%s" rx="%s"/>' % (c, n(x0), n(y0), n(w), n(h), n(min(16, h / 2)))
+        return '<rect class="%s" x="%s" y="%s" width="%s" height="%s" rx="%s"/>' % (c, n(x0), n(y0), n(w), n(h), n(min(18, h / 2)))
     if s == "stack":
-        return ('<rect class="%s back" x="%s" y="%s" width="%s" height="%s" rx="7"/>'
-                '<rect class="%s" x="%s" y="%s" width="%s" height="%s" rx="7"/>'
+        return ('<rect class="%s back" x="%s" y="%s" width="%s" height="%s" rx="9"/>'
+                '<rect class="%s" x="%s" y="%s" width="%s" height="%s" rx="9"/>'
                 % (c, n(x0 + 5), n(y0 - 5), n(w), n(h), c, n(x0), n(y0), n(w), n(h)))
     if s == "cyl":
-        ry = 6
+        ry = 6.5
         return ('<path class="%s" d="M%s,%s A%s,%s 0 0 1 %s,%s V%s A%s,%s 0 0 1 %s,%s Z"/>'
+                '<ellipse class="%s cap" cx="%s" cy="%s" rx="%s" ry="%s"/>'
                 '<path class="%s rim" d="M%s,%s A%s,%s 0 0 0 %s,%s"/>'
-                % (c, n(x0), n(y0 + ry), n(w / 2), ry, n(x1), n(y0 + ry), n(y1 - ry), n(w / 2), ry, n(x0), n(y1 - ry),
-                   c, n(x0), n(y0 + ry), n(w / 2), ry, n(x1), n(y0 + ry)))
+                % (c, n(x0), n(y0 + ry), n(w / 2), n(ry), n(x1), n(y0 + ry), n(y1 - ry), n(w / 2), n(ry), n(x0), n(y1 - ry),
+                   c, n(nd.x), n(y0 + ry), n(w / 2), n(ry),
+                   c, n(x0), n(y0 + ry), n(w / 2), n(ry), n(x1), n(y0 + ry)))
     if s == "queue":
         return ('<rect class="%s" x="%s" y="%s" width="%s" height="%s" rx="%s"/>'
-                '<path class="%s rim" d="M%s,%s V%s M%s,%s V%s M%s,%s V%s"/>'
+                '<rect class="dq-slot %s" x="%s" y="%s" width="4" height="%s" rx="1.5"/>'
+                '<rect class="dq-slot %s" x="%s" y="%s" width="4" height="%s" rx="1.5"/>'
+                '<rect class="dq-slot %s" x="%s" y="%s" width="4" height="%s" rx="1.5"/>'
                 % (c, n(x0), n(y0), n(w), n(h), n(h / 2),
-                   c, n(x1 - 12), n(y0 + 9), n(y1 - 9), n(x1 - 17), n(y0 + 7), n(y1 - 7), n(x1 - 22), n(y0 + 6), n(y1 - 6)))
+                   nd.cls, n(x1 - 14), n(y0 + 9), n(max(10, h - 18)),
+                   nd.cls, n(x1 - 20), n(y0 + 7), n(max(14, h - 14)),
+                   nd.cls, n(x1 - 26), n(y0 + 7), n(max(14, h - 14))))
     if s == "hex":
-        k = 11
+        k = 12
         pts = [(x0 + k, y0), (x1 - k, y0), (x1, nd.y), (x1 - k, y1), (x0 + k, y1), (x0, nd.y)]
         return '<polygon class="%s" points="%s"/>' % (c, " ".join("%s,%s" % (n(a), n(b)) for a, b in pts))
     if s == "diamond":
@@ -335,16 +420,21 @@ def render_flow(lines, opts, label):
                 raise DiagramError("line %d: duplicate node id '%s'" % (ln, nd.id))
             nd.lines = label_lines(nd.label)
             bw, bh = block_size(nd.lines)
+            nd.show_icon = False
             if nd.shape == "none":
                 nd.w, nd.h = bw + 6, bh + 4
             else:
-                pad = {"diamond": 46, "ellipse": 34, "cloud": 40, "hex": 34, "queue": 46, "cyl": 28}.get(nd.shape, 24)
-                nd.w = max(bw + pad, 84)
-                nd.h = max(bh + (30 if nd.shape in ("diamond", "cloud") else 22 if nd.shape == "cyl" else 18), 40)
-            if nd.wfix:
-                nd.w = nd.wfix
-            if nd.hfix:
-                nd.h = nd.hfix
+                pad = {"diamond": 46, "ellipse": 34, "cloud": 40, "hex": 34, "queue": 48, "cyl": 28}.get(nd.shape, 24)
+                want_icon = _has_icon(nd)
+                icon_extra = 28 if want_icon else 0
+                nd.w = max(bw + pad + icon_extra, 96 if want_icon else 84)
+                nd.h = max(bh + (30 if nd.shape in ("diamond", "cloud") else 24 if nd.shape == "cyl" else 20), 42)
+                if nd.wfix:
+                    nd.w = nd.wfix
+                if nd.hfix:
+                    nd.h = nd.hfix
+                # Only show icon if it fits comfortably without crowding the label
+                nd.show_icon = want_icon and (nd.w >= bw + pad + 22)
             nd.x = (nd.col + 0.5) * cellw
             nd.y = (nd.row + 0.5) * cellh
             nodes[nd.id] = nd
@@ -503,16 +593,18 @@ def render_flow(lines, opts, label):
                 ox, oy = at["loff"].split(",")
                 lx += float(ox)
                 ly += float(oy)
-            lsvg.append('<rect class="dlb" x="%s" y="%s" width="%s" height="%s" rx="4"/>' % (
-                n(lx - bw / 2 - 4), n(ly - bh / 2 - 1), n(bw + 8), n(bh + 2)))
+            lsvg.append('<rect class="dlb" x="%s" y="%s" width="%s" height="%s" rx="6"/>' % (
+                n(lx - bw / 2 - 5), n(ly - bh / 2 - 2), n(bw + 10), n(bh + 4)))
             lsvg.append(text_block(lx, ly, ll, "dl " + hc, size=11.5))
-            grow(lx - bw / 2 - 5, ly - bh / 2 - 2, lx + bw / 2 + 5, ly + bh / 2 + 2)
+            grow(lx - bw / 2 - 6, ly - bh / 2 - 3, lx + bw / 2 + 6, ly + bh / 2 + 3)
 
     nsvg = []
     for nd in order:
         nsvg.append(_shape(nd))
-        ty = nd.y + (3 if nd.shape == "cyl" else 2 if nd.shape == "cloud" else 0)
-        tx = nd.x - (7 if nd.shape == "queue" else 0)
+        if getattr(nd, "show_icon", False):
+            nsvg.append(_icon(nd))
+        ty = nd.y + (4 if nd.shape == "cyl" else 2 if nd.shape == "cloud" else 0)
+        tx = nd.x + (12 if getattr(nd, "show_icon", False) else (-8 if nd.shape == "queue" else 0))
         nsvg.append(text_block(tx, ty, nd.lines, "dnt %s %s" % (nd.cls, " ".join(nd.flags))))
 
     pad = 8

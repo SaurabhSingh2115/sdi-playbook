@@ -242,6 +242,16 @@ function renderHome() {
     <div class="stat"><b>${T.doneTopics}/${ALLTOPICS}</b><span>topics ticked</span></div>
     <div class="stat"><b>${T.mastered}/${QUIZ.length}</b><span>quiz questions mastered</span></div>
     <div class="stat"><b>${T.got}/${ALLCARDS.length}</b><span>interviewer follow-ups nailed</span></div></div>`;
+  const errCount = LESSONS.reduce((n, l) => n + (l.errata || []).length, 0);
+  const wifCount = LESSONS.reduce((n, l) => n + (l.whatifs || []).length, 0);
+  const drillCount = LESSONS.reduce((n, l) => n + (l.drills || []).length, 0);
+  h += `<div class="card"><h3>⚡ What you get here that the static book doesn't have</h3>
+    <div class="kv">
+      <div><a href="#/errata"><b>${errCount} book errata fixed</b></a><span>Arithmetic, schema typos, and outdated claims corrected in-place with RFC &amp; paper citations.</span></div>
+      <div><a href="#/whatif"><b>${wifCount} “roads not taken”</b></a><span>Every scoping Q&amp;A fork replayed with the alternative architecture when the interviewer pivots.</span></div>
+      <div><a href="#/drills"><b>${drillCount} drills + live simulators</b></a><span>Interactive Token Bucket, Consistent Hash Ring, Quorum, Vector Clock, Snowflake, Trie &amp; Delta-Sync playgrounds.</span></div>
+      <div><a href="#/cards"><b>${ALLCARDS.length} Staff follow-ups &amp; ${QUIZ.length} quizzes</b></a><span>Active recall with per-option explanations, wire-level APIs/schemas, failure playbooks &amp; timed mock exams.</span></div>
+    </div></div>`;
   const weak = weakAreas().slice(0, 5);
   h += `<div class="card"><h3>🎯 Where you're weak right now</h3>${weak.length ? `<p class="muted" style="margin:0 0 4px;font-size:13.5px">Ranked from your quiz answers and the cards you marked shaky. Fix the top one first.</p>` + weak.map(w =>
     `<div class="lessonrow"><div class="t"><a href="${hashFor({name: "lesson", id: w.l.id})}">${esc(chLabel(w.l))} · ${esc(w.l.title)}</a><small>${esc(w.why.join(" · "))}</small></div>${w.S.qs ? `<button type="button" class="btn small primary" data-act="practice" data-ch="${w.l.id}" data-mode="weak">Practise</button>` : ""}<a class="btn small" href="${hashFor({name: "lesson", id: w.l.id})}">Re-read</a></div>`).join("")
@@ -577,8 +587,33 @@ const ACT = {
 document.addEventListener("click", (e) => {
   const b = e.target.closest("[data-act]");
   if (b && ACT[b.dataset.act]) { ACT[b.dataset.act](b, e); return; }
+  const fig = e.target.closest("figure.fig.zoomable .figscroll");
+  if (fig) { openDiagramModal(fig.closest("figure.fig")); return; }
   if (document.body.classList.contains("navopen") && (e.target.closest("#nav a") || !e.target.closest("#nav"))) closeNav(true);
 });
+function openDiagramModal(fig) {
+  const svg = fig && fig.querySelector("svg.dg");
+  if (!svg) return;
+  let dlg = $("#dgModal");
+  if (!dlg) {
+    dlg = document.createElement("dialog");
+    dlg.id = "dgModal";
+    dlg.className = "dg-modal";
+    dlg.innerHTML = `<div class="dg-mhead"><span id="dgMcap"></span><span class="spacer"></span><button type="button" class="btn small" id="dgMclose">Close (Esc)</button></div><div class="dg-mbody" id="dgMbody"></div>`;
+    document.body.appendChild(dlg);
+    dlg.querySelector("#dgMclose").addEventListener("click", () => dlg.close());
+    dlg.addEventListener("click", (ev) => { if (ev.target === dlg) dlg.close(); });
+  }
+  const cap = fig.querySelector("figcaption");
+  dlg.querySelector("#dgMcap").textContent = cap ? cap.textContent : "Diagram";
+  const body = dlg.querySelector("#dgMbody");
+  body.innerHTML = "";
+  body.appendChild(svg.cloneNode(true));
+  if (typeof dlg.showModal === "function") dlg.showModal();
+}
+function markZoomable() {
+  $$("#main figure.fig").forEach(f => { if (f.querySelector("svg.dg")) f.classList.add("zoomable"); });
+}
 document.addEventListener("change", (e) => {
   if (e.target.id === "impf") { const f = e.target.files[0]; if (!f) return; f.text().then(t => { try { st = Object.assign(blank(), JSON.parse(t)); save(); render(); } catch (err) { alert("That isn't a valid progress file."); } }); }
 });
@@ -613,6 +648,7 @@ function render() {
     default: view = {name: "home"}; renderHome();
   }
   if (window.SDI_WIDGETS) window.SDI_WIDGETS.hydrate($("#main"), onCleanup);
+  markZoomable();
   if (!scrolled) window.scrollTo(0, 0);
   const l = view.name === "lesson" ? LBY[view.id] : null;
   document.title = (l ? (l.num ? `Ch ${l.num}: ` : "") + l.title + " · " : "") + "System Design Interview playbook";

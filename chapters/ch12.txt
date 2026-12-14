@@ -27,9 +27,16 @@ summary: Almost everyone uses a chat app every day, which makes “Design a chat
   </tbody>
 </table>
 
-<p>Spend two minutes getting this distinction right up front. Building a fan-out-on-read channel architecture when the interviewer pictured 1-on-1 Messenger — or copying every message to every member's inbox when they pictured a 100,000-person Discord server — wastes half your interview.</p>
+<p>Spend two minutes getting this distinction right up front. Building a fan-out-on-read channel architecture when the interviewer pictured 1-on-1 Messenger — or copying every message to every member's inbox when they pictured a 100,000-person Discord server — wastes half your interview. Specifically, the product archetype locks in four architectural axes before you draw a single box:</p>
 
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Chat apps split into very different architectures depending on whether we're optimising for 1-on-1 messaging, small private groups, or massive public channels. Let me ask a few quick scoping questions so we build the right one.”</div>
+<ul>
+  <li><b>Message fanout model:</b> 1-on-1 and small groups (≤ 100–500 members) can copy a lightweight message pointer into each recipient's inbox on write, making client sync trivial. Large public channels (10,000–100,000+ members) must store the message once in a shared channel timeline and fan out on read.</li>
+  <li><b>History &amp; search guarantees:</b> Consumer apps like classic WhatsApp can delete messages from the server after delivery and rely on phone storage, whereas Slack and Messenger must store petabytes of searchable history forever across web and mobile.</li>
+  <li><b>Presence model:</b> Pushing green-dot updates to 50 friends works cleanly over pub-sub; pushing every online/offline transition to 100,000 members in a Discord server creates a quadratic event storm and forces lazy, viewport-only presence fetching.</li>
+  <li><b>Latency &amp; media profile:</b> Text messaging tolerates 50–150 ms end-to-end delivery over TCP/WebSocket, whereas Discord-style voice chat requires UDP/WebRTC with sub-50 ms jitter budgets and dedicated media servers.</li>
+</ul>
+
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Chat apps split into very different architectures depending on whether we're optimising for 1-on-1 messaging, small private groups, or massive public channels. Let me spend two minutes on scoping questions and back-of-the-envelope numbers so we align on the exact shape before I draw the high-level design.”</div>
 
 @topic ch12-scope | must | Step 1: scope it with the interviewer | scope | nav=Scope
 <p>The book's candidate asks eight crisp questions. Each answer locks in a major design decision — and closes off an alternative branch that we replay in <a href="#/ch/ch12/ch12-whatif">What if the interviewer said otherwise?</a></p>
@@ -74,7 +81,24 @@ fork: Road not taken → ephemeral / client-stored history (delete after deliver
 </table>
 {{errata:ch12-e-devices}}
 
-<div class="callout warn"><span class="ctitle">Sanity-check the numbers early</span>The book jumps straight to protocols without doing a full QPS/storage estimate in Step 1, and waits until Scalability to mention connection memory. In a real interview, spend 60 seconds sketching the order of magnitude: 50M DAU sending ~40 messages/day is <b>2 billion messages/day</b> (~23,000 messages/s average, ~70,000+ peak) and ~200 GB/day of raw text — roughly <b>73 TB/year</b> before replication. You'll practice these numbers in the drills below.</div>
+<div class="callout warn"><span class="ctitle">Sanity-check the numbers early</span>The book jumps straight to protocols without doing a full QPS/storage estimate in Step 1, and waits until Scalability to mention connection memory. In a real Senior/Staff interview, spend 60–90 seconds putting concrete order-of-magnitude numbers on the board — each number immediately justifies a major architectural choice later.</div>
+
+<h4>Back-of-the-envelope capacity estimates (beyond the book)</h4>
+<p>Assuming <b>50 million DAU</b>, <b>20%</b> concurrently connected at peak, <b>40 messages sent per active user per day</b>, and an average stored message payload of <b>100 bytes</b> (UTF-8 text plus metadata):</p>
+
+<table>
+  <thead><tr><th>Metric</th><th>Calculation</th><th class="num">Result</th><th>Architectural implication</th></tr></thead>
+  <tbody>
+    <tr><td><b>Peak concurrent connections</b></td><td>50M DAU × 20%</td><td class="num nw">10M sockets</td><td>Rules out short polling; requires ~100–125 stateful WebSocket servers (at 100k conn/box + 25% headroom).</td></tr>
+    <tr><td><b>Connection RAM (fleet)</b></td><td>10M × 10 KB/conn</td><td class="num nw">100 GB RAM</td><td>RAM is cheap (~1 GB/server at 100k conns); the real limit is graceful deploys, TLS CPU, and failover storms.</td></tr>
+    <tr><td><b>Messages per day</b></td><td>50M × 40 msgs/user</td><td class="num nw">2B msgs/day</td><td>Write-heavy append workload with ~1:1 read/write ratio in 1-on-1 chats.</td></tr>
+    <tr><td><b>Message write QPS</b></td><td>2B ÷ 86,400 s (3× peak)</td><td class="num nw">~23k avg / ~70k peak</td><td>Exceeds a single primary RDBMS comfortably; drives horizontal sharding and LSM-tree storage.</td></tr>
+    <tr><td><b>Raw storage growth</b></td><td>2B × 100 B/day × 365</td><td class="num nw">200 GB/day (~73 TB/yr)</td><td>5 years = <b>365 TB raw</b> (~1.1 PB at 3× replication before Zstd compression); single-node disk is impossible.</td></tr>
+    <tr><td><b>Ingress text bandwidth</b></td><td>70k peak msg/s × 100 B</td><td class="num nw">~7 MB/s payload</td><td>Tiny payload bandwidth — network bottlenecks come from protocol framing, TLS, and group/presence fanout, not text bytes.</td></tr>
+  </tbody>
+</table>
+
+<div class="callout say"><span class="ctitle">🎙 Whiteboard pacing cue (45-minute session)</span>Narrate your time budget out loud: “We've scoped 50M DAU, 10M peak WebSockets, ~70k peak writes/s, and ~73 TB/year of history. I'll spend 10 minutes on protocols, high-level architecture, and storage; 20 minutes deep-diving into schemas, message flows, multi-device sync, and presence; and leave the final 5–10 minutes for failure modes, thundering herds, and extensions.”</div>
 
 @topic ch12-protocols | must | Step 2: client-server communication protocols | nav=Protocols
 <div class="callout tip"><span class="ctitle">In one sentence</span>Clients never talk directly to each other; they send and receive through a chat service over persistent, bidirectional <b>WebSocket</b> connections so the server can push new messages the instant they arrive.</div>
@@ -104,7 +128,7 @@ chat -> recv "message"
 <p>HTTP is request-response: the client asks, the server answers. A server cannot spontaneously open an HTTP request to a phone behind NAT. Three classic techniques — plus one modern option the book skips — bridge that gap:</p>
 
 <h4>1. Polling</h4>
-<p>The client asks the server “Any new messages?” on a fixed timer. If you poll every second, you burn huge server CPU and bandwidth answering “NO” 99% of the time; if you poll every 30 seconds, chat feels sluggish.</p>
+<p>The client asks the server “Any new messages?” on a fixed timer. Put concrete numbers on why this dies at 50M DAU: with <b>10 million concurrent users</b> polling once per second, your backend absorbs <b>10 million HTTP requests per second</b> even when nobody is typing. At ~600 bytes of HTTP headers per request/response pair, that burns <b>~6 GB/s of bandwidth</b> and hundreds of CPU cores just to answer “NO” 99.8% of the time. Stretching the interval to 30 seconds cuts QPS to ~333k/s, but adds up to 30 seconds of delivery lag — unusable for real-time chat.</p>
 
 <diagram type="seq" caption="Figure 12-3 · Polling: repeated connections, most of them returning NO">
 actors: Client | Server
@@ -123,7 +147,7 @@ divider: connection closed
 </diagram>
 
 <h4>2. Long polling</h4>
-<p>The client sends a request and the server <b>holds the connection open</b> until either a new message arrives or a timeout expires. As soon as the response returns, the client immediately opens a new long-poll request.</p>
+<p>The client sends an HTTP request and the server <b>holds the connection open</b> (parking the socket in an event loop such as Linux <code>epoll</code>) until either a new message arrives or a timeout threshold (typically 25–30 seconds) expires. As soon as the response flushes, the server tears down the request state and the client immediately issues a fresh long-poll request.</p>
 
 <diagram type="seq" caption="Figure 12-4 · Long polling: hold the request open until a message arrives or it times out">
 actors: Client | Server
@@ -138,15 +162,16 @@ divider: connection closed
 Client -> Server: New messages?
 </diagram>
 
-<p>Long polling cuts wasted “NO” responses, but the book calls out <b>three real drawbacks</b>:</p>
+<p>Long polling cuts wasted “NO” responses, but the book calls out <b>three real drawbacks</b> — and production adds a fourth:</p>
 <ul>
-  <li><b>Sender and receiver may hit different servers.</b> HTTP servers are usually stateless behind a round-robin load balancer, so the server receiving Alice's message probably isn't the server holding Bob's long-poll connection.</li>
-  <li><b>Hard to detect disconnects.</b> Between a response and the next poll, or on a silent drop, the server has no clean signal that a client is gone.</li>
-  <li><b>Still wasteful for quiet users.</b> Even if a user never chats, their client keeps reconnecting every time the long-poll window times out.</li>
+  <li><b>Sender and receiver may hit different servers.</b> HTTP servers are usually stateless behind a round-robin load balancer, so the server receiving Alice's <code>POST /messages</code> is rarely the server holding Bob's parked long-poll socket. You still have to build cross-server routing or a pub-sub hop anyway.</li>
+  <li><b>Hard to detect disconnects.</b> Between a response and the client's next poll — or when a mobile radio drops silently — the server has no reliable signal of whether the client is genuinely offline or merely mid-reconnect.</li>
+  <li><b>Still wasteful for quiet users.</b> Even if a user leaves a tab open all day without chatting, their client burns a full HTTP request/response cycle every 30 seconds on timeout (~333k req/s across 10M idle users).</li>
+  <li><b>The “gap window” race.</b> Any message arriving during the 50 ms between a long-poll response and the client's next request has no open socket to push to, so every poll must carry a cursor (<code>since_message_id</code>) to avoid missing messages.</li>
 </ul>
 
 <h4>3. WebSocket (the chosen protocol)</h4>
-<p>WebSocket (RFC 6455) starts life as an ordinary HTTP request with an <code>Upgrade: websocket</code> header, then switches the underlying TCP socket into a <b>persistent, full-duplex (bidirectional)</b> channel. Either side can push frames at any moment with minimal framing overhead. Because it runs over standard ports <b>80</b> (<code>ws://</code>) and <b>443</b> (<code>wss://</code>), it passes cleanly through most corporate firewalls and proxies.</p>
+<p>WebSocket (RFC 6455) starts life as an ordinary HTTP/1.1 <code>GET</code> request with an <code>Upgrade: websocket</code> header, then switches the underlying TCP socket into a <b>persistent, full-duplex (bidirectional)</b> channel. Once upgraded, either side can push binary or UTF-8 frames at any moment with as little as <b>2–6 bytes of framing overhead</b> (versus hundreds of bytes of HTTP headers per request). Because it runs over standard ports <b>80</b> (<code>ws://</code>) and <b>443</b> (<code>wss://</code>), it passes cleanly through most corporate firewalls and proxies.</p>
 
 <diagram type="seq" caption="Figure 12-5 · WebSocket starts with an HTTP Upgrade handshake, then streams frames both ways">
 actors: Client | Server
@@ -155,6 +180,20 @@ Server --> Client: 101 Switching Protocols (Ack)
 Client -> Server: Bidirectional messages (send)
 Server --> Client: Bidirectional messages (push)
 </diagram>
+
+<p>On the wire, the upgrade handshake looks like this (notice how authentication avoids putting a long-lived JWT in the URL query string, which RFC 9700 forbids because query params leak into proxy and access logs; mobile clients send an <code>Authorization</code> header, while browser clients exchange their session for a single-use, 30-second WebSocket ticket):</p>
+
+<pre><code>GET /v1/ws?ticket=wst_9f82a1c4 HTTP/1.1
+Host: chat-us-east-02.example.com
+Upgrade: websocket
+Connection: Upgrade
+Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==
+Sec-WebSocket-Version: 13
+
+HTTP/1.1 101 Switching Protocols
+Upgrade: websocket
+Connection: Upgrade
+Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=</code></pre>
 
 <p>Once you maintain a WebSocket connection for receiving messages, there is no strong technical reason to keep a separate HTTP path for sending. Using WebSocket for <b>both</b> sending and receiving simplifies both client and server code — at the cost of making connection management on the server critical.</p>
 
@@ -169,7 +208,70 @@ recv <-> chat "ws"
 <div class="callout"><span class="ctitle">What about Server-Sent Events (SSE)?</span>The book doesn't mention <b>Server-Sent Events</b>, a standard HTTP mechanism where the server streams one-way updates over a long-lived HTTP response (<code>text/event-stream</code>) with built-in automatic reconnection. SSE is great for one-way feeds (stock tickers, AI token streaming, notifications), paired with regular HTTP POSTs for sending. For two-way real-time chat with typing indicators and heartbeats, WebSocket is still the stronger default because one full-duplex socket handles both directions with lower per-message overhead.</div>
 {{errata:ch12-e-sse}}
 
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“We'll use WebSocket over TLS (port 443) for real-time messaging and presence, because chat is bidirectional and latency-sensitive. Everything else — login, profile updates, group management, service discovery — stays on regular stateless HTTP.”</div>
+<h4>Wire-level API &amp; WebSocket frame contracts (beyond the book)</h4>
+<p>The book stops at conceptual arrows. In a Senior/Staff interview, sketching the exact HTTP endpoints for stateless operations and the JSON frame envelope for WebSocket messaging shows you have actually built and debugged real-time systems:</p>
+
+<pre><code>// 1. Stateless HTTP: Login + Service Discovery assignment
+POST /v1/auth/login
+Content-Type: application/json
+{ "email": "alice@example.com", "password": "...", "device_id": "ios-9a21" }
+
+200 OK
+{
+  "access_token": "eyJhbGciOi...",
+  "ws_endpoint": "wss://chat-us-east-02.example.com/v1/ws",
+  "ws_ticket": "wst_9f82a1c4",         // single-use, 30s TTL
+  "ticket_expires_in_sec": 30
+}
+
+// 2. Stateless HTTP: Cursor-paginated history fetch (scrolling up)
+GET /v1/channels/ch_88412/messages?before=738912041192038401&amp;limit=50
+Authorization: Bearer eyJhbGciOi...
+
+200 OK
+{
+  "messages": [
+    { "message_id": "738912041192038400", "sender_id": "u_42", "content": "See you at 5!", "created_at": "2026-04-10T16:58:12Z" }
+  ],
+  "next_cursor": "738912041192038351",
+  "has_more": true
+}
+// Error responses: 401 Unauthorized, 403 Forbidden (not a channel member),
+// 429 Too Many Requests with Retry-After: 5</code></pre>
+
+<pre><code>// 3. WebSocket Client → Server: Send message (with client idempotency key)
+{
+  "type": "send_message",
+  "client_msg_id": "550e8400-e29b-41d4-a716-446655440000",
+  "channel_id": "ch_88412",
+  "content": "Are we still on for 5pm?"
+}
+
+// 4. WebSocket Server → Sender: Durable persistence ACK
+{
+  "type": "ack",
+  "client_msg_id": "550e8400-e29b-41d4-a716-446655440000",
+  "message_id": "738912041192038402",
+  "server_ts": 1775840310124
+}
+
+// 5. WebSocket Server → Recipient: Real-time push delivery
+{
+  "type": "deliver_message",
+  "channel_id": "ch_88412",
+  "message_id": "738912041192038402",
+  "sender_id": "u_17",
+  "content": "Are we still on for 5pm?",
+  "server_ts": 1775840310124
+}
+
+// 6. WebSocket Client → Server: Reconnect catch-up sync
+{ "type": "sync_request", "device_id": "ios-9a21", "cur_max_message_id": "738912041192038350", "limit": 200 }
+
+// 7. WebSocket Server → Client: Protocol-level error frame (no disconnect needed)
+{ "type": "error", "client_msg_id": "550e8400-...", "code": "MESSAGE_TOO_LARGE", "max_chars": 100000 }</code></pre>
+
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“We'll use WebSocket over TLS (port 443) for real-time messaging and presence, authenticated with a short-lived single-use ticket rather than a long-lived URL token. Every outbound frame carries a client-generated <code>client_msg_id</code> for idempotent retries, and everything non-real-time — login, profile updates, cursor-paginated history scrollback, and service discovery — stays on stateless HTTP.”</div>
 
 @topic ch12-arch | must | High-level architecture and connection scale | nav=High-level design
 <div class="callout tip"><span class="ctitle">In one sentence</span>Split the backend into three clean buckets — <b>stateless HTTP services</b>, <b>stateful real-time WebSocket servers</b>, and <b>third-party push notifications</b> — all backed by a shared storage layer.</div>
@@ -212,7 +314,14 @@ group "Third party" pn dashed
 
 <calc title="Chat server connection memory &amp; fleet sizing">{"inputs":[{"id":"dau","label":"Daily active users (DAU)","value":50000000},{"id":"conc_pct","label":"Peak concurrent % of DAU","value":20,"hint":"book uses 1M as an example; 20% of 50M = 10M"},{"id":"kb","label":"Memory per connection (KB)","value":10,"hint":"rough figure; depends on runtime/TLS buffers"},{"id":"per_srv","label":"Target connections per server","value":100000,"hint":"leave headroom for CPU, TLS, and failover"}],"outputs":[{"id":"conc","label":"Concurrent connections","expr":"dau*conc_pct/100","fmt":"si","show":"DAU × peak concurrent %"},{"id":"mem","label":"Total connection memory","expr":"conc*kb*1000","fmt":"bytes","show":"concurrent × KB per connection"},{"id":"srvs","label":"Chat servers needed (min)","expr":"ceil(conc/per_srv)","fmt":"int","show":"ceil(concurrent / connections per server)"}],"note":"Try setting DAU = 5,000,000 (20% = 1M concurrent) to reproduce the book's 10 GB figure. In production, add 20–50% headroom for server crashes and deploys."}</calc>
 
-<p>Proposing a single-server design in an interview, however, is a <b>major red flag</b>. Even if RAM fits, a single box is a <b>single point of failure (SPOF)</b>, cannot survive a routine kernel patch or deployment without kicking everyone offline, and hits CPU/NIC/file-descriptor limits during message storms. It is completely fine to sketch a single server as your <i>starting point</i> — just say out loud that it is a stepping stone, then immediately evolve to the distributed architecture in Figure 12-8.</p>
+<p>Proposing a single-server design in an interview, however, is a <b>major red flag</b>. Even if RAM fits on paper, four hard production realities kill it:</p>
+<ul>
+  <li><b>Single point of failure (SPOF):</b> One hardware fault or kernel panic disconnects every user on earth simultaneously.</li>
+  <li><b>Zero-downtime deploys become impossible:</b> You cannot restart the process for a security patch without kicking all active WebSockets offline at once.</li>
+  <li><b>OS &amp; TLS overhead beyond 10 KB:</b> Inbound connections on port 443 are identified by the 4-tuple <code>(client_ip, client_port, server_ip, 443)</code>, so you are <i>not</i> capped at 65,535 inbound sockets (that limit only applies to outbound sockets to a single destination IP:port). However, you still hit Linux file-descriptor limits (<code>ulimit -n</code> / <code>fs.file-max</code>), kernel TCP read/write socket buffers (<code>tcp_rmem</code>/<code>tcp_wmem</code>), and TLS session buffers (which often push real per-connection memory to 20–40 KB unless you tune buffer sizes or terminate TLS at an edge proxy).</li>
+  <li><b>CPU &amp; NIC saturation during bursts:</b> Idle sockets are cheap; 100,000 TLS handshakes per second after a regional blip or a burst of group fanouts will saturate CPU and NIC interrupt queues long before RAM runs out.</li>
+</ul>
+<p>It is completely fine to sketch a single server as your <i>starting point</i> — just say out loud that it is a stepping stone, then immediately evolve to the distributed architecture in Figure 12-8.</p>
 
 <diagram caption="Figure 12-8 · Adjusted high-level design: HTTP APIs, real-time WebSocket fleet, push servers, and KV store">
 client u "User\n~web / mobile" @2,0
@@ -241,12 +350,14 @@ group "KV store cluster" kv1 kv2 kv3 dashed
 </diagram>
 
 <ol class="flow">
-  <li><b>Chat servers</b> maintain persistent WebSocket connections and relay messages.</li>
-  <li><b>Presence servers</b> track online/offline status over WebSocket.</li>
-  <li><b>API servers</b> handle stateless HTTP traffic (login, signup, profile, group membership, service discovery).</li>
-  <li><b>Notification servers</b> dispatch push notifications when recipients are offline.</li>
+  <li><b>Chat servers</b> maintain persistent WebSocket connections and relay messages. Because they are stateful, deployments use <b>graceful draining</b>: mark a server as draining in service discovery, stop assigning new logins, and trickle existing clients to reconnect to healthy peers over 5–10 minutes.</li>
+  <li><b>Presence servers</b> track online/offline status over WebSocket (in production, many teams multiplex presence and chat onto the <i>same</i> WebSocket connection at the edge to halve mobile battery and socket overhead, then route presence frames to a dedicated internal presence service).</li>
+  <li><b>API servers</b> handle stateless HTTP traffic (login, signup, profile, group membership, service discovery, and paginated history scrollback). They autoscale horizontally behind an L7 load balancer in seconds.</li>
+  <li><b>Notification servers</b> dispatch push notifications (APNs / FCM) when recipients have no active WebSocket session.</li>
   <li><b>Key-value / wide-column store</b> persists chat history so users who come back online see everything they missed.</li>
 </ol>
+
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Separating stateless HTTP APIs from stateful WebSocket servers lets us scale and deploy them differently: API servers autoscale on QPS and recycle in seconds, while chat servers cap at ~100k sockets per box with 25% headroom and drain connections gradually during deploys.”</div>
 
 @topic ch12-storage | must | Storage: relational vs. wide-column stores | nav=Storage
 <div class="callout tip"><span class="ctitle">In one sentence</span>Keep small, structured metadata (users, settings, friend lists) in a <b>relational database</b>, and store massive, append-heavy chat history in a horizontally sharded, LSM-tree–backed store such as a <b>wide-column database</b> (or sharded MySQL/MyRocks).</div>
@@ -259,10 +370,18 @@ group "KV store cluster" kv1 kv2 kv3 dashed
 <h4>2. Chat history data → Examine the access pattern first</h4>
 <p>Before picking a database, always state the read/write profile. Chat history has four defining traits:</p>
 <ul>
-  <li><b>Enormous volume.</b> Back in 2016, Facebook Messenger and WhatsApp already processed <b>60 billion messages per day</b>. Keeping history forever means petabytes over a few years.</li>
-  <li><b>Recency bias.</b> Almost all reads hit the most recent messages in active threads; users rarely scroll back two years.</li>
-  <li><b>Occasional random access.</b> Features like search, “view your mentions”, and “jump to pinned message” still need targeted lookups into older history.</li>
-  <li><b>Roughly 1:1 read-to-write ratio</b> for 1-on-1 chat (each message is written once and read once or twice).</li>
+  <li><b>Enormous volume.</b> Back in 2016, Facebook Messenger and WhatsApp already processed <b>60 billion messages per day</b>. At our scoped 50M DAU (~2B messages/day), keeping history forever means <b>~73 TB/year raw</b> (~365 TB over 5 years, or ~1.1 PB with 3× replication before compression).</li>
+  <li><b>Extreme recency bias.</b> Over 90% of reads hit the last 50–100 messages of active conversations; users rarely scroll back two years.</li>
+  <li><b>Occasional random access.</b> Features like full-text search, “view your mentions”, and “jump to pinned message” still need targeted lookups into older history without scanning an entire channel.</li>
+  <li><b>Roughly 1:1 read-to-write ratio</b> for 1-on-1 chat (unlike social feeds or URL shorteners that are 100:1 read-heavy). Every message is written once and read once or twice, which makes write throughput a first-class constraint.</li>
+</ul>
+
+<h4>Why LSM-tree engines dominate chat history (beyond the book)</h4>
+<p>To understand why the book warns against naive relational storage for chat history, look at what happens on disk at <b>70,000 peak writes/second</b> across millions of active channels:</p>
+<ul>
+  <li><b>Unsharded B-tree bottleneck:</b> A traditional B-tree (InnoDB / PostgreSQL) updates index pages in place. Once the composite index <code>(channel_id, message_id)</code> grows to tens of terabytes and no longer fits in RAM, inserts across thousands of active channels trigger random 8–16 KB page reads, page splits, and dirty-page flushes — destroying tail latency.</li>
+  <li><b>LSM-tree advantage (Cassandra, ScyllaDB, HBase, MyRocks):</b> Every incoming message appends sequentially to a write-ahead commit log and inserts into an in-memory sorted buffer (<b>MemTable</b>). Writes complete in microseconds with zero random disk seeks. Background threads flush MemTables sequentially into immutable sorted files (<b>SSTables</b>) and merge them via compaction. Because recent messages sit in the MemTable and OS page cache, the hot 90% of reads are also sub-millisecond.</li>
+  <li><b>Cold random lookups &amp; search:</b> Jumping to an 18-month-old message uses in-memory Bloom filters and partition indexes to jump straight to the right SSTable block. For keyword search (“find every message mentioning ‘invoice’”), you don't scan the wide-column store at all — asynchronously stream messages (e.g., via Kafka/CDC) into a dedicated search index like <b>Elasticsearch / OpenSearch</b> partitioned by <code>channel_id</code> or <code>user_id</code>.</li>
 </ul>
 
 <p>The book recommends “key-value stores” (specifically citing HBase and Cassandra) for four reasons: easy horizontal scaling, low latency, handling the long tail of data better than a single-node B-tree index, and proven adoption by large chat apps. That direction is solid, but three details in the book need sharpening for a modern interview:</p>
@@ -275,7 +394,7 @@ group "KV store cluster" kv1 kv2 kv3 dashed
 {{errata:ch12-e-widecol}}
 {{errata:ch12-e-db-examples}}
 
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“User and group metadata go in a relational DB. For chat history — write-heavy, 1:1 read/write, huge volume, range queries by channel and time — I'd pick a wide-column store like Cassandra or ScyllaDB (or sharded MySQL with an LSM engine like MyRocks/Vitess). The key property we want is horizontal partitioning by channel and append-friendly LSM-tree writes.”</div>
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“User and group metadata go in a relational DB. For chat history — write-heavy, 1:1 read/write, ~70k peak writes/s, range queries by channel and time — I'd pick a horizontally sharded wide-column store like Cassandra or ScyllaDB (or sharded MySQL on MyRocks/Vitess). The key property we want is partitioning by channel and sequential LSM-tree writes, with full-text search offloaded asynchronously to Elasticsearch.”</div>
 
 @topic ch12-datamodel | must | Data models and message ID generation | nav=Data models & IDs
 <div class="callout tip"><span class="ctitle">In one sentence</span>Partition messages by conversation so every history query hits one shard, and order them with a <b>unique, time-sortable <code>message_id</code></b> rather than raw timestamps.</div>
@@ -313,16 +432,75 @@ group "KV store cluster" kv1 kv2 kv3 dashed
   </tbody>
 </table>
 
+<h4>Full production schemas &amp; query patterns (beyond the book)</h4>
+<p>In a Senior/Staff interview, unify 1-on-1 and group chats under one <code>channels</code> abstraction and write out both the relational metadata tables and the wide-column message/inbox tables with their exact keys and access patterns:</p>
+
+<pre><code>-- 1. Relational DB (PostgreSQL / MySQL): metadata &amp; membership
+CREATE TABLE channels (
+  channel_id      BIGINT PRIMARY KEY,
+  channel_type    SMALLINT NOT NULL,       -- 1 = direct (1-on-1), 2 = group
+  dm_pair_key     VARCHAR(64) UNIQUE,      -- "min(u1,u2):max(u1,u2)" for 1-on-1 dedup; NULL for groups
+  name            VARCHAR(128),
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE channel_members (
+  channel_id           BIGINT NOT NULL,
+  user_id              BIGINT NOT NULL,
+  role                 SMALLINT NOT NULL DEFAULT 0, -- 0 = member, 1 = admin
+  last_read_message_id BIGINT NOT NULL DEFAULT 0,   -- powers unread badges &amp; read receipts
+  joined_at            TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (channel_id, user_id)                 -- Q1: "who is in channel X?" (fanout list)
+);
+CREATE INDEX idx_members_by_user ON channel_members (user_id, channel_id);
+-- Q2: "list all channels for User A on app boot"</code></pre>
+
+<pre><code>-- 2. Wide-column store (Cassandra / ScyllaDB): unified chat history
+CREATE TABLE messages_by_channel (
+  channel_id     BIGINT,
+  bucket_month   INT,              -- e.g. 202604 (prevents unbounded wide partitions over years)
+  message_id     BIGINT,           -- Snowflake 64-bit ID
+  sender_id      BIGINT,
+  client_msg_id  UUID,             -- client idempotency key for audit/dedup
+  content        TEXT,             -- &lt;= 100,000 chars
+  created_at     TIMESTAMP,
+  PRIMARY KEY ((channel_id, bucket_month), message_id)
+) WITH CLUSTERING ORDER BY (message_id DESC);
+
+-- Q3: Load latest 50 messages or paginate upward (single-partition slice, sub-ms)
+SELECT message_id, sender_id, content, created_at
+FROM messages_by_channel
+WHERE channel_id = 88412 AND bucket_month = 202604 AND message_id &lt; 738912041192038401
+LIMIT 50;
+
+-- 3. Wide-column store: per-user sync inbox (powers cur_max_message_id across all channels)
+CREATE TABLE user_inbox (
+  user_id        BIGINT,
+  message_id     BIGINT,           -- clustering key ASC for forward catch-up
+  channel_id     BIGINT,
+  sender_id      BIGINT,
+  PRIMARY KEY (user_id, message_id)
+) WITH CLUSTERING ORDER BY (message_id ASC)
+  AND default_time_to_live = 2592000;  -- 30-day rolling sync window; older history uses Q3
+
+-- Q4: Reconnecting phone pulls missed messages across all 1-on-1 and small-group chats
+SELECT message_id, channel_id, sender_id
+FROM user_inbox
+WHERE user_id = 42 AND message_id &gt; 738912041192038350
+LIMIT 200;</code></pre>
+
+<p>Notice two subtle production wins in that schema: (1) <code>dm_pair_key</code> with a <code>UNIQUE</code> constraint prevents race conditions where Alice and Bob simultaneously open a new DM and accidentally create two separate 1-on-1 channels; and (2) adding <code>bucket_month</code> (or a 10-day bucket, as Discord does) caps partition size so a 5-year-old active group never turns into a multi-gigabyte partition that stalls compactions.</p>
+
 <h4>How to generate <code>message_id</code></h4>
 <p><code>message_id</code> carries the responsibility of ordering messages, so it must satisfy two guarantees: <b>unique</b> and <b>sortable by time</b> (newer messages have larger IDs). The book evaluates three options:</p>
 
 <ol class="flow">
-  <li><b>RDBMS <code>auto_increment</code>.</b> Simple on a single MySQL node, but NoSQL / wide-column stores usually don't provide a distributed auto-increment, and a single sequence DB becomes a bottleneck.</li>
-  <li><b>Global 64-bit ID generator (Snowflake).</b> Covered in <a href="#/ch/ch07">Chapter 7</a>: embeds a 41-bit millisecond timestamp, datacenter/machine IDs, and a 12-bit sequence number. Globally unique, roughly time-ordered, no central DB bottleneck — and works seamlessly with per-device <code>cur_max_message_id</code> syncing across multiple channels.</li>
-  <li><b>Local sequence number generator.</b> IDs are only unique and monotonically increasing <i>within a single channel or 1-on-1 thread</i>. Because you only ever compare message order inside one conversation, local sequences are simpler to reason about — though you still need a consistent counter per channel (e.g., via a single writer or lightweight lock/transaction) and a separate sync cursor per channel.</li>
+  <li><b>RDBMS <code>auto_increment</code>.</b> Simple on a single MySQL node, but NoSQL / wide-column stores usually don't provide a distributed auto-increment, and a single sequence DB becomes a write bottleneck and SPOF at 70k writes/s.</li>
+  <li><b>Global 64-bit ID generator (Snowflake).</b> Covered in <a href="#/ch/ch07">Chapter 7</a>: embeds a 41-bit millisecond timestamp, 10 bits of datacenter/machine ID, and a 12-bit per-ms sequence (4,096 IDs/ms per generator node). Globally unique, roughly time-ordered, zero cross-shard coordination — and it lets a single device-wide <code>cur_max_message_id</code> cursor sync across <i>all</i> channels in <code>user_inbox</code>. <i>Edge case:</i> because chat servers run on separate hosts, NTP clock drift of a few milliseconds means two messages sent 2 ms apart on different nodes might sort slightly out of real wall-clock order, and a backward NTP step requires the Snowflake worker to wait out the skew or fail over to another worker ID.</li>
+  <li><b>Local sequence number generator.</b> IDs are only unique and monotonically increasing (1, 2, 3…) <i>within a single channel or 1-on-1 thread</i>. Because you only ever compare message order inside one conversation, local sequences are conceptually simpler and give <b>gapless ordering</b> — a client receiving sequence 41 and 43 knows immediately that message 42 was dropped and can request it. The trade-off: you need an atomic per-channel counter (e.g., Redis <code>INCR seq:{channel_id}</code> with DB recovery on cache miss, or routing all writes for a channel through a single writer) and a separate <code>cur_max_seq</code> cursor per channel instead of one global cursor per device.</li>
 </ol>
 
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“I'd use a Snowflake-style 64-bit ID (or UUIDv7) for <code>message_id</code> and unify 1-on-1 and group chats under a composite key <code>(channel_id, message_id)</code>. That gives us single-partition range scans for history and time-ordered IDs with zero cross-shard coordination.”</div>
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“I'd unify 1-on-1 and group chats under a single <code>messages_by_channel</code> table keyed by <code>((channel_id, bucket_month), message_id)</code> with Snowflake IDs (or UUIDv7). That gives single-partition range scans, bounds partition growth over years, and lets a single <code>cur_max_message_id</code> cursor sync a device across all its channels without maintaining distributed locks per channel.”</div>
 
 @topic ch12-discovery | must | Step 3: service discovery with ZooKeeper | nav=Service discovery
 <div class="callout tip"><span class="ctitle">In one sentence</span>Service discovery picks the healthiest, closest, least-loaded chat server for a connecting client and hands back its hostname so the client can open a WebSocket directly to it.</div>
@@ -347,13 +525,22 @@ group "Service discovery (ZooKeeper)" zk1 zk2 zkn dashed
 </diagram>
 
 <ol class="flow">
-  <li><b>User A logs in</b> over HTTP through the load balancer.</li>
-  <li>The load balancer routes the request to the <b>API servers</b>.</li>
-  <li>After authenticating User A, the backend queries <b>service discovery (ZooKeeper)</b>, which picks the best chat server based on geography, active connection count, and server capacity — here, <b>Chat server 2</b> — and returns its hostname/IP to User A.</li>
-  <li>User A opens a persistent <b>WebSocket connection</b> directly to Chat server 2.</li>
+  <li><b>User A logs in</b> over HTTP through the load balancer (<code>POST /v1/auth/login</code>).</li>
+  <li>The load balancer routes the request to the stateless <b>API servers</b>.</li>
+  <li>After authenticating User A, the API server consults <b>service discovery (ZooKeeper)</b>, which evaluates candidate chat servers by region, active connection count, CPU headroom, and drain status — here choosing <b>Chat server 2</b> — and returns its hostname plus a short-lived WebSocket ticket to User A.</li>
+  <li>User A opens a persistent <b>WebSocket connection</b> directly to Chat server 2 and stays pinned there until disconnect or graceful drain.</li>
 </ol>
 
-<div class="callout"><span class="ctitle">In production</span>ZooKeeper's ephemeral znodes automatically detect when a chat server crashes and drop it from the registry. At large scale, you rarely have API servers hit ZooKeeper synchronously on every login; instead, API servers cache a live watch of the server list in memory (or use Consul / etcd / an Envoy-backed L7 gateway with least-connections routing) so ZooKeeper itself never becomes a read bottleneck.</div>
+<h4>How ZooKeeper selection works under the hood (beyond the book)</h4>
+<p>Each chat server registers an <b>ephemeral znode</b> under its region path (for example, <code>/chat-servers/us-east/cs-042</code>) containing a small JSON payload: <code>{"host": "chat-us-east-042.example.com", "active_conns": 62400, "max_conns": 100000, "draining": false}</code>. Two production details keep this fast and safe at 50M DAU:</p>
+<ul>
+  <li><b>Local watch cache, never synchronous ZooKeeper reads:</b> ZooKeeper is built for strongly consistent coordination, not 50,000 login lookups per second. Instead, each API server registers a ZooKeeper <i>watch</i> on <code>/chat-servers/&lt;region&gt;</code> and keeps the server list in local memory. Chat servers update their load stats every 5–10 seconds (or on 5% capacity jumps), and if a chat server crashes, its ZooKeeper session expires and the ephemeral znode vanishes automatically.</li>
+  <li><b>Power-of-two-random-choices beats “pick the absolute emptiest”:</b> If every API server greedily picks the single least-loaded server, a freshly booted chat server with <code>0</code> connections gets slammed with 50,000 simultaneous TLS handshakes in one second before its next load report propagates (the <i>herd effect</i>). Instead, pick <b>two</b> healthy, non-draining servers in the user's region at random and assign the less-loaded of the two — this spreads load evenly with zero coordination between API servers.</li>
+</ul>
+
+<div class="callout"><span class="ctitle">In production</span>ZooKeeper's ephemeral znodes automatically detect when a chat server crashes and drop it from the registry. Modern stacks often swap ZooKeeper for <b>etcd</b> or <b>Consul</b>, or terminate WebSockets behind an <b>Envoy</b> L7 gateway using least-connections routing — the core principle (health-checked, region-aware assignment with local caching) stays identical.</div>
+
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“API servers never query ZooKeeper synchronously on the login hot path; they watch ephemeral znodes in memory and use power-of-two-random-choices within the user's region so a freshly booted chat server doesn't get stampeded.”</div>
 
 @topic ch12-flows | must | Message flows: 1-on-1, multi-device sync, and small groups | nav=Message flows
 <div class="callout tip"><span class="ctitle">In one sentence</span>Every message gets a time-sortable ID, lands in a per-recipient <b>message sync queue</b> and the persistent store, and is either pushed live over WebSocket or handed to push notifications if the recipient is offline.</div>
@@ -381,20 +568,20 @@ cs2 -> ub "6" ok
 </diagram>
 
 <ol class="flow">
-  <li>User A sends a chat message to <b>Chat server 1</b> over WebSocket.</li>
-  <li>Chat server 1 obtains a unique, time-ordered <code>message_id</code> from the <b>ID generator</b>.</li>
-  <li>Chat server 1 pushes the message into the <b>message sync queue</b>.</li>
-  <li>The message is persisted in the <b>key-value / wide-column store</b>.</li>
-  <li><b>Branch on recipient status:</b>
+  <li>User A sends a chat message frame (with client-generated <code>client_msg_id</code>) to <b>Chat server 1</b> over WebSocket.</li>
+  <li>Chat server 1 checks the short-lived Redis dedup cache for <code>(sender_id, client_msg_id)</code>; if new, it obtains a unique, time-ordered <code>message_id</code> from the <b>ID generator</b> (typically an in-process Snowflake worker, taking &lt; 1 µs, rather than a network hop).</li>
+  <li>Chat server 1 pushes the message into the <b>message sync queue</b> (decoupling ingestion from downstream delivery and offline fanout).</li>
+  <li>The message is persisted in the <b>key-value / wide-column store</b> (<code>messages_by_channel</code> and <code>user_inbox</code>). <b>Right here — not after step 6 — Chat server 1 sends the <code>ack</code> frame back to User A</b> (~20–40 ms total), so sending to an offline friend still shows the single “Sent” check mark immediately.</li>
+  <li><b>Branch on recipient status</b> by querying the Redis session registry (<code>HGETALL sessions:{user_b}</code>):
     <ul>
-      <li><b>5.a (online):</b> The message is forwarded to <b>Chat server 2</b>, where User B holds an active WebSocket.</li>
-      <li><b>5.b (offline):</b> A push notification is dispatched via the <b>PN servers</b> (APNs / FCM).</li>
+      <li><b>5.a (online):</b> User B has an active socket on <b>Chat server 2</b>. The message is forwarded to Chat server 2 over an internal persistent gRPC stream or per-server pub-sub topic (e.g., <code>server:cs-02</code>).</li>
+      <li><b>5.b (offline):</b> No active WebSocket exists for User B's mobile device. A push notification job is enqueued for the <b>PN servers</b> (APNs / FCM).</li>
     </ul>
   </li>
-  <li>Chat server 2 pushes the message down the persistent WebSocket to <b>User B</b>.</li>
+  <li>Chat server 2 pushes the <code>deliver_message</code> frame down the persistent WebSocket to <b>User B</b>. If User B's socket dropped mid-flight between step 5.a and step 6, Chat server 2 returns <code>NOT_CONNECTED</code>, triggering the push notification fallback (step 5.b), and User B safely recovers the message on reconnect via <code>cur_max_message_id</code>.</li>
 </ol>
 
-<div class="callout warn"><span class="ctitle">How does the system know User B is on Chat server 2?</span>The book glosses over the lookup table. In practice, a fast in-memory <b>session registry</b> (e.g., Redis) maps <code>user_id → list of (device_id, chat_server_id)</code>. When a client connects or disconnects, the chat server updates that mapping.</div>
+<div class="callout warn"><span class="ctitle">How does the system know User B is on Chat server 2?</span>The book glosses over the lookup table. In practice, a fast in-memory <b>session registry</b> (Redis Cluster) maps <code>user_id → Hash of device_id : {chat_server_id, connected_at}</code> with a TTL safety net. When a client connects or disconnects, the chat server updates that mapping. If a chat server crashes without cleaning up, stale entries either fail fast on RPC (<code>NOT_CONNECTED</code>) or expire automatically.</div>
 
 <h4>2. Message synchronization across multiple devices</h4>
 <p>Suppose User A is logged in on both her phone and her laptop. The laptop is up to date (<code>cur_max_message_id = 842</code>), while the phone has been in airplane mode and only has up to <code>cur_max_message_id = 653</code>. Both devices maintain WebSocket sessions with the chat server:</p>
@@ -413,12 +600,17 @@ s2 -> kv "pull > 842"
 group "Chat server 1" s1 s2 solid
 </diagram>
 
-<p>Each device keeps its own <code>cur_max_message_id</code> locally. When a device reconnects or syncs, any stored message meeting both conditions is fetched as a new message:</p>
+<p>Each device keeps its own <code>cur_max_message_id</code> locally (persisted in SQLite on mobile or IndexedDB on web). When a device reconnects or syncs, any stored message meeting both conditions is fetched as a new message:</p>
 <ul>
-  <li>The <b>recipient ID</b> matches the currently logged-in user ID.</li>
+  <li>The <b>recipient ID</b> matches the currently logged-in user ID (i.e., it lives in User A's <code>user_inbox</code> partition).</li>
   <li>The stored <b><code>message_id</code> is greater than</b> that device's <code>cur_max_message_id</code>.</li>
 </ul>
 <p>(Note: in Figure 12-13 both devices happen to connect to Chat server 1, but the same watermark logic works identically when the phone is on Chat server 1 and the laptop is on Chat server 7.)</p>
+<p><b>Two real-world sync details the book skips:</b></p>
+<ul>
+  <li><b>Self-sync of sent messages:</b> When User A sends a message from her phone, her laptop must also see the message she sent. Therefore, User A's own <code>user_inbox</code> (and active other devices in the session registry) also receives a copy/echo of her own outbound messages.</li>
+  <li><b>Bounded catch-up pagination:</b> If User A opens a laptop that has been asleep for three weeks and missed 8,000 messages, never dump 8,000 frames down the WebSocket in one burst. Cap <code>sync_request</code> responses to <b>200 messages per batch</b> (or sync only the latest 50 messages per active thread on boot and lazy-load older threads over HTTP when the user clicks them).</li>
+</ul>
 
 <h4>3. Small group chat flow (≤ 100 members)</h4>
 <p>When User A sends a message to a 3-person group (Users A, B, and C), Chat server 1 copies the message into <b>each recipient's message sync queue</b> — think of each queue as a personal inbox for that user.</p>
@@ -457,10 +649,12 @@ qc -> uc
 
 <p>This inbox-copy (fan-out-on-write) approach shines for small groups for two reasons:</p>
 <ul>
-  <li><b>Dead-simple client sync:</b> every client checks one inbox to pull all new 1-on-1 and group messages.</li>
-  <li><b>Cheap when groups are small:</b> writing at most 99 inbox entries (or 499 in WeChat, which caps groups at 500 members using a similar model) is fast and affordable.</li>
+  <li><b>Dead-simple client sync:</b> every client checks one inbox to pull all new 1-on-1 and group messages in strict <code>message_id</code> order.</li>
+  <li><b>Cheap when groups are small — especially with pointer fanout:</b> writing at most 99 inbox entries (or 499 in WeChat, which caps groups at 500 members using a similar model) is fast and affordable. <i>Staff-level optimization:</i> store the full message body (up to 100 KB) <b>once</b> in <code>messages_by_channel</code>, and only fan out a tiny <b>~24-byte pointer</b> <code>(message_id, channel_id, sender_id)</code> into each member's sync queue/inbox. That eliminates 99× payload duplication while keeping single-inbox sync intact.</li>
 </ul>
 <p>It breaks down hard once groups grow into the tens of thousands — which we unpack in the What-if section below.</p>
+
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“We provide at-least-once delivery with client-side deduplication by <code>message_id</code>: we ACK the sender right after durable persistence, route online recipients via the Redis session registry, fall back to APNs/FCM on offline or mid-flight disconnects, and fan out lightweight pointers — not 100 KB text copies — into small-group inboxes.”</div>
 
 @topic ch12-presence | must | Online presence: login, logout, heartbeats, and fanout | nav=Online presence
 <div class="callout tip"><span class="ctitle">In one sentence</span>Presence servers track who is online using WebSocket events and periodic <b>heartbeats</b> with a grace timeout so brief network drops don't flap the green dot, then publish status changes to friends over pub-sub channels.</div>
@@ -483,7 +677,7 @@ kv -- st
 </diagram>
 
 <h4>2. User logout</h4>
-<p>When User A explicitly taps Log Out, the request goes through the API servers to the presence servers, which immediately flip User A's record in the KV store to <code>offline</code>.</p>
+<p>When User A explicitly taps Log Out, the request goes through the API servers to the presence servers, which immediately mark that device offline without waiting for a 30-second heartbeat timeout. <i>Multi-device nuance (beyond the book):</i> if User A logs out on her laptop while her phone is still active, she must stay online! Store presence per device in Redis (e.g., <code>SET presence:{user_id}:{device_id} 1 EX 30</code> or a sorted set of device expiry timestamps) and only flip the user's aggregate status to <code>offline</code> and publish an offline fanout event when the <b>last</b> active device logs out or expires.</p>
 
 <diagram caption="Figure 12-17 · User logout: explicit sign-out updates status to offline immediately">
 client ua "User A" @0,0
@@ -514,10 +708,10 @@ gap 28
 note Client,Presence server: No heartbeat for 30s -> Offline (red)
 </diagram>
 
-<div class="callout"><span class="ctitle">Tuning the interval at 50M DAU</span>The book explicitly notes that 5s and 30s are arbitrary values chosen to illustrate the mechanism. At 10 million concurrent users, a 5-second heartbeat is <b>2 million heartbeats/second</b>! Production systems use longer intervals (30–60s), piggyback on real chat activity, and store ephemeral presence with a Redis TTL rather than hammering a persistent KV store on every beat.</div>
+<div class="callout"><span class="ctitle">Tuning the interval at 50M DAU</span>The book explicitly notes that 5s and 30s are arbitrary values chosen to illustrate the mechanism. At 10 million concurrent users, a 5-second heartbeat is <b>2 million heartbeats/second</b>! Production systems stretch intervals to <b>30–60s</b>, piggyback liveness on real chat traffic (any message or ACK resets the timer), use 2-byte WebSocket <code>PING/PONG</code> control frames instead of JSON, and keep ephemeral presence in Redis with TTLs — writing <code>last_active_at</code> to durable storage only on actual online ↔ offline transitions.</div>
 
 <h4>4. Online status fanout</h4>
-<p>How do User A's friends learn that she just came online or went offline? Presence servers use a <b>publish-subscribe</b> model: each friend pair has a channel (<code>Channel A-B</code>, <code>Channel A-C</code>, <code>Channel A-D</code>). When User A's status changes, she publishes to those channels, and Users B, C, and D receive the update over their WebSockets.</p>
+<p>How do User A's friends learn that she just came online or went offline? Presence servers use a <b>publish-subscribe</b> model: conceptually, each friend pair has a channel (<code>Channel A-B</code>, <code>Channel A-C</code>, <code>Channel A-D</code>). When User A's status changes, she publishes to those channels, and Users B, C, and D receive the update over their WebSockets.</p>
 
 <diagram caption="Figure 12-19 · Online status fanout via per-friend pub-sub channels">
 client ua "User A" @0,1
@@ -537,7 +731,11 @@ ud -> cad "subscribe"
 group "Presence servers" cab cac cad dashed
 </diagram>
 
-<p>This works well for small groups and friend lists (WeChat caps groups at 500 for this reason). For a <b>100,000-member group</b>, one user logging in would trigger <b>100,000 presence events</b>. At that scale, stop pushing presence globally: instead, <b>fetch online status on demand</b> only when a user opens a group or manually refreshes the member list (and only for the ~50–100 members currently visible in the viewport).</p>
+<p><i>Production broker topology (beyond the book):</i> materialising a separate broker channel for every friend pair (<code>Channel A-B</code>, <code>Channel A-C</code>…) would create <b>billions of pairwise channels</b> at 50M DAU (50M users × 200 friends ÷ 2 = 5 billion channels). In practice, publish to <b>one topic per user</b> (<code>presence:user:{A}</code>), and have User B's presence server subscribe only to the topics of User B's friends while User B is online (or even better, only the ~30–50 friends currently rendered in User B's open chat list).</p>
+
+<p>This works well for small groups and friend lists (WeChat caps groups at 500 for this reason). For a <b>100,000-member group</b>, one user logging in would trigger <b>100,000 presence events</b>, and a 1% regional network blip (1,000 users dropping in 1 second) explodes into <b>100 million events/second</b> from a single channel. At that scale, stop pushing presence globally: instead, <b>fetch online status on demand</b> only when a user opens a group or manually refreshes the member list (and only for the ~50–100 members currently visible in the viewport).</p>
+
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Presence is eventually consistent and lower priority than messaging. I'd track per-device TTLs in Redis using 30–60s piggybacked WebSocket PINGs, aggregate across devices so a phone drop doesn't hide an active laptop, publish on one topic per user for small friend lists, and switch to lazy viewport-only polling for large groups.”</div>
 
 @topic ch12-whatif | must | What if the interviewer said otherwise? | whatif | nav=What if…?
 <p>The Step 1 dialogue closed six major branches. Senior interviewers love to reopen them at minute 30 (“Great — now what if groups can have 100,000 people?”). Here is how the architecture shifts for each alternative.</p>
@@ -609,28 +807,92 @@ group "Presence servers" cab cac cad dashed
 <p>Rare for consumer chat, common for embedded customer-support widgets on a website. Knowing what disappears proves you understand why each piece of the full architecture is there.</p>
 </whatif>
 
+@topic ch12-failures | good | What breaks first at 10× scale | nav=Failure playbook
+<div class="callout tip"><span class="ctitle">In one sentence</span>At 10× scale (500M DAU, 100M concurrent sockets, ~700k peak writes/s), chat systems rarely fail from running out of disk — they fail from <b>reconnect thundering herds</b>, <b>hot channel partitions</b>, <b>queue backpressure</b>, and <b>cross-region split-brain</b>.</div>
+
+<p>The book ends with two brief error-handling bullets. In a Staff-level interview, proactively walking through <b>what breaks first</b> — how you detect it and how you isolate the blast radius — is what separates a strong pass from a borderline one.</p>
+
+<table>
+  <caption>Production failure-mode playbook for a chat system at 10× scale (beyond the book)</caption>
+  <thead>
+    <tr>
+      <th>Failure Mode</th>
+      <th>Blast Radius</th>
+      <th>Detection Metric</th>
+      <th>Concrete Mitigation</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><b>1. Chat server crash &amp; reconnect thundering herd</b></td>
+      <td>100k–200k users on the dead box disconnect at once; synchronous reconnects overload login APIs, TLS CPUs, and surviving chat servers (cascading outage).</td>
+      <td>Sudden drop in <code>ws_active_conns</code> on one host; spike in <code>login_5xx_rate</code>, <code>tls_handshake_latency_p99</code>, and API CPU &gt; 85%.</td>
+      <td>Client-side <b>exponential backoff with full random jitter</b> (spread reconnects across 2–30s); API servers serve from local ZooKeeper watch cache + power-of-two-choices; keep 25–30% fleet headroom; shed non-critical API calls first.</td>
+    </tr>
+    <tr>
+      <td><b>2. Hot channel / viral group partition overload</b></td>
+      <td>One hyper-active group (e.g., live sports watch-party or 100k-member server) saturates a single Cassandra/ScyllaDB partition and a single Kafka/queue partition, driving p99 write latency into seconds for co-located channels.</td>
+      <td>Per-shard write latency skew (<code>db_shard_p99 &gt; 5× median</code>); single partition size &gt; 100 MB; hot-key alerts on <code>channel_id</code>.</td>
+      <td>Time-bucket the partition key <code>((channel_id, bucket_day_or_month), message_id)</code>; switch large channels to fan-out-on-read; apply per-channel <b>slow-mode / token-bucket rate limiting</b>; coalesce bursty channel reads in Redis.</td>
+    </tr>
+    <tr>
+      <td><b>3. Message sync queue consumer lag &amp; push storm</b></td>
+      <td>A downstream wide-column compaction pause or APNs/FCM throttling backs up the sync queue, delaying live online delivery for everyone sharing that consumer group.</td>
+      <td><code>sync_queue_consumer_lag</code> climbing steadily; <code>msg_e2e_delivery_p99 &gt; 500 ms</code>; APNs/FCM <code>429</code> / timeout rate spiking.</td>
+      <td><b>Decouple fast online routing from slow offline push:</b> run separate queues/consumer pools for live WebSocket relay vs. third-party push notifications; coalesce queued pushes per user (“You have 7 new messages”); apply dead-letter queues + circuit breakers on APNs/FCM.</td>
+    </tr>
+    <tr>
+      <td><b>4. Presence heartbeat &amp; fanout storm (ISP blip)</b></td>
+      <td>A regional carrier blip flaps 1% of users in 1 second, triggering tens of millions of presence pub-sub events that starve CPU and network bandwidth shared with core chat delivery.</td>
+      <td><code>presence_events_published_per_sec</code> spike &gt; 5× baseline; Redis CPU &gt; 80%; WebSocket outbound buffer drops.</td>
+      <td>Isolate presence traffic from core messaging (separate internal broker/pool); use 30–60s piggybacked WebSocket <code>PING/PONG</code>; keep presence in Redis TTLs; <b>graceful degradation switch</b> that pauses presence fanout automatically under load so text messaging stays 100% healthy.</td>
+    </tr>
+    <tr>
+      <td><b>5. Duplicate sends &amp; out-of-order delivery on flaky mobile</b></td>
+      <td>Mobile clients on trains/elevators miss server ACKs and retry, creating duplicate bubbles; NTP clock skew across chat servers causes concurrent messages to jump order on screen.</td>
+      <td>Rise in <code>client_msg_retry_rate</code>; <code>idempotency_cache_hit_rate</code>; NTP offset alerts (<code>chrony_offset_ms &gt; 10 ms</code>).</td>
+      <td>Require client-generated <code>client_msg_id</code> checked in a 5-minute Redis dedup cache before Snowflake ID allocation; use server-assigned <code>message_id</code> as the single source of truth; deduplicate on the client by <code>message_id</code>; monitor NTP drift and pause Snowflake generation on backward clock steps.</td>
+    </tr>
+    <tr>
+      <td><b>6. Regional datacenter outage / failover</b></td>
+      <td>Millions of stateful WebSockets in the failed region drop; Redis session registry entries pointing to dead regional servers go stale; cross-region users temporarily cannot reach peers pinned to the failed region.</td>
+      <td>Regional synthetic WebSocket probe failure; cross-region RPC error rate &gt; 50%; GeoDNS health check trips.</td>
+      <td>GeoDNS / Anycast shifts new logins to the nearest healthy region; clients reconnect with jitter and catch up via <code>cur_max_message_id</code> against multi-region replicated message storage (accepting small async RPO of a few seconds for un-replicated writes, or synchronous cross-AZ quorum within a metro).</td>
+    </tr>
+  </tbody>
+</table>
+
+<h4>Deep walkthrough: surviving a chat server crash vs. a regional outage</h4>
+<p>Notice the critical difference between losing <b>one chat server</b> (routine — happens every week during deploys and hardware replacements) and losing an <b>entire region</b>:</p>
+<ol class="flow">
+  <li><b>Single-box failure (RTO ~10–30s, RPO = 0):</b> No messages are lost because every ACKed message was already persisted to the replicated wide-column store before the sender saw the check mark. Clients apply randomized backoff, fetch a healthy server from the API tier's cached ZooKeeper list, register their new <code>(device_id → chat_server_id)</code> in Redis, and send <code>sync_request(cur_max_message_id)</code> to pull any messages that arrived during the 15-second gap. Because presence has a 30-second grace timeout, their friends never even see the green dot flicker.</li>
+  <li><b>Graceful degradation priority order:</b> Under extreme overload (such as a New Year's Eve midnight spike where traffic jumps 10× in 60 seconds), shed features in strict priority order: <b>(1) typing indicators</b> first → <b>(2) online presence fanout</b> → <b>(3) read receipts</b> → <b>(4) media thumbnail previews</b> — keeping <b>1-on-1 text delivery</b> alive at all costs.</li>
+</ol>
+
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Before we wrap up, let me call out the two things most likely to page us at 10× scale: a reconnect thundering herd when a stateful chat server dies, and presence storms starving core messaging. We prevent the first with full-jitter backoff, cached discovery, and power-of-two-choices; we prevent the second by isolating presence queues and shedding presence/typing before text delivery ever degrades.”</div>
+
 @topic ch12-wrap | good | Step 4: wrap-up talking points | wrap | nav=Wrap-up
-<p>You have walked through scoping, WebSockets, stateless vs. stateful architecture, wide-column storage and schemas, service discovery, 1-on-1 / multi-device / group flows, and online presence. If you have 3–5 minutes left, the book highlights five strong extension topics:</p>
+<p>You have walked through scoping, WebSockets, stateless vs. stateful architecture, wide-column storage and schemas, service discovery, 1-on-1 / multi-device / group flows, online presence, and production failure modes. If you have 3–5 minutes left, the book highlights five strong extension topics — here is the crisp Staff-level depth for each:</p>
 
 <h4>1. Extend to media files (photos, videos, voice)</h4>
-<p>Media payloads are orders of magnitude larger than text. Mention client-side <b>compression</b>, direct upload to <b>cloud object storage</b> (S3/GCS), async <b>thumbnail generation</b>, and <b>CDN</b> delivery so the chat servers never touch large binary blobs.</p>
+<p>Media payloads are 1,000–100,000× larger than 100-byte text messages and must <b>never</b> travel through your WebSocket chat servers or wide-column message DB. Use an out-of-band pipeline: the client compresses the image/video locally, requests a short-lived <b>pre-signed upload URL</b> from the API server, uploads directly to <b>object storage (S3/GCS)</b>, and then sends a tiny JSON chat frame referencing the <code>media_id</code>, MIME type, dimensions, and a ~30-byte BlurHash preview. Object-storage events asynchronously trigger malware scanning, thumbnail generation, and video transcoding, and recipients download media over a <b>CDN</b>.</p>
 
 <h4>2. End-to-end encryption (E2EE)</h4>
-<p>Only the sender and recipient can read the plaintext (WhatsApp has done this for years, and Facebook Messenger turned on default E2EE in December 2023). Mention the trade-off: stronger privacy, but the server can no longer index messages for search or generate link previews.</p>
+<p>Only the sender and recipient can read the plaintext (WhatsApp has done this for years, and Facebook Messenger turned on default E2EE in December 2023). Mention the concrete mechanism — the <b>Signal Protocol</b> (X3DH asynchronous key exchange using server-hosted pre-key bundles + Double Ratchet for forward secrecy) — and the architectural trade-offs: the server only sees opaque ciphertext, so <b>server-side full-text search, link previews, and content moderation disappear</b> (search moves to the client's local encrypted SQLite DB), and multi-device delivery requires encrypting separately per recipient device (or using Sender Keys for small groups).</p>
 
 <h4>3. Client-side message caching</h4>
-<p>Cache recent conversations locally on the device (SQLite / IndexedDB). Opening the app feels instant, scrolling recent chats works offline, and server read traffic drops sharply.</p>
+<p>Persist recent conversations, channel rosters, and <code>cur_max_message_id</code> locally on the device (SQLite on iOS/Android, IndexedDB on web). Opening the app renders immediately in &lt; 100 ms with zero network wait, scrolling recent history works offline on airplanes, and server read QPS drops sharply because clients only ever fetch deltas newer than their watermark or cold scrollback pages.</p>
 
 <h4>4. Improve load time with an edge cache</h4>
-<p>The book cites <b>Slack's Flannel</b>: a geographically distributed, application-level edge cache that keeps user profiles, channel lists, and workspace metadata close to users so booting a large workspace doesn't round-trip back to a single origin region.</p>
+<p>The book cites <b>Slack's Flannel</b>: a geographically distributed, application-level edge cache placed in PoPs near users. Instead of booting a client by making dozens of cross-ocean RPCs to a central origin to hydrate user profiles, channel lists, and workspace metadata, clients connect to a nearby edge node that maintains a warm, lazily populated cache of active users and channels — cutting cold-start load time and shielding the origin database from morning login spikes.</p>
 
 <h4>5. Error handling</h4>
 <ul>
-  <li><b>Chat server failure:</b> A single chat server can hold hundreds of thousands of persistent WebSockets. When it crashes, clients detect the drop, call service discovery (ZooKeeper) to get a fresh chat server, and reconnect. <i>Staff-level detail:</i> add <b>random jitter + exponential backoff</b> on reconnect so 200,000 clients don't DDoS your API servers in the same millisecond (thundering herd).</li>
-  <li><b>Message resend mechanism:</b> Network drops happen mid-send. Use a local outbound <b>retry queue</b> on the client with a client-generated <b>idempotency key</b> (<code>client_msg_id</code>) so retrying an unacknowledged send never creates duplicate messages on the server.</li>
+  <li><b>Chat server failure &amp; graceful deploys:</b> A single chat server holds 100k–200k persistent WebSockets. On an unexpected crash, ZooKeeper's ephemeral znode expires, and clients reconnect using <b>exponential backoff with full random jitter</b> so they don't DDoS the API tier. For planned deploys, mark the server <code>draining</code> in service discovery and trickle-close sockets over 5–10 minutes so reconnects stay smooth.</li>
+  <li><b>Message resend mechanism:</b> Mobile networks silently drop packets mid-send. Maintain a durable local outbound <b>retry queue</b> on the client; every message carries a UUID <b>idempotency key</b> (<code>client_msg_id</code>) that the server checks against a short-lived Redis dedup cache before persisting, guaranteeing that retrying an unacknowledged send never creates duplicate messages.</li>
 </ul>
 
-<div class="callout say"><span class="ctitle">🎙 The 30-second summary</span>“Stateless HTTP APIs behind a load balancer for login, profiles, and ZooKeeper-backed service discovery; stateful WebSocket chat and presence servers for real-time delivery; APNs/FCM for offline push. Generic metadata in a relational DB; chat history in a horizontally sharded wide-column store (like Cassandra/ScyllaDB or MyRocks) keyed by <code>(channel_id, message_id)</code> with Snowflake IDs. Multi-device sync via per-device <code>cur_max_message_id</code>, per-recipient inbox queues for small groups (≤ 100), and 30-second heartbeat timeouts plus pub-sub fanout for online presence.”</div>
+<div class="callout say"><span class="ctitle">🎙 The 30-second summary</span>“Stateless HTTP APIs behind a load balancer for login, profiles, history pagination, and cached ZooKeeper service discovery (with power-of-two-choices); stateful WebSocket chat and presence servers for real-time delivery; APNs/FCM for offline push. Generic metadata in a relational DB; chat history in a horizontally sharded wide-column store (Cassandra/ScyllaDB or MyRocks/Vitess) keyed by <code>((channel_id, bucket_month), message_id)</code> with Snowflake IDs and <code>client_msg_id</code> idempotency. Multi-device sync via per-device <code>cur_max_message_id</code> over a rolling <code>user_inbox</code>, lightweight pointer fanout for small groups (≤ 100), 30–60s piggybacked heartbeats with multi-device aggregation for presence, and jittered reconnects plus graceful presence shedding under 10× load.”</div>
 
 @compare Client-server communication protocols at a glance
 Protocol | Direction | Connection lifecycle | Server overhead | Firewall friendly | Reach for it when

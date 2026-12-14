@@ -40,18 +40,18 @@ I: 10M DAU.
 
 <h4>Non-functional requirements</h4>
 <table>
-  <thead><tr><th>Requirement</th><th>What it drives in the architecture</th></tr></thead>
+  <thead><tr><th>Requirement</th><th>Target / benchmark</th><th>What it drives in the architecture</th></tr></thead>
   <tbody>
-    <tr><td><b>Reliability</b></td><td>Data loss is unacceptable. Files must be durably replicated across regions (e.g. S3's 11 nines of durability).</td></tr>
-    <tr><td><b>Fast sync speed</b></td><td>Slow sync drives users away. Split files into chunks, upload in parallel, and sync only changed blocks.</td></tr>
-    <tr><td><b>Low bandwidth usage</b></td><td>Users on mobile data plans punish wasteful transfers. Delta sync and compression cut wire traffic sharply.</td></tr>
-    <tr><td><b>Scalability</b></td><td>Must absorb high request volumes and petabytes of storage by scaling web, block, and storage tiers independently.</td></tr>
-    <tr><td><b>High availability</b></td><td>Users keep working even when individual servers crash, slow down, or suffer network partitions.</td></tr>
+    <tr><td><b>Reliability</b></td><td class="nw">99.999999999% (11 nines) durability</td><td>Data loss is unacceptable. Files must be checksummed end-to-end and durably replicated across Availability Zones and geographic regions (e.g., S3 cross-region replication).</td></tr>
+    <tr><td><b>Fast sync speed</b></td><td class="nw">P99 &lt; 2–5 s for small edits</td><td>Slow sync drives users away. Split files into chunks, upload blocks in parallel, push instant change alerts via long polling, and sync only changed blocks.</td></tr>
+    <tr><td><b>Low bandwidth usage</b></td><td class="nw">&gt; 90% savings on small edits</td><td>Users on metered mobile data plans punish wasteful transfers. Delta sync (content-defined chunking) and file-type-aware compression cut wire traffic sharply.</td></tr>
+    <tr><td><b>Scalability</b></td><td class="nw">10M DAU, 500 PB quota</td><td>Must absorb high request volumes and petabytes of storage by decoupling and scaling API servers, block servers, metadata shards, and object storage independently.</td></tr>
+    <tr><td><b>High availability</b></td><td class="nw">99.99% (~52 min/yr downtime)</td><td>Users keep working even when individual servers crash, slow down, or suffer network partitions. Local clients queue edits offline and reconcile on reconnect.</td></tr>
   </tbody>
 </table>
 
 <h4>Back-of-the-envelope estimation</h4>
-<p>The book starts from five assumptions: <b>50 million</b> signed-up users, <b>10 million DAU</b>, <b>10 GB</b> of free space per user, <b>2 file uploads per active user per day</b> at an average size of <b>500 KB</b>, and a <b>1:1 read-to-write ratio</b>.</p>
+<p>The book starts from five assumptions: <b>50 million</b> signed-up users, <b>10 million DAU</b>, <b>10 GB</b> of free space per user, <b>2 file uploads per active user per day</b> at an average size of <b>500 KB</b>, and a <b>1:1 read-to-write ratio</b>. Walking through each calculation explicitly shows where the real engineering bottlenecks live:</p>
 
 <div class="kv">
   <div><b>500 PB</b><span>total allocated quota (50M × 10 GB)</span></div>
@@ -60,7 +60,12 @@ I: 10M DAU.
   <div><b>10 TB/day</b><span>new raw file data (10M × 2 × 500 KB)</span></div>
 </div>
 
-<p>Notice the gap between <b>allocated quota</b> (500 PB, the upper bound if every signed-up user fills all 10 GB) and <b>daily ingest</b> (10 TB/day, or ~3.65 PB/year before replication and version history). Both numbers matter: quota guides long-term capacity planning, while daily ingest sizes your upload pipeline and annual storage budget. At 231.5 uploads/s × 500 KB, average upload bandwidth is about <b>116 MB/s</b> (~926 Mbps), and ~231 MB/s at 2× peak.</p>
+<ul>
+  <li><b>Allocated quota vs. actual daily ingest:</b> 50M × 10 GB = <b>500 PB</b> is the hard contractual ceiling if every signed-up user fills their entire free tier. Actual daily ingest is 10M DAU × 2 uploads × 500 KB = <b>10 TB/day</b> (~3.65 PB/year of raw data, or ~7.3 PB/year with 2-region replication before deduplication and version history). Provisioning 500 PB on bare metal on day one would bankrupt you; elastic object storage lets you pay for the petabytes you actually store while honoring the 10 GB quota.</li>
+  <li><b>Upload &amp; download QPS:</b> 20M uploads/day ÷ 86,400 s = <b>231.5 QPS</b> (rounded to ~240 QPS in the book; <b>480 QPS</b> at 2× peak). Because the read-to-write ratio is 1:1, download QPS matches upload QPS (~240 average / 480 peak), giving ~480–960 combined file-transfer QPS.</li>
+  <li><b>Network bandwidth:</b> At 231.5 uploads/s × 500 KB, average ingress is <b>~116 MB/s</b> (~926 Mbps), and 2× peak ingress is <b>~231 MB/s</b> (~1.85 Gbps). Including the 1:1 download ratio, combined average wire throughput is <b>~231 MB/s</b> (~1.85 Gbps) and peak is <b>~463 MB/s</b> (~3.7 Gbps).</li>
+  <li><b>Metadata DB growth (going deeper than the book):</b> 20M new file versions per day × 365 days × 5 years = <b>36.5 billion rows</b> in <code>file_version</code>. At ~200 bytes per metadata row (plus indexes), that is <b>~7.3 TB</b> of hot relational metadata—too large for a single MySQL box's buffer pool, which immediately justifies sharding the Metadata DB even though 240 QPS looks tiny on paper.</li>
+</ul>
 
 <calc title="Google Drive: storage, QPS and bandwidth">{"inputs":[
   {"id":"users","label":"Signed-up users","value":50000000},
@@ -77,14 +82,14 @@ I: 10M DAU.
   {"label":"Average upload bandwidth","expr":"qps*size_kb*1000","fmt":"bytes","unit":"/s","show":"upload QPS × avg size"}
 ],"note":"The book rounds 231.5 QPS up to ~240 QPS and doubles it to 480 peak QPS. Decimal GB/TB/PB (powers of 10)."}</calc>
 
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“240 upload QPS is modest for API servers, so the hard part isn't request rate—it's moving large files reliably over flaky networks, storing hundreds of petabytes durably, and keeping metadata strongly consistent across devices.”</div>
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Spend the first 5 minutes locking scope and running these numbers. Call out the asymmetry right away: 240 upload QPS is trivial for stateless API servers, so the real design challenges are moving up to 10 GB files reliably over flaky networks, storing tens to hundreds of petabytes with 11-nines durability, and keeping 7+ TB of sharded metadata strongly consistent across devices.”</div>
 
 @topic ch15-single | must | Step 2: start on a single server, then scale out | nav=Single server → S3
 <div class="callout tip"><span class="ctitle">In one sentence</span>Begin with one web server, one MySQL database, and one local disk to nail the directory model and APIs; then break the disk bottleneck by moving files to replicated cloud object storage (S3) and decoupling every tier.</div>
 
 <h4>The single-server starting point</h4>
-<p>Instead of dropping the final architecture on the whiteboard cold, the book builds from a single machine—a great way to refresh the scaling playbook from <a href="#/ch/ch01">Chapter 1</a>. You spin up an <b>Apache web server</b>, a <b>MySQL database</b> for metadata (users, login info, file records), and <b>1 TB of local disk</b> rooted at <code>drive/</code>.</p>
-<p>Under <code>drive/</code> sits one subdirectory per user, called a <b>namespace</b>. Files keep their original filenames, so every file or folder is uniquely identified by joining its namespace and relative path (for example, <code>/user1/recipes/chicken_soup.txt</code>).</p>
+<p>Instead of dropping the final architecture on the whiteboard cold, the book builds from a single machine—a great way to refresh the scaling playbook from <a href="#/ch/ch01">Chapter 1</a>. You spend a few hours spinning up an <b>Apache web server</b> to handle upload and download HTTP traffic, a <b>MySQL database</b> for metadata (user accounts, login info, file records), and <b>1 TB of local disk</b> rooted at <code>drive/</code>.</p>
+<p>Under <code>drive/</code> sits one subdirectory per user, called a <b>namespace</b>. Files keep their original filenames on disk, so every file or folder is uniquely identified by joining its namespace and relative path (for example, <code>/user1/recipes/chicken_soup.txt</code>). This layout is dead simple to debug on one machine, though as we will see in the database deep dive, storing raw paths on disk breaks down quickly once you introduce cross-user folder sharing, version history, and renames of directories containing thousands of files.</p>
 
 <diagram type="tree" caption="Figure 15-3 · Single-server /drive directory layout (expanded view)">
 "drive/"
@@ -99,15 +104,15 @@ I: 10M DAU.
 </diagram>
 
 <h4>The three core APIs</h4>
-<p>All endpoints require user authentication and run over <b>HTTPS</b> with <b>TLS</b> protecting data in transit between clients and backend servers.</p>
+<p>All endpoints require user authentication (e.g., OAuth 2.0 Bearer token) and run over <b>HTTPS</b> with <b>TLS</b> protecting data in transit between clients and backend servers.</p>
 {{errata:ch15-e-tls}}
 
 <ol>
   <li>
     <b>Upload a file</b> — supports two modes:
     <ul>
-      <li><b>Simple upload:</b> one request for small files.</li>
-      <li><b>Resumable upload:</b> for large files or unreliable networks. Endpoint: <code>POST https://api.example.com/files/upload?uploadType=resumable</code> with params <code>uploadType=resumable</code> and <code>data</code> (local file). It runs in three steps: (1) send an initial request to obtain a resumable session URL, (2) stream data while monitoring upload state, and (3) if the connection drops, query the server for the last received byte offset and resume from there.</li>
+      <li><b>Simple upload:</b> one request for small files (e.g., &le; 5 MB) where retrying from byte 0 on a dropped packet is cheap.</li>
+      <li><b>Resumable upload:</b> for large files (up to 10 GB) or unreliable mobile networks. The book gives <code>POST https://api.example.com/files/upload?uploadType=resumable</code> with params <code>uploadType=resumable</code> and <code>data</code> (local file). It runs in three steps: (1) send an initial request to obtain a resumable session URL, (2) upload data while monitoring upload state, and (3) if the upload is disturbed, query the server for the last received byte offset and resume from there.</li>
     </ul>
   </li>
   <li>
@@ -125,11 +130,121 @@ I: 10M DAU.
   </li>
 </ol>
 
+<h4>Going deeper than the book: production wire-level API contracts</h4>
+<p>The book sketches the three endpoints at a high level. In a Senior/Staff interview, showing exact headers, status codes, idempotency keys, optimistic-concurrency preconditions, and cursor pagination proves you have built real file APIs.</p>
+
+<p><b>1. Resumable upload — initiate session, stream chunks, and resume after drop:</b></p>
+<pre><code># Step 1: Initiate resumable upload session (control plane)
+POST /v1/files/upload?uploadType=resumable HTTP/1.1
+Host: api.drive.example.com
+Authorization: Bearer eyJhbGciOiJSUzI1NiIs...
+Idempotency-Key: 9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d
+X-Upload-Content-Type: application/pdf
+X-Upload-Content-Length: 10485760
+If-Match: "v3"
+Content-Type: application/json
+
+{
+  "workspace_id": "ws_8821",
+  "parent_id": "dir_4410",
+  "file_name": "architecture.pdf",
+  "client_sha256": "e3b0c44298fc1c149afbf4c8996fb924..."
+}
+
+# Response: 201 Created
+HTTP/1.1 201 Created
+Location: https://upload.drive.example.com/v1/sessions/sess_77f9a2
+X-Upload-Session-Id: sess_77f9a2
+X-Chunk-Size-Bytes: 4194304</code></pre>
+
+<pre><code># Step 2: Upload 4 MB chunk (data plane -> block servers)
+PUT /v1/sessions/sess_77f9a2 HTTP/1.1
+Host: upload.drive.example.com
+Content-Length: 4194304
+Content-Range: bytes 0-4194303/10485760
+X-Block-SHA256: 7f83b1657ff1fc53b92dc18148a1d65d...
+
+&lt;4,194,304 binary bytes&gt;
+
+# Intermediate response: 308 Resume Incomplete (chunk durably stored)
+HTTP/1.1 308 Resume Incomplete
+Range: bytes=0-4194303
+
+# Step 3 (if Wi-Fi drops): Probe server for last committed byte
+PUT /v1/sessions/sess_77f9a2 HTTP/1.1
+Content-Length: 0
+Content-Range: bytes */10485760
+
+# Response tells client to resume at byte 4194304
+HTTP/1.1 308 Resume Incomplete
+Range: bytes=0-4194303
+
+# Final chunk response: 200 OK
+HTTP/1.1 200 OK
+ETag: "v4"
+Content-Type: application/json
+{
+  "file_id": "file_9021",
+  "version_number": 4,
+  "status": "uploaded",
+  "checksum": "e3b0c44298fc1c149afbf4c8996fb924...",
+  "updated_at": "2026-04-12T18:22:09Z"
+}</code></pre>
+
+<p><b>2. Download file metadata &amp; ordered blocks (with conditional caching):</b></p>
+<pre><code>GET /v1/files/file_9021/download?version=4 HTTP/1.1
+Authorization: Bearer eyJhbGciOiJSUzI1NiIs...
+If-None-Match: "v3"
+
+# Response: 200 OK (or 304 Not Modified if client already holds v4)
+HTTP/1.1 200 OK
+ETag: "v4"
+Content-Type: application/json
+{
+  "file_id": "file_9021",
+  "version_number": 4,
+  "size_bytes": 10485760,
+  "checksum": "e3b0c44298fc1c149afbf4c8996fb924...",
+  "blocks": [
+    { "order": 0, "block_hash": "7f83b165...", "size": 4194304, "url": "https://blocks.drive.example.com/b/7f83b165?sig=..." },
+    { "order": 1, "block_hash": "a94a8fe5...", "size": 4194304, "url": "https://blocks.drive.example.com/b/a94a8fe5?sig=..." },
+    { "order": 2, "block_hash": "2c26b46b...", "size": 2097152, "url": "https://blocks.drive.example.com/b/2c26b46b?sig=..." }
+  ]
+}</code></pre>
+
+<p><b>3. List file revisions (cursor-based pagination, never offset-based):</b></p>
+<pre><code>GET /v1/files/file_9021/revisions?limit=20&amp;cursor=eyJ2ZXJzaW9uX251bWJlciI6MjF9 HTTP/1.1
+Authorization: Bearer eyJhbGciOiJSUzI1NiIs...
+
+# Response: 200 OK
+HTTP/1.1 200 OK
+Content-Type: application/json
+{
+  "file_id": "file_9021",
+  "revisions": [
+    { "version_number": 20, "device_id": "dev_macbook_01", "size_bytes": 10485760, "last_modified": "2026-04-12T18:22:09Z" },
+    { "version_number": 19, "device_id": "dev_iphone_04",  "size_bytes": 10481024, "last_modified": "2026-04-11T09:14:52Z" }
+  ],
+  "next_cursor": "eyJ2ZXJzaW9uX251bWJlciI6MX0=",
+  "has_more": true
+}</code></pre>
+
+<p><b>4. Standard error responses the client must handle:</b></p>
+<table>
+  <thead><tr><th>Status</th><th>Error code</th><th>When it happens &amp; client behavior</th></tr></thead>
+  <tbody>
+    <tr><td class="nw"><code>409 Conflict</code></td><td><code>SYNC_CONFLICT</code></td><td><code>If-Match</code> version is stale (another device committed first). Body includes <code>server_version</code> and <code>conflict_copy_name</code>; client saves local copy under the conflict name.</td></tr>
+    <tr><td class="nw"><code>413 Payload Too Large</code></td><td><code>FILE_TOO_LARGE</code></td><td><code>X-Upload-Content-Length</code> exceeds the 10 GB file size cap; fail fast before transferring bytes.</td></tr>
+    <tr><td class="nw"><code>429 Too Many Requests</code></td><td><code>RATE_LIMITED</code></td><td>Per-user or per-workspace QPS/bandwidth quota exceeded. Client honors the <code>Retry-After</code> header with jitter.</td></tr>
+    <tr><td class="nw"><code>507 Insufficient Storage</code></td><td><code>QUOTA_EXCEEDED</code></td><td>Workspace exceeded its 10 GB storage quota; block upload before touching S3.</td></tr>
+  </tbody>
+</table>
+
 <h4>Hitting the wall: 10 MB free of 1 TB (Figure 15-4)</h4>
-<p>Users love the product, and soon your monitoring fires a disk-full alert—only <b>10 MB free out of 1 TB</b>:</p>
+<p>Users love the product, and soon your monitoring fires a disk-full alert—only <b>10 MB free out of 1 TB</b>! New uploads immediately fail:</p>
 <div class="barsm"><span><code>/drive</code> disk usage</span><div class="bar"><div style="width:99%"></div></div><span>10 MB free of 1 TB</span></div>
 
-<p>Your first emergency fix is to <b>shard storage by <code>user_id</code></b> across multiple servers (for example, <code>user_id % 4</code>):</p>
+<p>Your first emergency fix is to <b>shard storage by <code>user_id</code></b> across multiple storage servers (for example, <code>user_id % 4</code>). While that stops the immediate fire, modulo sharding has two fatal weaknesses you should call out in an interview: (1) adding a 5th server changes <code>user_id % 4</code> to <code>user_id % 5</code>, forcing you to migrate ~80% of all user files (solved by consistent hashing from <a href="#/ch/ch05">Chapter 5</a>), and (2) sharding alone provides <b>zero fault tolerance</b>—if Server 2's disk controller fries, 25% of your users lose their files permanently.</p>
 
 <diagram caption="Figure 15-5 · Sharding storage servers by user_id % 4">
 decision sh "user_id % 4" @1.5,0 accent
@@ -144,7 +259,11 @@ sh -> s4 "3" from=s to=n
 </diagram>
 
 <h4>Moving files to Amazon S3</h4>
-<p>Sharding stops the disk-full fire, but a single server outage still loses user files. Rather than hand-rolling durable distributed storage, you move file data to <b>Amazon S3</b> (an object storage service designed for <b>99.999999999% — 11 nines — durability</b> by storing objects across at least 3 Availability Zones). A <b>bucket</b> acts like a top-level folder, and S3 supports both <b>same-region replication</b> (copying to buckets in the same AWS region for compliance or low-latency redundancy) and <b>cross-region replication</b> (copying to another geographic region to survive a regional outage).</p>
+<p>Rather than hand-rolling a durable, multi-datacenter distributed file system from scratch, you move file storage to <b>Amazon S3</b>—the same path taken by companies like Netflix and Airbnb. S3 is an object storage service designed for <b>99.999999999% (11 nines) durability</b> by redundantly storing objects across at least three geographically separated Availability Zones within a region. A <b>bucket</b> acts like a top-level folder, and S3 supports two replication modes:</p>
+<ul>
+  <li><b>Same-region replication (SRR):</b> asynchronously copies objects to another bucket in the <i>same</i> AWS region—useful for compliance (separate account/access controls), log aggregation, or keeping a warm copy with low intra-region latency.</li>
+  <li><b>Cross-region replication (CRR):</b> asynchronously copies objects to a bucket in a <i>different</i> geographic region—essential for surviving a full regional disaster and serving globally distributed collaborators with lower read latency.</li>
+</ul>
 
 <diagram caption="Figure 15-6 · Amazon S3 same-region replication (left) and cross-region replication (right)" cellw="155" cellh="80">
 store sb1 "Bucket" @0,1
@@ -168,12 +287,12 @@ group "Region B" cb2 cb3 cb4 dashed
 </diagram>
 
 <h4>Decoupling the remaining tiers</h4>
-<p>With files safely in S3, you break apart the rest of the single server into four independent layers:</p>
+<p>With files safely in S3, you break apart the rest of the single server into four independent layers so no single machine is a bottleneck or single point of failure:</p>
 <ul>
-  <li><b>Load balancer:</b> spreads traffic evenly and routes around failed web servers.</li>
-  <li><b>Web / API servers:</b> stateless, so you can add or remove nodes as load fluctuates.</li>
-  <li><b>Metadata database:</b> moved off the web server, replicated and sharded for availability and scale.</li>
-  <li><b>File storage:</b> Amazon S3, replicated across two separate geographic regions.</li>
+  <li><b>Load balancer:</b> spreads incoming traffic evenly across web/API servers and automatically routes around failed nodes.</li>
+  <li><b>Web / API servers:</b> completely stateless, so you can scale out or replace nodes horizontally as traffic fluctuates.</li>
+  <li><b>Metadata database:</b> moved off the web server into its own tier with replication (for read scaling and failover) and sharding (to hold billions of file/version rows).</li>
+  <li><b>File storage:</b> Amazon S3, replicated across two separate geographic regions for availability and disaster durability.</li>
 </ul>
 
 <diagram caption="Figure 15-7 · Decoupled architecture: load balancer, API servers, metadata DB, and S3 file storage">
@@ -187,6 +306,8 @@ lb1 -> api
 api -> mdb
 api -> s3
 </diagram>
+
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Don't spend 10 minutes on the single-server box—use it as a 90-second bridge to justify why we separate stateless API servers, a sharded Metadata DB, and cross-region S3. Then immediately nail the resumable upload contract with <code>Idempotency-Key</code>, <code>Content-Range</code>, and <code>308 Resume Incomplete</code> so the interviewer sees you've thought through flaky mobile networks.”</div>
 
 @topic ch15-conflicts | must | Sync conflicts: first write wins, second gets a copy | nav=Sync conflicts
 <div class="callout tip"><span class="ctitle">In one sentence</span>When two users edit the same file concurrently, the first update processed by the server wins, and the second user receives a conflict with both copies preserved side by side so no work is silently overwritten.</div>
@@ -223,9 +344,21 @@ sys -> r2 "rejected" bad
   </tbody>
 </table>
 
-<p>Why not merge automatically? Arbitrary binary files (PDFs, Photoshop files, videos) have no universal automatic merge. Even for text, real-time simultaneous editing requires a completely different engine—such as <b>Differential Synchronization</b> (Neil Fraser's algorithm cited by the book), Operational Transformation (OT), or CRDTs—which is out of scope for file storage and sync.</p>
+<p>Why not merge automatically? Arbitrary binary files (PDFs, Photoshop files, videos, compiled binaries) have no universal automatic merge. Even for plain text, real-time simultaneous editing requires a completely different engine—such as <b>Differential Synchronization</b> (Neil Fraser's algorithm cited by the book), Operational Transformation (OT), or CRDTs—which is out of scope for file storage and sync.</p>
 
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Because Drive supports <i>any</i> file type, we can't auto-merge conflicts on the server. I'll use optimistic concurrency on the file's version number: the first commit wins, and any stale update is saved as a conflicted copy so zero user data is ever lost.”</div>
+<h4>How conflict detection works under the hood (going deeper than the book)</h4>
+<p>First-processed-wins is implemented with <b>optimistic concurrency control (OCC)</b> in the Metadata DB—no distributed locks held while a user edits offline for three hours:</p>
+<pre><code>-- Atomic conditional update inside the commit transaction
+UPDATE file
+SET latest_version = latest_version + 1,
+    checksum = :new_checksum,
+    last_modified = NOW()
+WHERE id = :file_id
+  AND latest_version = :client_base_version;</code></pre>
+<p>If <code>ROWS_AFFECTED == 1</code>, User 1's commit succeeds and advances <code>latest_version</code> from 1 to 2. When User 2's request arrives moments later with <code>client_base_version = 1</code>, the <code>WHERE</code> clause matches <b>0 rows</b>. The API server rolls back the metadata update and returns <code>409 Conflict</code> with the server's current version and a suggested conflict-copy filename. User 2's client does <i>not</i> throw away its uploaded blocks—it commits them under a new file entry (<code>SystemDesignInterview_user 2_conflicted_copy_2019-05-01</code>) and pulls v2 for the original filename.</p>
+<p>Two edge cases worth knowing: (1) <b>same-user, two-device conflict</b> (you edit on your laptop on a plane and on your phone at the airport) works identically because concurrency is tracked by <code>device_id</code> and <code>base_version</code>, not just <code>user_id</code>; (2) <b>folder-delete vs. file-upload conflict</b> (User 1 deletes folder <code>/recipes</code> while User 2 uploads <code>/recipes/soup.txt</code>) is resolved by recreating the parent folder or moving the orphaned file to a conflict directory so User 2's upload is never silently dropped.</p>
+
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Because Drive supports <i>any</i> file type, we can't auto-merge conflicts on the server. I'll use optimistic concurrency on <code>file.latest_version</code> via an atomic conditional SQL update: the first commit wins, and any stale update returns <code>409 Conflict</code> and saves a conflicted copy so zero user data is ever lost.”</div>
 
 @topic ch15-arch | must | High-level design: all components together | nav=High-level design
 <div class="callout tip"><span class="ctitle">In one sentence</span>Split the data plane (block servers → cloud object storage) from the control plane (load balancer → API servers → metadata cache/DB) and attach a notification service plus offline queue so every device stays in sync.</div>
@@ -272,7 +405,18 @@ s3 --> cold "archive"
 </ul>
 {{errata:ch15-e-blockstorage}}
 
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Separating block servers from API servers is key: a 10 GB upload shouldn't tie up the same thread pool that serves 5 ms folder listings. Metadata stays small and strongly consistent in SQL; file bytes live as immutable 4 MB objects in S3.”</div>
+<h4>Why split the data plane from the control plane?</h4>
+<p>Combining metadata requests and 10 GB file streams on the same web-server fleet fails quickly under real traffic. Separating <b>API servers</b> (control plane) from <b>Block servers</b> (data plane) solves three production problems at once:</p>
+<ul>
+  <li><b>No thread-pool or connection starvation:</b> a folder listing takes 5 ms and returns 4 KB of JSON; uploading a 10 GB video holds a TCP connection open for 20 minutes. Mixing them causes slow uploads to exhaust worker threads and stall snappy UI clicks.</li>
+  <li><b>Independent autoscaling signals:</b> API servers scale on QPS and database round-trips (CPU-light, I/O-bound); block servers scale on network NIC throughput, RAM buffers, and compression/encryption CPU.</li>
+  <li><b>Tighter security boundary:</b> only block servers (or short-lived S3 pre-signed URLs) need S3 object read/write credentials, while only API servers hold Metadata DB credentials and enforce sharing ACLs.</li>
+</ul>
+
+<h4>How the offline backup queue works in practice</h4>
+<p>In Figure 15-10, when Client 2 is offline, the notification service routes the event to the <b>offline backup queue</b>. One subtle trap to avoid in an interview: <i>never</i> store an unbounded per-device message queue forever. If a user leaves an old iPad powered off for six months, queueing every single file edit wastes memory and replays thousands of redundant updates to the same file. In production, the queue acts as a short-lived buffer (or triggers a mobile push notification via APNs/FCM), while the authoritative catch-up mechanism is a monotonic <b><code>workspace_revision</code> cursor</b> in the Metadata DB. When the iPad wakes up, it sends <code>GET /v1/changes?cursor=rev_41200</code> and receives only the <i>net</i> state of files modified since revision 41,200.</p>
+
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Draw Figure 15-10 as three vertical lanes: data plane on the left (Block servers → S3 → Glacier), control plane in the center (LB → API servers → Metadata cache/DB), and sync alerts on the right (Notification service → Offline queue). Call out proactively that an offline device catches up via a monotonic workspace sync cursor rather than replaying an unbounded per-device queue.”</div>
 
 @topic ch15-blocks | must | Step 3 deep dive: block servers, delta sync and compression | nav=Block servers
 <div class="callout tip"><span class="ctitle">In one sentence</span>Block servers cut bandwidth and storage by splitting files into blocks, uploading only the blocks that changed (delta sync), compressing each block by file type, and encrypting every block before it hits cloud storage.</div>
@@ -281,17 +425,19 @@ s3 --> cold "archive"
 
 <h4>Two bandwidth optimizations</h4>
 <ul>
-  <li><b>Delta sync:</b> when a large file is modified, transfer only the changed blocks instead of re-uploading the whole file.</li>
-  <li><b>Compression:</b> shrink each block using an algorithm matched to the file type—for example, <code>gzip</code> or <code>bzip2</code> (or modern <code>zstd</code>) for text files. Already-compressed formats (JPEG, PNG, MP4, ZIP) gain little or nothing from generic compression and should use media-appropriate handling or skip re-compression to save CPU.</li>
+  <li><b>Delta sync:</b> when a large file is modified, transfer only the changed blocks instead of re-uploading the whole file. For a 100 MB slide deck where you edit two slides, delta sync uploads ~4–8 MB instead of 100 MB—a 92–96% bandwidth reduction.</li>
+  <li><b>File-type-aware compression:</b> shrink each block using an algorithm matched to the file type—for example, <code>gzip</code> or <code>bzip2</code> (or modern <code>zstd</code>, which matches <code>gzip</code> ratios at 3–5× higher throughput) for text, JSON, CSV, and source code, often cutting transfer size by 60–80%. Already-compressed formats (JPEG, PNG, MP4, ZIP, DOCX/XLSX archives) gain almost nothing from generic compression; block servers should inspect magic bytes or run a fast entropy probe on the first 4 KB and <b>skip compression</b> on incompressible blocks to save CPU.</li>
 </ul>
 
-<h4>Pipeline for a new file (Figure 15-11)</h4>
+<h4>Pipeline for a new file (Figure 15-11) — and why the order matters</h4>
+<p>In the book's design, block servers perform the heavy lifting for uploads in four sequential stages:</p>
 <ol class="flow">
-  <li><b>Split</b> the file into smaller blocks (up to 4 MB each).</li>
-  <li><b>Compress</b> each block according to file type.</li>
-  <li><b>Encrypt</b> each block before it leaves for cloud storage.</li>
-  <li><b>Upload</b> the encrypted blocks to cloud storage in parallel.</li>
+  <li><b>Split</b> the file into smaller blocks (up to 4 MB each, following Dropbox's reference max block size) and compute each plaintext block's cryptographic hash (e.g., SHA-256) so we can check for deduplication before doing any more work.</li>
+  <li><b>Compress</b> each new block according to file type (skipping already-compressed media).</li>
+  <li><b>Encrypt</b> each compressed block (e.g., AES-256-GCM with a per-block IV/nonce and workspace data-encryption key wrapped by KMS) before it leaves for cloud storage.</li>
+  <li><b>Upload</b> the encrypted blocks to cloud storage in parallel as independent immutable objects.</li>
 </ol>
+<p><b>Why compress <i>before</i> encrypting?</b> Good encryption produces ciphertext that is statistically indistinguishable from random noise (maximum entropy). Running <code>gzip</code> or <code>zstd</code> after encryption yields 0% size reduction while burning CPU—and worse, can actually <i>inflate</i> the block by adding compression headers. Likewise, hashing the <b>plaintext</b> block before encryption ensures identical blocks produce the same dedup hash even when encrypted with fresh random nonces.</p>
 
 <diagram caption="Figure 15-11 · Block server pipeline for a new file: split, compress, encrypt, upload" cellw="145" cellh="72">
 file f "New file" @0,1
@@ -321,7 +467,7 @@ group "Block servers" f b1 b2 bn c1 c2 cn e1 e2 en dashed
 </diagram>
 
 <h4>Delta sync on edits (Figure 15-12)</h4>
-<p>When a file already exists in cloud storage and only blocks 2 and 5 change, delta sync transfers <i>only</i> those two blocks instead of all 10:</p>
+<p>When a file already exists in cloud storage and only blocks 2 and 5 change, delta sync transfers <i>only</i> those two blocks instead of all 10. Unchanged blocks (1, 3, 4, 6–10) are reused by reference in the new <code>file_version</code>:</p>
 
 <diagram caption="Figure 15-12 · Delta sync: only modified blocks (Block 2 and Block 5) are uploaded to cloud storage" cellw="130" cellh="62">
 box b1 "Block 1" @0,0 dim
@@ -347,12 +493,15 @@ m1 -> m2 "changed only" ok
 </diagram>
 
 <h4>Why fixed 4 MB blocks break on insertions (try it yourself)</h4>
-<p>Fixed-size 4 MB chunking works great when you overwrite bytes in place or append to the end of a file. Insert even <b>one byte</b> at the start of a document, however, and every byte after it shifts by one—every single 4 MB boundary shifts, every block hash changes, and you re-upload 100% of the file. Production sync engines solve this with <b>content-defined chunking (CDC)</b> (rolling hashes such as Rabin fingerprinting or FastCDC) or rsync's rolling checksum, so chunk boundaries anchor to content patterns and an insertion only invalidates one or two chunks.</p>
+<p>Fixed-size 4 MB chunking works great when you overwrite bytes in place or append to the end of a file. Insert even <b>one byte</b> at the start of a document, however, and every byte after it shifts right by one—every single 4 MB boundary shifts, every block hash changes, and you re-upload 100% of the file.</p>
+<p>Production sync engines solve this with <b>content-defined chunking (CDC)</b> (using rolling hashes such as Rabin fingerprinting or FastCDC) or rsync's rolling checksum. A 48-byte sliding window rolls byte-by-byte across the file; whenever the rolling hash matches a target bitmask (e.g., lowest 22 bits equal zero, yielding an average chunk size of 2<sup>22</sup> = 4 MB), the chunker places a cut boundary—clamped between a minimum (e.g., 1 MB) and maximum (e.g., 8 MB) so degenerate byte patterns cannot create tiny or gigantic blocks. Because boundaries anchor to byte content rather than byte offsets, inserting 10 KB at the start of a 100 MB file only invalidates 1–2 chunks; every subsequent chunk re-synchronizes to the exact same boundary and hash.</p>
 {{errata:ch15-e-delta}}
 
 <widget name="delta-sync"/>
 
 <div class="callout warn"><span class="ctitle">Where must delta sync actually run?</span>Look closely at Figure 15-11: if the client uploads the <i>entire</i> raw file to a block server and the block server splits it, you saved bandwidth between your block server and S3—but you did <b>not</b> save a single byte on the user's mobile data plan! In real desktop/mobile sync clients (like Dropbox), the <b>client</b> chunks and hashes the file locally, checks which block hashes the server already has, and uploads only the missing blocks.</div>
+
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“I'll use content-defined chunking averaging 4 MB (clamped 1–8 MB) so insertions don't cause a full re-upload, run chunking and hashing on the client so we actually save mobile upload bandwidth, skip compression on already-compressed media, and always compress <i>before</i> encrypting.”</div>
 
 @topic ch15-consistency | must | Strong consistency and the metadata database | nav=Consistency & DB
 <div class="callout tip"><span class="ctitle">In one sentence</span>Metadata must be strongly consistent so two devices never see contradictory versions of the same file; a relational database gives native ACID transactions, and caches must be invalidated on write.</div>
@@ -363,8 +512,9 @@ m1 -> m2 "changed only" ok
   <li><b>Keep cache replicas consistent with the primary</b> (or read from the primary cache shard / route read-after-write to the primary).</li>
   <li><b>Invalidate cache entries on database write</b> so the cache and database never disagree on a committed file version.</li>
 </ol>
+<p>In production, two subtle races still break naive “write DB, then delete cache” designs: (1) the <b>stale-fill race</b>, where Reader A misses the cache, reads v1 from DB, pauses while Writer B commits v2 and deletes the cache key, and then Reader A writes stale v1 back into the cache—prevented by <b>versioned cache keys</b> (e.g., <code>file:{id}:v{version}</code>) or a Redis Lua CAS check that refuses to overwrite a newer version; and (2) <b>SQL replica lag</b>, where a user uploads v2 to the primary and immediately reloads the folder from a lagging read replica—prevented by pinning the writer's reads to the primary (or checking replication GTID/LSN) for a short read-your-own-writes window.</p>
 
-<p>The book chooses a <b>relational database (RDBMS)</b> for metadata because relational databases provide native <b>ACID</b> (Atomicity, Consistency, Isolation, Durability) transactions out of the box—essential when atomically creating a new <code>file_version</code> row, updating <code>file.latest_version</code>, and attaching its block list.</p>
+<p>The book chooses a <b>relational database (RDBMS)</b> for metadata because relational databases provide native <b>ACID</b> (Atomicity, Consistency, Isolation, Durability) transactions out of the box—essential when atomically creating a new <code>file_version</code> row, updating <code>file.latest_version</code>, bumping the workspace sync cursor, and attaching its block list. Sharding by <code>workspace_id</code> keeps every file, version, and block mapping for a workspace on a <b>single shard</b>, preserving single-shard ACID without slow distributed two-phase commit.</p>
 {{errata:ch15-e-acid}}
 
 <h4>Metadata database schema (Figure 15-13)</h4>
@@ -383,7 +533,83 @@ m1 -> m2 "changed only" ok
 </table>
 {{errata:ch15-e-schema}}
 
-<div class="callout"><span class="ctitle">Relationships at a glance</span><code>user</code> 1→* <code>device</code> · <code>user</code> 1→* <code>workspace</code> · <code>workspace</code> 1→* <code>file</code> · <code>file</code> 1→* <code>file_version</code> · <code>device</code> 1→* <code>file_version</code> · <code>file_version</code> 1→* <code>block</code>. In production, to share unchanged blocks across versions without duplicating block metadata, introduce a join table <code>file_version_block(file_version_id, block_id, block_order)</code> pointing to a content-addressed <code>block(block_hash, object_key, size)</code> table.</div>
+<div class="callout"><span class="ctitle">Relationships at a glance</span><code>user</code> 1→* <code>device</code> · <code>user</code> 1→* <code>workspace</code> · <code>workspace</code> 1→* <code>file</code> · <code>file</code> 1→* <code>file_version</code> · <code>device</code> 1→* <code>file_version</code> · <code>file_version</code> 1→* <code>block</code>.</div>
+
+<h4>Going deeper than the book: production SQL DDL, indexes &amp; access patterns</h4>
+<p>Three upgrades turn Figure 15-13 from a whiteboard sketch into a production-ready sharded schema: (1) replace <code>relative_path</code> with <code>parent_id</code> so renaming a folder containing 50,000 files is a single-row update instead of a 50,000-row lock; (2) add a monotonic <code>workspace_revision</code> on <code>file</code> to power fast incremental <code>/changes?cursor=...</code> sync; and (3) split <code>block</code> into a content-addressed <code>block_blob</code> table plus a <code>file_version_block</code> join table so unchanged blocks are shared across versions with zero metadata duplication.</p>
+
+<pre><code>-- Shard key for all workspace-scoped tables: workspace_id (single-shard ACID)
+CREATE TABLE workspace (
+  workspace_id     BIGINT PRIMARY KEY,
+  owner_id         BIGINT NOT NULL,
+  is_shared        BOOLEAN NOT NULL DEFAULT FALSE,
+  current_revision BIGINT NOT NULL DEFAULT 0,   -- monotonic sync cursor
+  storage_used_b   BIGINT NOT NULL DEFAULT 0,   -- quota accounting
+  created_at       TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE file (
+  workspace_id     BIGINT NOT NULL,
+  file_id          BIGINT NOT NULL,
+  parent_id        BIGINT NULL,                 -- NULL = workspace root (O(1) folder rename)
+  file_name        VARCHAR(255) NOT NULL,
+  is_directory     BOOLEAN NOT NULL DEFAULT FALSE,
+  latest_version   INT NOT NULL DEFAULT 0,
+  size_bytes       BIGINT NOT NULL DEFAULT 0,
+  checksum         BINARY(32) NULL,             -- SHA-256 digest
+  status           ENUM('pending','uploaded','deleted') NOT NULL DEFAULT 'pending',
+  revision_seq     BIGINT NOT NULL,             -- workspace revision when last mutated
+  last_modified    TIMESTAMP NOT NULL,
+  PRIMARY KEY (workspace_id, file_id),
+  UNIQUE KEY uq_parent_name (workspace_id, parent_id, file_name),
+  KEY idx_ws_rev (workspace_id, revision_seq)   -- powers GET /changes?cursor=
+);
+
+CREATE TABLE file_version (
+  workspace_id     BIGINT NOT NULL,
+  file_version_id  BIGINT NOT NULL,
+  file_id          BIGINT NOT NULL,
+  device_id        CHAR(36) NOT NULL,
+  version_number   INT NOT NULL,                -- strictly read-only once committed
+  size_bytes       BIGINT NOT NULL,
+  checksum         BINARY(32) NOT NULL,
+  created_at       TIMESTAMP NOT NULL,
+  PRIMARY KEY (workspace_id, file_version_id),
+  UNIQUE KEY uq_file_ver (workspace_id, file_id, version_number)
+);
+
+-- Content-addressed block store per workspace (account-level dedup + refcount GC)
+CREATE TABLE block_blob (
+  workspace_id     BIGINT NOT NULL,
+  block_hash       BINARY(32) NOT NULL,         -- SHA-256 of plaintext chunk
+  object_key       VARCHAR(255) NOT NULL,       -- S3 key
+  raw_size_bytes   INT NOT NULL,
+  stored_size_b    INT NOT NULL,                -- post-compression size
+  ref_count        INT NOT NULL DEFAULT 1,
+  zero_ref_since   TIMESTAMP NULL,              -- 72h grace period before S3 GC
+  PRIMARY KEY (workspace_id, block_hash)
+);
+
+CREATE TABLE file_version_block (
+  workspace_id     BIGINT NOT NULL,
+  file_version_id  BIGINT NOT NULL,
+  block_order      INT NOT NULL,
+  block_hash       BINARY(32) NOT NULL,
+  PRIMARY KEY (workspace_id, file_version_id, block_order)
+);</code></pre>
+
+<table>
+  <thead><tr><th>Access pattern</th><th>Query / operation</th><th>Index used</th></tr></thead>
+  <tbody>
+    <tr><td><b>List a folder</b></td><td><code>WHERE workspace_id = ? AND parent_id = ? AND status != 'deleted'</code></td><td><code>uq_parent_name</code></td></tr>
+    <tr><td><b>Incremental sync (<code>/changes</code>)</b></td><td><code>WHERE workspace_id = ? AND revision_seq &gt; :cursor ORDER BY revision_seq LIMIT 500</code></td><td><code>idx_ws_rev</code></td></tr>
+    <tr><td><b>List file revisions</b></td><td><code>WHERE workspace_id = ? AND file_id = ? AND version_number &lt; :cursor ORDER BY version_number DESC LIMIT 20</code></td><td><code>uq_file_ver</code></td></tr>
+    <tr><td><b>Reconstruct file version</b></td><td><code>SELECT block_order, block_hash FROM file_version_block WHERE workspace_id = ? AND file_version_id = ? ORDER BY block_order</code></td><td>Primary key (clustered)</td></tr>
+    <tr><td><b>Deduplication check</b></td><td><code>SELECT block_hash FROM block_blob WHERE workspace_id = ? AND block_hash IN (...)</code></td><td>Primary key</td></tr>
+  </tbody>
+</table>
+
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“I'll shard the relational Metadata DB by <code>workspace_id</code> so every file commit—appending <code>file_version</code>, linking blocks, bumping <code>latest_version</code>, and advancing the workspace sync cursor—runs in one fast single-shard ACID transaction. I'll also model directories via <code>parent_id</code> instead of storing full paths so renaming a folder with 50,000 files touches one row, not 50,000.”</div>
 
 @topic ch15-flows | must | Upload and download flows, step by step | nav=Upload & download
 <div class="callout tip"><span class="ctitle">In one sentence</span>Uploads run two coordinated paths—metadata creation and block upload—while downloads are triggered by a notification (or reconnect), pull metadata first, and then fetch only the needed blocks.</div>
@@ -407,18 +633,27 @@ Notification --> Client 2: 2.6 file uploaded
 </diagram>
 
 <ol class="flow">
-  <li><b>Add file metadata (steps 1–4):</b> Client 1 sends the new file's metadata to API servers → API servers insert it into Metadata DB with status <code>pending</code> → API servers tell the Notification service → Notification service alerts relevant clients (Client 2) that a file is being uploaded.</li>
-  <li><b>Upload file content (steps 2.1–2.6):</b> Client 1 uploads the file to Block servers → Block servers chunk, compress, encrypt, and upload blocks to Cloud storage → Cloud storage fires an upload-completion callback to API servers → API servers update the file's status in Metadata DB to <code>uploaded</code> → API servers notify the Notification service → Notification service alerts Client 2 that the file is fully uploaded and ready to pull.</li>
+  <li><b>Add file metadata (steps 1–4):</b> Client 1 sends the new file's metadata to API servers (1) → API servers insert it into Metadata DB with status <code>pending</code> (2) → API servers notify the Notification service that a new file is being added (3) → Notification service alerts relevant online clients (Client 2) that a file is currently uploading (4) so their UI can show a “syncing…” indicator.</li>
+  <li><b>Upload file content (steps 2.1–2.6):</b> Client 1 uploads the file bytes to Block servers (2.1) → Block servers chunk, compress, encrypt, and upload the blocks to Cloud storage (2.2) → once all blocks land durably, Cloud storage triggers an upload-completion callback to API servers (2.3) → API servers flip the file's status in Metadata DB from <code>pending</code> to <code>uploaded</code> (2.4) → API servers notify the Notification service (2.5) → Notification service alerts Client 2 that the file is fully uploaded and ready to pull (2.6).</li>
 </ol>
-<p>When an existing file is <b>edited</b>, the flow is identical except that only changed blocks are uploaded and a new <code>file_version</code> row is appended.</p>
+<p>When an existing file is <b>edited</b>, the flow is identical except that only changed blocks are transferred and a new immutable <code>file_version</code> row is appended.</p>
 
-<div class="callout warn"><span class="ctitle">Spot the race in parallel requests</span>If step 2.3 (completion callback) arrives before step 2 finishes inserting the <code>pending</code> row—very possible for tiny 2 KB files—updating the row fails! In practice, either make step 1 return a <code>file_id</code> / upload token before starting step 2.1, or make step 2.4 an idempotent upsert keyed on a client-generated upload ID.</div>
+<div class="callout warn"><span class="ctitle">Spot the race in parallel requests</span>If step 2.3 (completion callback) arrives before step 2 finishes inserting the <code>pending</code> row—very possible for tiny 2 KB files—updating the row fails! In practice, either make step 1 return a <code>file_id</code> / upload session token before starting step 2.1, or make step 2.4 an idempotent upsert keyed on a client-generated upload ID.</div>
+
+<h4>Going deeper than the book: two-phase client-dedup upload flow</h4>
+<p>In production sync engines, running metadata and block upload blindly in parallel wastes bandwidth on duplicate blocks and creates the race above. A cleaner two-phase flow eliminates both problems:</p>
+<ol class="flow">
+  <li><b>Manifest &amp; dedup check:</b> Client 1 chunks the file locally using CDC, hashes each chunk with SHA-256, and sends <code>POST /v1/files/upload/init</code> with the ordered list of block hashes and <code>base_version</code>.</li>
+  <li><b>Diff against <code>block_blob</code>:</b> The API server queries <code>block_blob</code> for that <code>workspace_id</code> and responds with an <code>upload_id</code> plus <i>only the missing block hashes</i> (along with upload tokens or pre-signed S3 URLs). If 24 of 25 blocks already exist, Client 1 skips uploading 96 MB.</li>
+  <li><b>Parallel block upload:</b> Client 1 uploads only the missing blocks concurrently, verifying each block's SHA-256 on the server (or via S3 <code>x-amz-checksum-sha256</code>).</li>
+  <li><b>Atomic commit:</b> Client 1 calls <code>POST /v1/files/upload/commit</code> (or S3 triggers a completion callback). In a single-shard SQL transaction, the API server checks <code>latest_version == base_version</code>, inserts <code>file_version</code> + <code>file_version_block</code>, increments <code>block_blob.ref_count</code>, advances <code>workspace.current_revision</code>, flips <code>status = 'uploaded'</code>, invalidates the cache, and publishes a change event to the Notification service.</li>
+</ol>
 
 <h4>Download flow (Figure 15-15)</h4>
 <p>How does Client 2 know a file was added or edited elsewhere? Two cases:</p>
 <ul>
   <li><b>Online client:</b> the Notification service notifies Client 2 immediately so it can pull the latest changes.</li>
-  <li><b>Offline client:</b> change events are held in the offline backup queue / cache; once the client comes back online, it pulls the missed changes (typically by sending its last known sync cursor or version timestamp).</li>
+  <li><b>Offline client:</b> change events are recorded in the offline backup queue / cache (and persisted in the Metadata DB's <code>revision_seq</code> log); once the client comes back online, it pulls every missed change since its last stored sync cursor.</li>
 </ul>
 
 <diagram type="seq" caption="Figure 15-15 · Download flow: notify, fetch metadata, then download blocks">
@@ -435,12 +670,15 @@ Block servers --> Client 2: 9. blocks (reconstruct file)
 </diagram>
 
 <ol class="flow">
-  <li>Notification service informs Client 2 that a file changed elsewhere.</li>
-  <li>Client 2 requests the updated metadata from API servers.</li>
-  <li>API servers query Metadata DB for the changes (steps 3–4) and return the metadata and ordered block IDs to Client 2 (step 5).</li>
-  <li>Client 2 requests the missing blocks from Block servers (step 6).</li>
-  <li>Block servers fetch those blocks from Cloud storage (steps 7–8) and stream them back to Client 2 (step 9), which decrypts/decompresses (if not already done by block servers) and joins them in <code>block_order</code> to reconstruct the file.</li>
+  <li>Notification service informs Client 2 that a file changed elsewhere (1).</li>
+  <li>Client 2 sends <code>GET /v1/changes?cursor=rev_41200</code> to API servers to fetch metadata for all changes since its last local cursor (2).</li>
+  <li>API servers query Metadata DB (or cache) for the changed files and their ordered block hashes (3–4) and return the delta metadata to Client 2 (5).</li>
+  <li>Client 2 compares the remote block hashes against its local block cache (or local file blocks) and requests <i>only the missing blocks</i> from Block servers in parallel (6).</li>
+  <li>Block servers fetch those encrypted blocks from Cloud storage (7–8), decrypt/decompress them, and stream them to Client 2 (9).</li>
+  <li><b>Atomic local reconstruction (production detail):</b> Client 2 verifies every block's SHA-256 checksum, assembles the complete file in a hidden temporary path (e.g., <code>.architecture.pdf.tmp</code>), runs <code>fsync()</code>, and atomically swaps it into place with <code>rename()</code>—so a user or local app opening the file mid-sync never reads a half-written, corrupted file.</li>
 </ol>
+
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Walk through both upload and download as control-plane-first, data-plane-second. Point out the parallel race in Figure 15-14 proactively, show how sending block hashes up front turns upload into client-side dedup, and mention atomic temp-file + <code>rename()</code> on download so local apps never read partial files.”</div>
 
 @topic ch15-notify | good | Notification service: why long polling beats WebSocket here | nav=Notifications
 <div class="callout tip"><span class="ctitle">In one sentence</span>Use HTTP long polling for change notifications because file-sync alerts are one-directional (server → client) and infrequent, without the high-frequency bidirectional bursts of a chat app.</div>
@@ -467,7 +705,28 @@ API servers --> Client 2: Updated file &amp; block list
 Client 2 -> Notification service: GET /poll (re-open immediately)
 </diagram>
 
+<h4>On the wire &amp; under the hood (going deeper than the book)</h4>
+<p>Notice what long polling actually sends over the wire: it sends a <b>tiny wakeup signal</b>, <i>not</i> the file metadata or file bytes. Keeping the notification payload small (a few dozen bytes) decouples the notification tier from the Metadata DB and ensures missed notifications never lose data because the client always pulls authoritative state via its cursor:</p>
+<pre><code># Client opens long poll with its current workspace sync cursor
+GET /v1/notifications/poll?workspace_id=ws_8821&amp;cursor=rev_41200&amp;timeout=60 HTTP/1.1
+Host: notify.drive.example.com
+Authorization: Bearer eyJhbGciOiJSUzI1NiIs...
+
+# Case A: Change occurs at t=14s -> server responds immediately and closes poll
+HTTP/1.1 200 OK
+Content-Type: application/json
+{ "has_changes": true, "latest_cursor": "rev_41201", "backoff_ms": 0 }
+
+# Case B: No change after 60s -> timeout response; client immediately re-polls
+HTTP/1.1 200 OK
+Content-Type: application/json
+{ "has_changes": false, "latest_cursor": "rev_41200", "backoff_ms": 0 }</code></pre>
+
+<p>How does one notification server hold <b>1 million+ open connections</b> (as Dropbox famously shared in 2012)? You cannot use thread-per-connection blocking I/O—1M OS threads would burn terabytes of stack memory. Instead, notification servers run an <b>event-driven non-blocking I/O loop</b> (<code>epoll</code> on Linux / <code>kqueue</code> on BSD, e.g., Go goroutines, Rust Tokio, or Netty) with tuned kernel limits (<code>ulimit -n &gt; 1,200,000</code> and compact TCP socket buffers of ~4–8 KB per idle connection, totaling ~4–8 GB RAM per machine). When an API server commits a change to <code>ws_8821</code>, it publishes <code>{workspace_id: "ws_8821", rev: 41201}</code> to a partitioned pub/sub bus (such as Kafka or Redis Pub/Sub); the notification server subscribed to <code>ws_8821</code> wakes up every held HTTP response for that workspace in microseconds.</p>
+
 <div class="callout"><span class="ctitle">Modern alternative worth naming</span><b>Server-Sent Events (SSE)</b> is another HTTP-native, one-directional server-to-client push mechanism (with automatic browser reconnect and <code>Last-Event-ID</code> resume). Mentioning SSE alongside long polling shows you know the full toolbox, while still agreeing that full bidirectional WebSockets are unnecessary here.</div>
+
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Long polling (or SSE) fits Drive because notifications are one-directional and infrequent. Keep the notification payload to a lightweight ‘cursor changed’ nudge so clients always pull authoritative state from <code>/changes?cursor=</code>—that way a dropped notification or server restart can never cause missed syncs.”</div>
 
 @topic ch15-storage | good | Saving storage space | nav=Save storage
 <div class="callout tip"><span class="ctitle">In one sentence</span>Keeping every revision of every file across multiple regions burns petabytes fast; deduplicate identical blocks, prune redundant versions, and tier cold data to archival storage.</div>
@@ -476,21 +735,23 @@ Client 2 -> Notification service: GET /poll (re-open immediately)
 
 <ol>
   <li>
-    <b>Deduplicate data blocks (at the account level).</b> Two blocks with the same cryptographic hash (e.g. SHA-256) hold identical bytes. Store that block once and have multiple files or versions reference the same block hash. Scoping dedup to the <i>account</i> level is simple and avoids cross-user security leaks.
+    <b>Deduplicate data blocks (at the account level).</b> Two blocks with the same cryptographic hash (SHA-256) hold identical bytes. Store that block once under a content-addressed key (e.g., <code>s3://drive-blocks/{workspace_id}/{sha256[0:2]}/{sha256}</code>) and let multiple files, copies, or versions reference the same <code>block_blob</code> row via <code>ref_count</code>. Scoping dedup to the <i>account/workspace</i> level is simple, keeps reference counting inside a single Metadata DB shard, and avoids cross-user security leaks.
   </li>
   <li>
-    <b>Adopt an intelligent backup / retention strategy.</b>
+    <b>Adopt an intelligent backup / retention strategy.</b> Keeping every single auto-save forever explodes both S3 bytes and <code>file_version</code> rows. The book proposes two complementary rules:
     <ul>
-      <li><b>Set a version cap:</b> keep at most <i>N</i> versions per file; once the cap is reached, evict the oldest version as new ones arrive.</li>
-      <li><b>Keep valuable versions only:</b> a heavily edited document can auto-save 1,000+ times in an afternoon. Coalesce rapid edits and weight recent versions more heavily (for example, keep every save for the last hour, hourly snapshots for the last day, daily snapshots for a month). Use experimentation to tune the retention curve.</li>
+      <li><b>Set a version cap:</b> keep at most <i>N</i> versions per file (e.g., 100 versions); once the cap is reached, evict the oldest version as new ones arrive.</li>
+      <li><b>Keep valuable versions only:</b> a heavily edited document can auto-save 1,000+ times in an afternoon. Coalesce rapid edits and weight recent versions more heavily—for example, keep every save for the last hour, hourly snapshots for the last 24 hours, daily snapshots for 30 days, and weekly snapshots for a year. Use experimentation to tune the retention curve, and run asynchronous garbage collection (only physically deleting S3 blocks whose <code>ref_count</code> has stayed at 0 for a 72-hour grace period so in-flight uploads never race with GC).</li>
     </ul>
   </li>
   <li>
-    <b>Move infrequently accessed data to cold storage.</b> Files untouched for months or years can be transitioned automatically (e.g. via S3 Lifecycle rules) to archival tiers such as <b>Amazon S3 Glacier</b>, which costs a small fraction of S3 Standard in exchange for slower retrieval times.
+    <b>Move infrequently accessed data to cold storage.</b> Files untouched for months or years can be transitioned automatically (via S3 Lifecycle rules or S3 Intelligent-Tiering) to archival tiers such as <b>Amazon S3 Glacier</b>. To put the savings in perspective: S3 Standard costs roughly $0.023/GB-month, whereas S3 Glacier Instant Retrieval is ~$0.004/GB-month (~80% cheaper, millisecond access) and Glacier Deep Archive is ~$0.00099/GB-month (~95% cheaper, hours to restore). On 50 PB of cold data, tiering saves hundreds of thousands of dollars every month! The product trade-off is retrieval latency: for Instant Retrieval, downloads stay transparent; for Deep Archive, the UI must trigger an async restore job and notify the user when the file is ready.
   </li>
 </ol>
 
 <div class="callout warn"><span class="ctitle">Why not cross-user deduplication?</span>Deduplicating blocks across <i>different</i> users saves even more space, but introduces a famous security side channel (a “proof of ownership” / file-existence attack): an attacker can test whether another user already uploaded a specific sensitive file by uploading it and observing whether the server skips the transfer. Per-account dedup avoids that entire class of leak.</div>
+
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Storage is our biggest recurring cloud bill. I'll attack it at three layers: workspace-scoped SHA-256 deduplication (skipping cross-user dedup to avoid existence side channels), tiered version pruning with 72-hour grace-period garbage collection, and S3 Lifecycle tiering to Glacier for files untouched for 90+ days.”</div>
 
 @topic ch15-failures | must | Failure handling across every component | nav=Failure handling
 <div class="callout tip"><span class="ctitle">In one sentence</span>Every box in Figure 15-10 will fail eventually; pair active/passive failovers, stateless horizontal pools, cross-region replication, and jittered reconnects so no single crash causes data loss or downtime.</div>
@@ -500,19 +761,67 @@ Client 2 -> Notification service: GET /poll (re-open immediately)
 <table>
   <thead><tr><th>Component</th><th>What fails</th><th>Recovery strategy</th></tr></thead>
   <tbody>
-    <tr><td><b>Load balancer</b></td><td>Active LB dies</td><td>Run an active/passive (or active/active) pair. Secondary monitors primary via periodic <b>heartbeats</b>; if heartbeats stop, secondary takes over the virtual IP and traffic.</td></tr>
-    <tr><td><b>Block servers</b></td><td>A block server crashes mid-upload</td><td>Other stateless block servers pick up unfinished or pending upload jobs; resumable uploads let the client retry only the unfinished chunk.</td></tr>
-    <tr><td><b>Cloud storage</b></td><td>An S3 region becomes unavailable</td><td>Buckets are replicated across multiple geographic regions; read and write traffic fails over to the healthy region.</td></tr>
-    <tr><td><b>API servers</b></td><td>An API server crashes</td><td>API servers are stateless; the load balancer detects the failed health check and routes requests to surviving nodes.</td></tr>
-    <tr><td><b>Metadata cache</b></td><td>A cache node goes down</td><td>Cache is replicated across multiple nodes; traffic reads from surviving replicas (or falls back to DB) while a replacement cache node is provisioned.</td></tr>
-    <tr><td><b>Metadata DB (primary)</b></td><td>Primary DB dies</td><td>Promote a read replica to be the new primary and spin up a fresh replica to restore redundancy.</td></tr>
-    <tr><td><b>Metadata DB (replica)</b></td><td>A read replica dies</td><td>Route read queries to another healthy replica and bring up a replacement replica.</td></tr>
+    <tr><td><b>Load balancer</b></td><td>Active LB dies</td><td>Run an active/passive (or active/active BGP/ECMP) pair. Secondary monitors primary via periodic <b>heartbeats</b>; if heartbeats stop, secondary takes over the virtual IP and traffic within seconds.</td></tr>
+    <tr><td><b>Block servers</b></td><td>A block server crashes mid-upload</td><td>Other stateless block servers pick up unfinished or pending upload jobs; resumable uploads (<code>308 Resume Incomplete</code>) let the client probe the last committed offset and retry only the unfinished chunk.</td></tr>
+    <tr><td><b>Cloud storage</b></td><td>An S3 region becomes unavailable</td><td>Buckets are replicated across multiple geographic regions (CRR); read and write traffic fails over to the healthy region.</td></tr>
+    <tr><td><b>API servers</b></td><td>An API server crashes</td><td>API servers are stateless; the load balancer detects the failed health check and routes requests to surviving nodes immediately.</td></tr>
+    <tr><td><b>Metadata cache</b></td><td>A cache node goes down</td><td>Cache is replicated across multiple nodes; traffic reads from surviving replicas (or falls back to Metadata DB) while a replacement cache node is provisioned and warmed.</td></tr>
+    <tr><td><b>Metadata DB (primary)</b></td><td>Primary DB dies</td><td>Promote a read replica (the one with the highest GTID/LSN) to be the new primary, fence the old primary to prevent split-brain, and spin up a fresh replica to restore redundancy.</td></tr>
+    <tr><td><b>Metadata DB (replica)</b></td><td>A read replica dies</td><td>Route read queries to another healthy replica and bring up a replacement replica from a recent snapshot + binlog stream.</td></tr>
     <tr><td><b>Notification service</b></td><td>A notification server crashes</td><td>Each server holds <b>1M+ open long-poll connections</b> (per Dropbox's 2012 scaling talk). All those clients disconnect at once and must reconnect to surviving servers—a slow process that can overwhelm healthy nodes without <b>exponential backoff with jitter</b>.</td></tr>
     <tr><td><b>Offline backup queue</b></td><td>A queue broker fails</td><td>Replicate queues across multiple brokers; consumers re-subscribe to the backup replica queue so no offline change notifications are lost.</td></tr>
   </tbody>
 </table>
 
-<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Stateless tiers (API servers, block servers) recover in seconds behind a load balancer. The two tricky failures are a Metadata DB primary failover—where we must avoid split-brain and stale cache reads—and a Notification server crash, where a million clients reconnecting at once will create a thundering herd unless clients back off with random jitter.”</div>
+<h4>Production failure-mode playbook: what breaks first at 10× scale (going deeper than the book)</h4>
+<p>At 10× scale (<b>100M DAU</b>, ~2,400 avg / 4,800 peak upload QPS, ~4.6 GB/s peak wire traffic, and tens of billions of metadata rows), single-node crashes are routine—the real outages come from <b>amplification cascades, hot spots, and cross-tier races</b>. Walk through this playbook proactively in a Senior/Staff interview:</p>
+
+<table>
+  <thead><tr><th>Failure mode</th><th>Blast radius</th><th>Detection metric</th><th>Concrete mitigation</th></tr></thead>
+  <tbody>
+    <tr>
+      <td><b>1. Notification server crash → 1M-client thundering herd</b></td>
+      <td>Surviving notification servers, auth tier, and Metadata DB saturate on simultaneous TLS handshakes and <code>/changes</code> catch-up bursts.</td>
+      <td>Active long-poll count drops &gt; 10% in 5 s; TLS handshake CPU &gt; 90%; <code>/changes</code> QPS spikes &gt; 10× baseline.</td>
+      <td>Client-side <b>exponential backoff with full jitter</b> (e.g., 1–60 s window); decouple re-opening <code>/poll</code> from <code>/changes</code> via per-shard token buckets; keep N+20% connection headroom; drain 5% of sockets/sec during deploys.</td>
+    </tr>
+    <tr>
+      <td><b>2. Viral public link / “celebrity” shared workspace</b></td>
+      <td>One public file (e.g., a 200 MB dataset linked on social media) drives 100k concurrent downloads, saturating one Metadata DB shard and block-server egress NICs.</td>
+      <td>Single-shard DB CPU &gt; 85% while peer shards sit at 10%; block-server egress &gt; 80% link capacity; single-key cache QPS spike.</td>
+      <td>Serve read-heavy public/shared blobs via a <b>CDN with short-lived signed URLs</b>; enable <b>request coalescing (singleflight)</b> in API servers and local L1 in-process cache (5–10 s TTL) for hot file metadata; isolate huge enterprise workspaces onto dedicated DB shards.</td>
+    </tr>
+    <tr>
+      <td><b>3. Metadata cache stampede &amp; stale-fill race</b></td>
+      <td>Eviction of a hot shared-folder key sends thousands of identical SQL queries straight to Metadata DB, or a paused reader writes stale v1 over v2.</td>
+      <td>Cache hit ratio drops below 90%; DB active connections spike; clients report “vanishing” recent edits.</td>
+      <td>Use <b>versioned cache keys</b> (<code>file:{id}:v{ver}</code>) or Redis Lua CAS so stale readers can never overwrite newer versions; apply <b>singleflight</b> per API node + probabilistic early refresh on hot folder listings.</td>
+    </tr>
+    <tr>
+      <td><b>4. S3 callback lag / stuck <code>pending</code> uploads</b></td>
+      <td>Files finish uploading to S3 but stay stuck in <code>status = 'pending'</code> because the completion callback timed out or a consumer queue backed up; collaborators never see the file.</td>
+      <td>Count of <code>file</code> rows in <code>pending</code> state &gt; 15 min; callback queue consumer lag &gt; 30 s.</td>
+      <td>Make the upload-commit endpoint <b>idempotent</b> so clients can trigger commit directly after verifying block uploads; run a background reconciler every 5 min that checks S3 <code>HeadObject</code> for stale <code>pending</code> sessions and either finalizes or aborts them.</td>
+    </tr>
+    <tr>
+      <td><b>5. Regional failover &amp; Metadata DB split-brain</b></td>
+      <td>During a primary region outage, async cross-region S3 replication (RPO seconds–minutes) lags behind metadata, or a promoted DB replica lacks the last committed file versions.</td>
+      <td>CRR replication lag &gt; 60 s; DB replication lag &gt; 5 s; elevated <code>404 NoSuchKey</code> on S3 reads after failover.</td>
+      <td>Use synchronous or semi-synchronous replication across AZs for zero-RPO local failover; fence the old primary (STONITH / lease expiry) before promoting a replica; if a cross-region failover hits a lagging block, surface a transient <code>503 Retry-After</code> instead of returning a false <code>404</code>.</td>
+    </tr>
+    <tr>
+      <td><b>6. Concurrent upload vs. block garbage-collection race</b></td>
+      <td>A user deletes a file, GC sees <code>ref_count == 0</code> and deletes the S3 block—right as another upload in the same workspace deduplicates against that exact <code>block_hash</code>, causing silent data corruption!</td>
+      <td>Checksum mismatch or <code>404</code> on a newly committed block; GC delete audit logs overlapping with dedup hits.</td>
+      <td>Enforce a <b>72-hour grace period</b> (<code>zero_ref_since &lt; NOW() - 72h</code>) before hard-deleting any S3 object; re-check <code>ref_count == 0</code> inside a transaction and mark the block <code>deleting</code> before calling S3 <code>DeleteObject</code>; tag objects for S3 Lifecycle expiration rather than immediate unrecoverable deletion.</td>
+    </tr>
+  </tbody>
+</table>
+
+<h4>Walkthrough: diagnosing a viral shared-folder incident</h4>
+<p>Suppose a company shares a 50 MB onboarding PDF with 50,000 employees at 9:00 AM. Without a CDN, 50,000 × 50 MB = <b>2.5 TB</b> of egress slams your block servers in minutes, and 50,000 <code>GET /v1/files/{id}/download</code> calls hammer the single Metadata DB shard owning that workspace. By combining (1) a 5-second L1/Redis metadata cache with singleflight coalescing (turning 50,000 SQL queries into ~10), and (2) redirecting block downloads for read-heavy shared objects to <b>CDN edge POPs via short-lived signed URLs</b>, both your Metadata DB shard and your block servers stay flat at &lt; 15% CPU.</p>
+
+<div class="callout say"><span class="ctitle">🎙 In the interview, say</span>“Stateless tiers (API servers, block servers) recover in seconds behind a load balancer. The three failures I'd design defensively from day one are: (1) a Notification server crash causing a 1M-client thundering herd (solved with full-jitter backoff and connection headroom), (2) a hot shared folder melting one DB shard (solved with singleflight caching and CDN signed URLs), and (3) block garbage collection racing with deduplication (solved with a 72-hour zero-refcount grace period).”</div>
 
 @topic ch15-whatif | must | What if the interviewer said otherwise? | whatif | nav=What if…?
 <p>Every scoping decision and architectural fork in Chapter 15 closed off another valid system. Interviewers love to reopen one of them in the final ten minutes. Here are the six forks that come up most often.</p>
@@ -602,17 +911,28 @@ Client 2 -> Notification service: GET /poll (re-open immediately)
 <p>We built Google Drive around two core flows—<b>metadata management</b> (strongly consistent SQL + cache) and <b>file sync</b> (chunked, compressed, encrypted blocks in cross-region S3)—tied together by a <b>long-polling notification service</b>. If you have a few minutes left in the interview, the book highlights two architectural evolutions worth discussing.</p>
 
 <h4>1. Upload directly from clients to cloud storage</h4>
-<p>Instead of routing file bytes through block servers first and then to S3 (two network hops), clients can upload chunks straight to cloud storage (for example, via pre-signed URLs). That cuts upload latency and bandwidth cost in half on the server side. The book notes two trade-offs to weigh:</p>
+<p>Instead of routing file bytes through block servers first and then to S3 (two full network transfers), clients can upload chunks straight to cloud storage using short-lived <b>S3 pre-signed URLs</b>. That cuts upload latency and eliminates half of your server-side network bandwidth bill (a massive win at 10× scale when peak traffic hits ~4.6 GB/s). The book notes two trade-offs to weigh:</p>
 <ul>
-  <li><b>Duplicated client logic:</b> chunking, compression, and hashing must be implemented and kept consistent across iOS, Android, Web, and desktop clients instead of living in one centralized block-server tier.</li>
-  <li><b>Encryption trade-offs:</b> moving encryption to the client gives stronger privacy against server compromise, but trades away server-side deduplication, web previews, search, and account recovery—not because client-side encryption is inherently insecure.</li>
+  <li><b>Duplicated client logic:</b> chunking, compression, and hashing must be implemented and kept consistent across iOS, Android, Web, macOS, and Windows clients instead of living in one centralized block-server tier. Production teams mitigate this by shipping a shared Rust/C++ core sync library (like Dropbox's Nucleus) compiled to every platform.</li>
+  <li><b>Encryption trade-offs:</b> moving encryption to the client gives stronger privacy against server compromise, but trades away server-side deduplication, web previews, search, malware scanning, and account recovery—not because client-side encryption is inherently insecure.</li>
 </ul>
 {{errata:ch15-e-client-enc}}
 
 <h4>2. Extract a dedicated Presence Service</h4>
-<p>Right now, the notification service implicitly knows which clients are online (holding an active long-poll connection) and which are offline (routing events to the offline backup queue). Pulling online/offline tracking into a standalone <b>Presence Service</b> (just like in <a href="#/ch/ch12">Chapter 12</a>) lets other products—such as shared-folder activity indicators or live collaboration—reuse presence without coupling to the notification servers.</p>
+<p>Right now, the notification service implicitly knows which clients are online (holding an active long-poll connection) and which are offline (routing events to the offline backup queue). Pulling online/offline tracking into a standalone <b>Presence Service</b> (just like in <a href="#/ch/ch12">Chapter 12</a>) decouples connection state from file-change delivery, letting other features—such as shared-folder viewer indicators, mobile push suppression when the desktop app is active, or live collaboration—reuse presence without coupling to the notification servers.</p>
 
-<div class="callout say"><span class="ctitle">🎙 The 30-second summary</span>“Separate the control plane from the data plane: stateless API servers talk to a sharded, strongly consistent relational Metadata DB (with write-invalidated cache), while file bytes are split into up to 4 MB content-defined chunks, compressed, encrypted, and stored as immutable objects in cross-region S3. Delta sync and account-level dedup save bandwidth and storage; long polling alerts online devices to pull changes; first-processed-wins conflict copies guarantee no edits are ever lost.”</div>
+<h4>45-minute whiteboard pacing guide</h4>
+<table>
+  <thead><tr><th>Time</th><th>Phase</th><th>What to nail before moving on</th></tr></thead>
+  <tbody>
+    <tr><td class="nw"><b>0–5 min</b></td><td>Scope &amp; math</td><td>Exclude real-time Google Docs editing; confirm 10 GB max file size, encryption at rest, 10M DAU. Compute 500 PB quota, ~240 QPS (480 peak), 10 TB/day ingest, and ~7 TB 5-year metadata.</td></tr>
+    <tr><td class="nw"><b>5–15 min</b></td><td>High-level design &amp; APIs</td><td>Draw the 3-lane architecture (Block servers → S3/Glacier, API servers → Metadata cache/DB, Notification → Offline queue). Show resumable upload (<code>308</code> / <code>Content-Range</code>), download, and cursor-paginated revisions.</td></tr>
+    <tr><td class="nw"><b>15–35 min</b></td><td>Deep dive (pick 3–4)</td><td>(1) CDC 4 MB chunking + compress-before-encrypt; (2) <code>workspace_id</code>-sharded SQL schema with <code>parent_id</code> + <code>block_blob</code>; (3) Two-phase dedup upload &amp; atomic download; (4) Long polling + OCC conflict copies.</td></tr>
+    <tr><td class="nw"><b>35–45 min</b></td><td>Failures &amp; 10× evolution</td><td>Proactively bring up the 1M-connection notification thundering herd, viral shared-folder CDN offload, 72-hour GC grace period, and evolving to direct-to-S3 pre-signed URLs + Presence Service.</td></tr>
+  </tbody>
+</table>
+
+<div class="callout say"><span class="ctitle">🎙 The 30-second summary</span>“Separate the control plane from the data plane: stateless API servers talk to a <code>workspace_id</code>-sharded, strongly consistent relational Metadata DB (with versioned write-invalidated cache), while file bytes are split into up to 4 MB content-defined chunks, compressed, encrypted, and stored as immutable objects in cross-region S3. Client-side delta sync and account-level dedup save bandwidth and storage; long polling alerts online devices to pull changes via a monotonic sync cursor; first-processed-wins conflict copies guarantee no edits are ever lost.”</div>
 
 @compare Notification mechanisms for file sync
 Mechanism | Direction | Connection model | Overhead &amp; scaling | Reach for it when
